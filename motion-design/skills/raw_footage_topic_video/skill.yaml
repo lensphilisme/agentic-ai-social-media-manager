@@ -1,0 +1,22 @@
+name: raw_footage_topic_video
+title: Raw-Footage Topic Video
+description: Build a topic or comparison video from raw source footage you watched and clipped yourself when the user asks for a comparison or topic video.
+category: Media
+include_in_prompt: false
+skill_improvement:
+  managed: true
+  status: active
+  measurement:
+    proxy_metric_id: objective_success_rate
+    success_criterion: Later topic or comparison video requests are built from raw source footage the agent watched and clipped, with no finished video on the same topic reused, and each delivery names its raw sources. A period with no such request is inconclusive rather than a pass.
+    window_days: 30
+  evidence_handles:
+  - message:ab2ed502-986a-4edf-91fd-88daa9cff439
+  - message:34b741e9-b3a9-471a-b809-aaeab0091a8e
+  - message:9d976e97-b411-4fcc-9754-32da19d5e968
+  - ~/workspace/custom-skills/video-editing/SKILL.md
+  needs_review: false
+  rationale: On 2026-11-19 the user asked for a comparison video and the assistant first offered finished comparison videos it had found by search. The user corrected this in message 34b741e9 and ordered raw footage for each side to be watched and clipped into an original video. The corrected build then succeeded from raw long-form no-commentary sources. The gap is a default search-first habit with no skill to counter it. I read video-editing and searched the catalog and no skill covers sourcing raw footage or refusing a finished video on the topic, so the method lives only as a memory line. This new skill banks the corrected method in discoverable form. I checked the other evidence and propose nothing for it. The five memory recurring failures and the handoff suppression counts are objective-loop prompt and cadence issues outside managed skills and connectors. The 28 tool failures in chunk 2 carry only tool names with no repeatable shape. Cron runs all succeeded. The three managed learned skills are still inside their 30 day measurement windows.
+  review_after: 2026-12-19T16:16:11.334751+00:00
+  reviewed_at: 2026-11-19T16:16:11.334751+00:00
+  run_id: sirun_3f99d8fc4e554865a18fa3c53a890b41

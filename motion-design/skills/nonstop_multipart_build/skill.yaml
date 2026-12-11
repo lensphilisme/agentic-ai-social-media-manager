@@ -1,0 +1,23 @@
+name: nonstop_multipart_build
+title: Non-Stop Multi-Part Build
+description: Finish a multi-part job the user ordered to run to completion without asking for a per-part continue word.
+category: Media
+include_in_prompt: false
+skill_improvement:
+  managed: true
+  status: active
+  evidence_handles:
+  - message:3612e439-0b25-4db2-8e07-ccbd48d944f1
+  - message:0f3a17f7
+  - assistant-msg-18e7c9e7-324a-4b51-bfb7-69443c73d6e5
+  - assistant-msg-c881c5c2-adc0-fa25-09da-80d7877b6aab
+  - ~/dreams/alignment/derived/ALIGNMENT_SYNTHESIS.md
+  measurement:
+    proxy_metric_id: objective_success_rate
+    success_criterion: Later multi-part jobs ordered non-stop are delivered complete without a per-part continue request, and no delivery cites an unverified per-message cap. A period with no such job is inconclusive rather than a pass.
+    window_days: 30
+  needs_review: false
+  rationale: 'On 2026-11-29 the user ordered THE RING to be run all in full and put together (message:3612e439-0b25-4db2-8e07-ccbd48d944f1), yet the assistant gated Parts 2 and 3 and fix batches on one more message from the user, citing a 6 videos per message limit (assistant-msg-18e7c9e7-324a-4b51-bfb7-69443c73d6e5), and the user had to send ''contiue'' (message:0f3a17f7) to unlock each batch. The same continue-loop had already been recorded as a failed assumption for the 300-second comedy in the alignment synthesis. No catalog skill covers autonomous non-stop multi-part delivery, as checked by skill search. The other Nov 29 film correction is deliberately not proposed: sequential chained building in story order, position lock, and measured lip-sync at r 0.50 already live in the non-managed film-director, film-character-lock, and film-lip-sync skills, which this loop cannot update, and duplicating them in a managed skill would conflict. The 9 tool failures carry only tool names with no repeatable shape, the handoff suppressions are objective trigger policy outside skills, cron runs all succeeded, and the 4 managed skills remain inside their measurement windows.'
+  review_after: 2026-12-29T16:18:32.076020+00:00
+  reviewed_at: 2026-11-29T16:18:32.076020+00:00
+  run_id: sirun_9667babc3a92417489ae4d0fddfa5751

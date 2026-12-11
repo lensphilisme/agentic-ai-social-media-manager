@@ -1,0 +1,23 @@
+name: final_cut_verification
+title: Final-Cut Verification
+description: Inspect the final assembled cut of a delivered video, film or creative artifact and report it as verified only after your own check with a written record, whenever you deliver creative work built by delegated workers.
+category: Media
+include_in_prompt: false
+skill_improvement:
+  managed: true
+  status: active
+  evidence_handles:
+  - message:0be2ed41
+  - message:5f32e672
+  - message:499bc4c5
+  - ~/workspace/custom-skills/final_cut_verification/SKILL.md
+  - message:a1fdba70
+  measurement:
+    proxy_metric_id: objective_success_rate
+    success_criterion: Later film deliveries carry a written final-cut record showing full-resolution frame checks, distance-based audio, visual variety, and per-scene environment checks, and no delivery is claimed verified while a known defect from those checks remains unfixed and filed as a caveat. A period with no such delivery is inconclusive rather than a pass.
+    window_days: 30
+  needs_review: false
+  rationale: 'The self-check passes and the user catches pattern recurred in this window after the managed final_cut_verification skill already held most Nov 11-12 realism checks. The Weight of Glass verdict (message:0be2ed41, 2026-11-12T11:15:18Z) lists defects the current managed gate does not name: audio is flat with no distance-based muffling, 30 scenes in one backyard read as one scene with no visual variety, and positions and environment drift before the fall. The assistant admitted (message:5f32e672, 2026-11-12T06:08:56Z) it checked the film against the script not against reality, sheets at 270x180 hid dashboard lights, crack pattern, wet versus dry clothes and a 20-degree tilt, and only 3 frames were read at full resolution in the first pass. The Titanic v1 delivery (message:499bc4c5) shipped with known defects logged alongside it, including the L14 attribution defect a re-shoot did not fix. The Nov 12 Pass 5 fixes for distance audio, visual variety and per-scene environment were banked into non-managed film skills, so the managed delivery gate that is supposed to catch them at delivery still lacks them. This update ports exactly those missing checks, plus full-resolution inspection and a ban on filing noticed defects as accepted caveats, into the managed gate. No other proposal is made: consolidation is not triggered with only 3 managed learned skills, the memory objective failures and the 120 tool failures carry no repeatable shape or detail in the packet, cron runs all succeeded, and the other film checks are already present in the current file as read.'
+  review_after: 2026-12-12T16:49:29.736650+00:00
+  reviewed_at: 2026-11-12T16:49:29.736650+00:00
+  run_id: sirun_d8143b426ad342b3b3a63f8c9dd260b3

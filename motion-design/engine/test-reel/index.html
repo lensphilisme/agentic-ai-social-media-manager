@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en" data-resolution="portrait">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1080, height=1920" />
+    <script src="assets/vendor/gsap.min.js"></script>
+    <style>
+      @font-face {
+        font-family: "Anton";
+        src: url("assets/fonts/Anton-Regular.ttf") format("truetype");
+        font-display: block;
+      }
+      :root {
+        --ground: #000000;
+        --ink: #ffffff;
+        --accent: #ff7d1e;
+      }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        width: 1080px;
+        height: 1920px;
+        overflow: hidden;
+        background: var(--ground);
+      }
+      #root {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        font-family: "Anton", "Arial Black", sans-serif;
+      }
+      .clip {
+        position: absolute;
+        inset: 0;
+        width: 1080px;
+        height: 1920px;
+      }
+      /* ---- background: dotted grid + ambient glow + vignette ---- */
+      #bg { overflow: hidden; }
+      #bg .grid {
+        position: absolute; inset: -60px;
+        background-image: radial-gradient(circle, rgba(255,255,255,0.13) 1.6px, transparent 1.7px);
+        background-size: 52px 52px;
+      }
+      #bg .glow {
+        position: absolute; left: 50%; top: 58%;
+        width: 900px; height: 900px;
+        transform: translate(-50%, -50%);
+        background: radial-gradient(circle, rgba(255,125,30,0.16) 0%, rgba(255,125,30,0) 62%);
+      }
+      #bg .vignette {
+        position: absolute; inset: 0;
+        background: radial-gradient(ellipse at center, rgba(0,0,0,0) 46%, rgba(0,0,0,0.72) 100%);
+      }
+      /* ---- phrases ---- */
+      .phrase {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        opacity: 0;
+      }
+      .line {
+        color: var(--ink);
+        text-transform: uppercase;
+        line-height: 0.94;
+        letter-spacing: 0.005em;
+        white-space: nowrap;
+      }
+      .line.big   { font-size: 262px; }
+      .line.med   { font-size: 178px; }
+      .line.small { font-size: 148px; }
+      .line.accent {
+        color: var(--accent);
+        text-shadow: 0 0 42px rgba(255,125,30,0.6), 0 0 120px rgba(255,125,30,0.28);
+      }
+      .ch { display: inline-block; will-change: transform, opacity; }
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="10"
+      data-width="1080"
+      data-height="1920"
+    >
+      <div id="bg" class="clip" data-start="0" data-duration="10" data-track-index="0">
+        <div class="grid"></div>
+        <div class="glow" id="glow"></div>
+        <div class="vignette"></div>
+      </div>
+
+      <div id="p1" class="phrase clip" data-start="0" data-duration="10" data-track-index="1">
+        <div class="line big">STOP</div>
+        <div class="line med accent">SCROLLING</div>
+      </div>
+
+      <div id="p2" class="phrase clip" data-start="0" data-duration="10" data-track-index="2">
+        <div class="line small">TEXT IS THE</div>
+        <div class="line big accent">DESIGN</div>
+      </div>
+
+      <div id="p3" class="phrase clip" data-start="0" data-duration="10" data-track-index="3">
+        <div class="line med">MADE WITH</div>
+        <div class="line big accent">CODE</div>
+      </div>
+    </div>
+
+    <script>
+      // Deterministic: split lines into letter spans (fixed tilt per letter, no randomness).
+      var TILTS = [-8, -5, 5, 8, -6, 6, -4, 4, -7, 7, -5, 5];
+      function splitLetters(el) {
+        var text = el.textContent;
+        el.textContent = "";
+        var frag = document.createDocumentFragment();
+        var i = 0;
+        for (var k = 0; k < text.length; k++) {
+          var c = text[k];
+          var s = document.createElement("span");
+          s.className = "ch";
+          s.textContent = c === " " ? "\u00A0" : c;
+          s.setAttribute("data-tilt", TILTS[i % TILTS.length]);
+          frag.appendChild(s);
+          i++;
+        }
+        el.appendChild(frag);
+        return el.querySelectorAll(".ch");
+      }
+      var lines = document.querySelectorAll(".phrase .line");
+      for (var li = 0; li < lines.length; li++) splitLetters(lines[li]);
+
+      function tilt(i, t) { return parseFloat(t.getAttribute("data-tilt")); }
+
+      window.__timelines = window.__timelines || {};
+      var tl = gsap.timeline({ paused: true });
+
+      // Background: slow push-in + breathing glow (parallax under the type).
+      tl.fromTo("#bg", { scale: 1 }, { scale: 1.1, duration: 10, ease: "none" }, 0);
+      tl.fromTo("#glow", { opacity: 0.55 }, { opacity: 1, duration: 2.5, ease: "sine.inOut", yoyo: true, repeat: 3 }, 0);
+
+      // ---- BEAT 1 (0.0 - 3.3): STOP / SCROLLING ----
+      tl.fromTo("#p1", { opacity: 0 }, { opacity: 1, duration: 0.01, ease: "none" }, 0);
+      tl.fromTo("#p1 .ch",
+        { scale: 0, opacity: 0, y: 70, rotation: tilt },
+        { scale: 1, opacity: 1, y: 0, rotation: 0, duration: 0.55, ease: "back.out(2.2)", stagger: 0.035 },
+        0.05);
+      tl.to("#p1", { scale: 1.045, duration: 2.1, ease: "power1.inOut" }, 0.9);
+      tl.to("#p1", { scale: 1.5, opacity: 0, duration: 0.32, ease: "power3.in" }, 2.98); // hard-cut exit
+
+      // ---- BEAT 2 (3.3 - 6.6): TEXT IS THE / DESIGN ----
+      tl.fromTo("#p2", { opacity: 0 }, { opacity: 1, duration: 0.01, ease: "none" }, 3.3);
+      tl.fromTo("#p2 .ch",
+        { scale: 0, opacity: 0, y: 70, rotation: tilt },
+        { scale: 1, opacity: 1, y: 0, rotation: 0, duration: 0.55, ease: "back.out(2.2)", stagger: 0.035 },
+        3.35);
+      tl.to("#p2", { scale: 1.045, duration: 2.1, ease: "power1.inOut" }, 4.2);
+      tl.to("#p2", { scale: 1.5, opacity: 0, duration: 0.32, ease: "power3.in" }, 6.28); // hard-cut exit
+
+      // ---- BEAT 3 (6.6 - 10): MADE WITH / CODE ----
+      tl.fromTo("#p3", { opacity: 0 }, { opacity: 1, duration: 0.01, ease: "none" }, 6.6);
+      tl.fromTo("#p3 .ch",
+        { scale: 0, opacity: 0, y: 70, rotation: tilt },
+        { scale: 1, opacity: 1, y: 0, rotation: 0, duration: 0.55, ease: "back.out(2.2)", stagger: 0.035 },
+        6.65);
+      tl.to("#p3", { scale: 1.05, duration: 2.9, ease: "power1.inOut" }, 7.1);
+
+      window.__timelines["main"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>
