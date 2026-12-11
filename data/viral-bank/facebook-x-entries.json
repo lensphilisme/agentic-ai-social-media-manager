@@ -1,0 +1,2736 @@
+[
+  {
+    "caption_style": "Hook bank: bold claim + personal story, myth-bust, result + framework",
+    "category": "hooks",
+    "creator": "Viral Text Hook Bank (Google Doc)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "hook-bank",
+      "first-line",
+      "storytelling"
+    ],
+    "format": "text",
+    "hook": "I hit $100K/month… and sometimes wish I was back at $30K.",
+    "platform": "facebook",
+    "title": "I hit $100K/month… and sometimes wish I was back at $30K.",
+    "url": "https://docs.google.com/document/u/0/d/1eQX5Nwb48-ivi7w65C9Hzoc229x7v4vybjxxXZ1FPeY/mobilebasic?pli=1",
+    "why_it_worked": "Named hook patterns with follow-through story; hook is a doorway, story makes people stay."
+  },
+  {
+    "caption_style": "Template list: HOOK then BODY then CTA",
+    "category": "hooks",
+    "creator": "Ultimate Viral Hooks Swipe File (Google Doc)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "hook-bank",
+      "templates",
+      "ads"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "WARNING to (audience) — 125 viral hook templates",
+    "url": "https://docs.google.com/document/u/0/d/1lm72Okr6ownQyVEX0DIt_4pCPcWpQ6EmYhgH5Gtu8Qg/mobilebasic?usp=embed_facebook",
+    "why_it_worked": "Hook-first structure with avatar-specific pain points plugged into proven openers."
+  },
+  {
+    "caption_style": "10 categories: humor, story, value, question, engagement, inspirational, brand, promo, fan-focused, informative",
+    "category": "hooks",
+    "creator": "Friender",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "templates",
+      "swipe-file",
+      "mix-and-rotate"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "252 Viral Facebook Post Templates",
+    "url": "https://start.friender.io/viral-posts-templates.pdf",
+    "why_it_worked": "Rotating categories keeps a page from posting five humor posts in a row; cadence is the pacing."
+  },
+  {
+    "caption_style": "Hook, concept, formula, script layers; open-loop formula HOOK-TEASE-CONTEXT-VALUE-PAYOFF-CTA",
+    "category": "hooks",
+    "creator": "Purple Turret",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "hook-bank",
+      "formulas",
+      "open-loop"
+    ],
+    "format": "text",
+    "hook": "I FOUND SOMETHING WEIRD HAPPENING WITH [TOPIC].",
+    "platform": "facebook",
+    "title": "The Viral Content Vault — 100 proven hooks, 100 concepts, 30 formulas",
+    "url": "https://vault.purpleturret.com/vault?utm_medium=paid&utm_source=ig&utm_id=52578355666010&utm_content=52578365249810&utm_term=52578365249610&utm_campaign=52578355666010",
+    "why_it_worked": "Separates hook from concept from formula so a strong opener is paired with a real idea."
+  },
+  {
+    "caption_style": "Policy announcement; example of demoted bait",
+    "category": "engagement-bait",
+    "creator": "Meta Newsroom",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "policy",
+      "engagement-bait",
+      "demotion"
+    ],
+    "format": "text",
+    "hook": "LIKE this if you’re an Aries!",
+    "platform": "facebook",
+    "title": "Fighting Engagement Bait on Facebook",
+    "url": "https://about.fb.com/news/2017/12/news-feed-fyi-fighting-engagement-bait-on-facebook/",
+    "why_it_worked": "Primary source: Meta demotes bait posts and repeat Pages; genuine help/advice asks are explicitly exempt."
+  },
+  {
+    "caption_style": "Analysis: friend-test plus protected help/advice category; replying lifts reactions ~9.5%",
+    "category": "engagement-bait",
+    "creator": "Neal Schaffer",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "algorithm",
+      "meaningful-interaction",
+      "replies"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Facebook Engagement Posts: What Works in 2026",
+    "url": "https://nealschaffer.com/facebook-engagement-posts/",
+    "why_it_worked": "Only posts prompting conversation between friends keep reach; replying to comments is the underused lever."
+  },
+  {
+    "caption_style": "Bait categories defined: react, tag, share, comment, vote baiting; FTC fake-like rule cited",
+    "category": "engagement-bait",
+    "creator": "Coruzant",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "policy",
+      "engagement-bait",
+      "FTC"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Facebook Engagement in 2026: What Meta Rewards and Demotes",
+    "url": "https://coruzant.com/digital-strategy/facebook-engagement-2026/",
+    "why_it_worked": "Distinction that matters: not whether you asked, but whether you wanted the answer."
+  },
+  {
+    "caption_style": "Signal weights: share highest, comment highest meaningful interaction, plain Like low; short posts +66%",
+    "category": "algorithm",
+    "creator": "sergebulaev (facebook-skills)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "algorithm",
+      "signal-weights",
+      "first-hour"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "2026 Facebook Page Posting Heuristics",
+    "url": "https://github.com/sergebulaev/facebook-skills/blob/HEAD/references/algorithm-heuristics.md",
+    "why_it_worked": "Share and comment depth outrank reactions; first 60-90 minutes set the trajectory."
+  },
+  {
+    "caption_style": "Windows 7-9am, 1-3pm, 7-9pm; Wed/Thu best; 3-5 posts/week",
+    "category": "timing",
+    "creator": "ClickFarm",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "timing",
+      "cadence"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Best Time to Post on Facebook 2025: Daily Windows and Tips",
+    "url": "https://www.clickfarm.net/best-time-to-post-on-facebook/",
+    "why_it_worked": "Morning, lunch, and evening windows matched to audience local time; test by shifting 60-90 min."
+  },
+  {
+    "caption_style": "2025 survey: 19.7% post multiple times/day; 64% post less than daily; best 9am-noon, Mon best day",
+    "category": "timing",
+    "creator": "HubSpot",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "timing",
+      "cadence",
+      "survey"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How often to post on social media for business? A HubSpot experiment",
+    "url": "https://blog.hubspot.com/marketing/how-frequently-should-i-publish-on-social-media",
+    "why_it_worked": "Consistency and conversation beat sheer frequency; posting less is now the norm."
+  },
+  {
+    "caption_style": "Buffer 14M-post dataset: Thu 9am best slot, Wed best day, mornings 6-11am, Sat worst",
+    "category": "timing",
+    "creator": "Ohana Media",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "timing",
+      "Buffer",
+      "dataset"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Build a Facebook Posting Schedule That Works",
+    "url": "https://ohana-media.com/library/build-a-facebook-posting-schedule-that-works/",
+    "why_it_worked": "Largest dataset cited; cluster posts on Wed/Thu mornings and leave weak slots empty."
+  },
+  {
+    "caption_style": "Image-first, 3-5 posts/week, Tue-Thu midday to evening",
+    "category": "timing",
+    "creator": "Coinis",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "timing",
+      "cadence"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How to Increase Engagement on Facebook",
+    "url": "https://coinis.com/how-to/increase-engagement-on-facebook",
+    "why_it_worked": "Simple baseline: 3-5 posts/week at midday/evening beats daily posting for most pages."
+  },
+  {
+    "caption_style": "22M posts: Tue/Wed 2-3pm peak; day-by-day windows; 4-5 posts/week",
+    "category": "timing",
+    "creator": "ContentStudio",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "timing",
+      "dataset"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Best time to post on Facebook in 2025",
+    "url": "https://contentstudio.io/blog/best-time-to-post-on-facebook",
+    "why_it_worked": "Day-by-day windows show mornings vs afternoons disagree across studies — test your own audience."
+  },
+  {
+    "caption_style": "Post 1-2h before follower peak; 9-10am works for mass-market US pages, B2B 11am-1pm",
+    "category": "timing",
+    "creator": "PostNext",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "timing",
+      "Page-Insights"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Best Time to Post on Facebook",
+    "url": "https://postnext.io/learn/when-is-the-best-time-to-post-on-facebook",
+    "why_it_worked": "Best actionable rule in the set: use Page Insights When Your Fans Are Online, not a generic table."
+  },
+  {
+    "caption_style": "Hook formulas: bold statement, specific result, curiosity gap, question, story, pattern interrupt; 7-tweet thread template",
+    "category": "threads",
+    "creator": "rondoflow",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "hooks",
+      "algorithm-2026"
+    ],
+    "format": "thread",
+    "hook": "Nobody talks about this, but...",
+    "platform": "x",
+    "title": "Write viral tweets and threads skill",
+    "url": "https://github.com/rondoflow/rondoflow/blob/HEAD/packages/catalog/content/skills/write-viral-tweets-and-threads/SKILL.md",
+    "why_it_worked": "Hook decides 80-90% of success; replies most weighted, then quote tweets; one idea per tweet."
+  },
+  {
+    "caption_style": "6 real thread hooks broken down: declarative, moment-in-time, WHO-specific, big numbers, credibility, controversial opinion",
+    "category": "threads",
+    "creator": "Ship 30 for 30",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "hooks",
+      "deep-dive"
+    ],
+    "format": "thread",
+    "hook": "If you use it right, Twitter is the most powerful platform in the world.",
+    "platform": "x",
+    "title": "How to Write a Twitter Thread Using Hooks That Earn Attention Effortlessly",
+    "url": "https://www.ship30for30.com/post/how-to-write-viral-twitter-thread-hooks-with-6-clear-examples",
+    "why_it_worked": "Every word in the hook must stop the scroll or earn the click; clear not clever, twist the knife."
+  },
+  {
+    "caption_style": "Single tweet, thread starter, contrarian, curiosity gap, list bite, story open, one-liner, question, before/after",
+    "category": "threads",
+    "creator": "Qais7744 (ai-automation-skills)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "hooks",
+      "formats"
+    ],
+    "format": "text",
+    "hook": "Follow your passion is terrible advice.",
+    "platform": "x",
+    "title": "Twitter/X Viral Tweet Generator skill",
+    "url": "https://github.com/qais7744/ai-automation-skills/blob/HEAD/.agent/skills/twitter-viral-tweet-generator/SKILL.md",
+    "why_it_worked": "Contrarian and list formats with a concrete example per pattern; links belong in replies, not the hook."
+  },
+  {
+    "caption_style": "7 patterns with 5 real posts and counts as of 2026-11-21; event, effort-vs-outcome, expectation vs reality, label the take, milestone, confession, open loop",
+    "category": "hooks",
+    "creator": "SupaBird",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "hooks",
+      "deep-dive",
+      "verified-posts"
+    ],
+    "format": "text",
+    "hook": "I resigned from Anthropic today.",
+    "platform": "x",
+    "title": "7 Viral Hook Patterns That Win on X",
+    "url": "https://supabird.io/articles/viral-hooks-patterns-x",
+    "why_it_worked": "Real posts with numbers: small accounts (2.4k followers, 12.7M views) break out on concrete unfairness."
+  },
+  {
+    "caption_style": "Share button first; screenshot as workaround, crop and credit the source",
+    "category": "screenshot-repost",
+    "creator": "GB Times",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "screenshot-repost",
+      "repost",
+      "attribution"
+    ],
+    "format": "screenshot-repost",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How Do You Repost a Post on Facebook?",
+    "url": "https://gbtimes.com/how-do-you-repost-a-post-on-facebook/",
+    "why_it_worked": "Native share keeps the link and credit; screenshot is the fallback when sharing is restricted."
+  },
+  {
+    "caption_style": "Share, copy-paste with credit, or screenshot the whole post and upload it",
+    "category": "screenshot-repost",
+    "creator": "SocialAppsHQ",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "screenshot-repost",
+      "repost"
+    ],
+    "format": "screenshot-repost",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How to Copy and Repost on Facebook [2026]",
+    "url": "https://www.socialappshq.com/facebook/how-to-copy-and-repost/",
+    "why_it_worked": "Screenshot preserves the look when the share button is missing; credit stays mandatory."
+  },
+  {
+    "caption_style": "Community consensus: keep handle and timestamp in the crop; cropping them out turns a share into misattribution",
+    "category": "screenshot-repost",
+    "creator": "taourl community",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "screenshot-repost",
+      "attribution",
+      "ethics"
+    ],
+    "format": "screenshot-repost",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How to share a post?",
+    "url": "https://taourl.com/6v3sd",
+    "why_it_worked": "Clearest ethics rule found: the handle in the crop is the credibility; a screenshot breaks the link, so name author and platform."
+  },
+  {
+    "caption_style": "Share, copy-paste, or screenshot and crop to show only the content you want",
+    "category": "screenshot-repost",
+    "creator": "365Electric",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "screenshot-repost",
+      "how-to"
+    ],
+    "format": "screenshot-repost",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How to Copy and Repost in Facebook",
+    "url": "https://www.365electric.com/smarthome/smartlife/131744.html",
+    "why_it_worked": "Crop tight to one post; credit the original poster when you share."
+  },
+  {
+    "caption_style": "Definition: someone else's tweet, now your post; cross-post, preserve, redistribute",
+    "category": "screenshot-repost",
+    "creator": "Kontentino",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "screenshot-repost",
+      "definition",
+      "attribution"
+    ],
+    "format": "screenshot-repost",
+    "hook": null,
+    "platform": "x",
+    "title": "What is Screenshot Post? | Social Media Dictionary",
+    "url": "https://www.kontentino.com/social-media-urban-dictionary/screenshot-post/",
+    "why_it_worked": "Names the trade-off: screenshot boosts your engagement but breaks attribution unless you credit visibly."
+  },
+  {
+    "caption_style": "Phoenix model; reply ~7x a like, mutual-follow reply ~28x; report ~331x a like in the opposite direction; 48h filter",
+    "category": "algorithm",
+    "creator": "Farid (Medium)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "algorithm",
+      "open-source",
+      "Phoenix"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "The X algorithm in 2026, explained from the open-source code",
+    "url": "https://medium.com/@farid_plus/the-x-algorithm-in-2026-explained-from-the-open-source-code-98bddac5e04d",
+    "why_it_worked": "Weights from the actual repo (64 versions compared Aug-Nov 2026); conversation outweighs applause."
+  },
+  {
+    "caption_style": "Copy-link share 20.0 highest; reply 5.0 (20.0 mutual); quote 5.0; DM share 5.0; repost 1.0; like 0.708",
+    "category": "algorithm",
+    "creator": "Ty Smith / ClickStrike",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "algorithm",
+      "weights",
+      "open-source"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "X Just Published the Scoring Weights Behind Its Algorithm",
+    "url": "https://clickstrike.com/team/ty-smith/",
+    "why_it_worked": "Copy-link share is the heaviest action — the post worth pasting into a chat is the post that travelled."
+  },
+  {
+    "caption_style": "Phoenix retrieval + ranking; links travel less; ceiling set in first 30-60 minutes",
+    "category": "algorithm",
+    "creator": "Doomers",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "algorithm",
+      "Phoenix"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "How the X (Twitter) Algorithm Works in 2026",
+    "url": "https://doomers.ai/guides/how-the-x-algorithm-works",
+    "why_it_worked": "Most pre-2026 guidance describes the 2023 system; Phoenix replaced it — old weight tables are stale."
+  },
+  {
+    "caption_style": "2023 weights vs 2026; author-engaged reply 75 in 2023; score = sum(weight x probability)",
+    "category": "algorithm",
+    "creator": "Tereza Tizkova",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "algorithm",
+      "weights",
+      "source-code"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "X Algorithm 2026: Every Question Answered From the Source Code",
+    "url": "https://www.terezatizkova.com/writing/x-algorithm",
+    "why_it_worked": "Explains why the same post performs differently per viewer: predicted probability, not raw counts."
+  },
+  {
+    "caption_style": "Taxonomy July 2026: lexical, structural, rhythmic tells; perplexity and burstiness",
+    "category": "ai-tells",
+    "creator": "OpenAdaptAI",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "ai-tells",
+      "taxonomy",
+      "human-voice"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Writing That Doesn't Sound Like an LLM (writing guide)",
+    "url": "https://github.com/openadaptai/openadapt-herald/blob/HEAD/herald/prompts/writing_guide.md",
+    "why_it_worked": "Structural tells outlast word bans; humans write in bursts, models write like a metronome."
+  },
+  {
+    "caption_style": "Vocabulary fingerprint from 14M PubMed abstracts; era-tracked GPT-4 vs GPT-4o vocab",
+    "category": "ai-tells",
+    "creator": "doodledood",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "ai-tells",
+      "vocabulary",
+      "research"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "AI Writing Tells and Fingerprints",
+    "url": "https://github.com/doodledood/claude-code-plugins/blob/HEAD/claude-plugins/writing/skills/human-writing/references/ai-tells-and-fingerprints.md",
+    "why_it_worked": "Era-tracked vocab shows tells decay; density and co-occurrence are the durable signal."
+  },
+  {
+    "caption_style": "Bands 1-3: leaked markup near-decisive; clusters fire together; single words contributory only",
+    "category": "ai-tells",
+    "creator": "boshuthebuilder",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "ai-tells",
+      "audit",
+      "bands"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Signs of AI writing. Detailed reference.",
+    "url": "https://github.com/boshuthebuilder/ai-tradecraft-skills/blob/HEAD/plugins/productivity/skills/ai-writing-audit/REFERENCE.md",
+    "why_it_worked": "Grades hits into bands and judges cluster density, not single matches — the model for our judge."
+  },
+  {
+    "caption_style": "Kobak 2025 (454 excess words, 15.1M abstracts) and Liang 2025; sentence uniformity beats word lists",
+    "category": "ai-tells",
+    "creator": "molly-diversifiedfun",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "ai-tells",
+      "research",
+      "Kobak"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "AI Tell Killer — Research Results",
+    "url": "https://github.com/molly-diversifiedfun/claude-skills/blob/HEAD/docs/research/02-ai-tell-killer.md",
+    "why_it_worked": "Peer-reviewed grounding: pivotal, intricate, showcasing, realm among top markers; co-occurrence of 3+ is the tell."
+  },
+  {
+    "caption_style": "Mon 8-10am UTC 2.52x median hour; threads +70%, video +50%; 71-100 chars best; max 8/day, 35/week",
+    "category": "timing",
+    "creator": "ContentDrifter",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "timing",
+      "algorithm",
+      "cadence"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "How the X (Twitter) Algorithm Works",
+    "url": "https://www.contentdrifter.com/platforms/twitter/algorithm",
+    "why_it_worked": "One profile combining timing, format lifts, length, and caps — with sources named."
+  },
+  {
+    "caption_style": "2-5/day; Buffer Tue 9am, Sprout Tue-Thu 12-6pm; consistency 20+ weeks = ~450% more engagement/post",
+    "category": "timing",
+    "creator": "Transformer.gg",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "timing",
+      "cadence",
+      "consistency"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "How often should you post on X, and when? Frequency and best times from 2026 data",
+    "url": "https://transformer.gg/blog/how-often-to-post-on-x-and-best-times",
+    "why_it_worked": "Consistency finding is the most useful number: showing up for 20+ weeks matters more than any single time."
+  },
+  {
+    "caption_style": "3 posts/day morning/midday/afternoon; Sprout 12-6pm Tue-Thu; 9am, 12pm, 4pm schedule",
+    "category": "timing",
+    "creator": "Twitter10k",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "timing",
+      "cadence",
+      "calendar"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Twitter Content Calendar That Grows Your Account",
+    "url": "https://www.twitter10k.com/twitter-content-calendar",
+    "why_it_worked": "Three posts a day at different windows reaches the 95% of followers not online at any one moment."
+  },
+  {
+    "caption_style": "Mon/Tue 10am, Wed-Fri 9-11am best; 2-4/day; recycle winners every 4-6 weeks",
+    "category": "timing",
+    "creator": "PostWizard",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "timing",
+      "scheduling"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "The Ultimate Guide to Scheduling X (Twitter) Posts for Maximum Engagement",
+    "url": "https://postwizard.ai/blog/ultimate-guide-scheduling-x-posts",
+    "why_it_worked": "Hootsuite 1M-post windows plus a recycling rule for proven posts."
+  },
+  {
+    "caption_style": "First 2 hours critical; post 8am-2pm weekdays; 2-3/day minimum, 5-10 growth",
+    "category": "algorithm",
+    "creator": "LobeHub",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "algorithm",
+      "timing"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "x-algorithm | Skills Marketplace",
+    "url": "https://lobehub.com/skills/openclaw-skills-x-algorithm",
+    "why_it_worked": "Condensed algorithm rules with frequency bands by goal."
+  },
+  {
+    "caption_style": "3-5 posts/day over 6-10h; threads 7-12 tweets; single tweets 100-180 chars; Tue-Thu 9am-3pm ET",
+    "category": "timing",
+    "creator": "Autotweet",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "timing",
+      "threads",
+      "strategy"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "X (Twitter) Content Strategy — The Complete 2026 Guide",
+    "url": "https://www.autotweet.io/guides/x-content-strategy",
+    "why_it_worked": "Threads are the highest-engagement format; weekly (not monthly) planning is what gets done."
+  },
+  {
+    "caption_style": "3-5/day spaced 2-3h; 290k-post study: Sun best day, 6-9am ET best hours; link costs more than any hour",
+    "category": "timing",
+    "creator": "Postel",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "timing",
+      "impressions"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "How to Increase Impressions on X (Twitter): The Complete Guide",
+    "url": "https://www.postel.app/how-to-get-more-impressions-on-x-twitter",
+    "why_it_worked": "A link in the post costs more reach than posting at the wrong hour — links go in replies."
+  },
+  {
+    "caption_style": "Portrait + quoted line; captions as important as photos; ditch what is not working",
+    "category": "storytelling",
+    "creator": "Brandon Stanton / Humans of New York",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "HONY",
+      "storytelling",
+      "portrait"
+    ],
+    "format": "picture-text",
+    "hook": "I’m an audacity coach.",
+    "platform": "facebook",
+    "title": "How Humans of New York Went Viral on Facebook",
+    "url": "https://www.inc.com/bill-murphy-jr/how-humans-of-new-york-got-nearly-1-million-facebook-likes.html",
+    "why_it_worked": "Adding short captions to portraits turned a photo blog into a sensation; even a typo post (Q) got 25k likes."
+  },
+  {
+    "caption_style": "Reference: 30M followers across platforms by 2025; 17M+ Facebook likes May 2024; 4 NYT #1 books",
+    "category": "storytelling",
+    "creator": "Wikipedia",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "HONY",
+      "reference"
+    ],
+    "format": "picture-text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Humans of New York",
+    "url": "https://en.wikipedia.org/wiki/Humans_of_New_York",
+    "why_it_worked": "Longevity proof: portrait + interview format sustained for 15 years across 40+ countries."
+  },
+  {
+    "caption_style": "One portrait, one quoted line, no ask; 1M+ likes, 145k shares, 20k comments",
+    "category": "storytelling",
+    "creator": "Platform Magazine",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "HONY",
+      "deep-dive",
+      "storytelling"
+    ],
+    "format": "picture-text",
+    "hook": "And one time she made every student stand up, one at a time, and she told each one of us that we matter.",
+    "platform": "facebook",
+    "title": "Capturing Your Audience (HONY Vidal Chastanet)",
+    "url": "https://platformmagazine.org/2015/02/10/capturing-your-audience/",
+    "why_it_worked": "One specific child, one specific adult, one quoted line — then Obama, Ellen, and a $100k fundraiser followed."
+  },
+  {
+    "caption_style": "Multi-part series; mother's voice, then Gabe's own voice; perspective shift mid-story",
+    "category": "storytelling",
+    "creator": "Romper",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "HONY",
+      "series",
+      "storytelling"
+    ],
+    "format": "picture-text",
+    "hook": "I raised a flag with the pediatrician.",
+    "platform": "facebook",
+    "title": "Humans Of New York Shares Gabe's Story As Its First In A Pediatric Cancer Series",
+    "url": "https://www.romper.com/p/humans-of-new-york-shares-gabes-story-as-its-first-in-a-pediatric-cancer-series-10185",
+    "why_it_worked": "Serial storytelling: each post ends mid-story so the next post is awaited, not scrolled past."
+  },
+  {
+    "caption_style": "Mandela quote + Souza daycare photo; most-liked tweet record; 7 of top 10 most-liked were Obama's",
+    "category": "viral-post",
+    "creator": "Barack Obama (@BarackObama)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "quote",
+      "photo"
+    ],
+    "format": "picture-text",
+    "hook": "No one is born hating another person because of the color of his skin or his background or his religion.",
+    "platform": "x",
+    "title": "How Barack Obama became top of the Twitter charts",
+    "url": "https://irishtimes-irishtimes-prod.web.arc-cdn.net/culture/how-barack-obama-became-top-of-the-twitter-charts-1.3189705",
+    "why_it_worked": "Borrowed line, perfect timing (day after Charlottesville), warm photo — curation as authorship."
+  },
+  {
+    "caption_style": "3-tweet thread; 3M likes, 1.2M retweets on tweet 1; passed Ariana Grande's 2.7M",
+    "category": "viral-post",
+    "creator": "Barack Obama (@BarackObama)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "record",
+      "thread"
+    ],
+    "format": "picture-text",
+    "hook": "No one is born hating another person because of the color of his skin or his background or his religion.",
+    "platform": "x",
+    "title": "Barack Obama breaks the record for most-liked Tweet",
+    "url": "https://www.engadget.com/2017-08-16-barack-obama-most-liked-tweet-charlottesville.html",
+    "why_it_worked": "Thread split at clause breaks so each tweet is shareable alone; tweet 1 carries hook and photo."
+  },
+  {
+    "caption_style": "2.8M+ likes, 1.2M+ retweets; passed Grande and DeGeneres' Oscars selfie",
+    "category": "viral-post",
+    "creator": "Madhyamam Online",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "record"
+    ],
+    "format": "picture-text",
+    "hook": "No one is born hating another person because of the color of his skin or his background or his religion.",
+    "platform": "x",
+    "title": "Obama's Charlottesville tweet most liked tweet in history",
+    "url": "https://madhyamamonline.com/amp/international/2017/aug/16/obamas-charlottesvile-tweet-most-liked-tweet-history",
+    "why_it_worked": "A moral statement posted as the news broke; likes as public stance, not discussion."
+  },
+  {
+    "caption_style": "Full three-tweet quote reproduced; 3M+ likes per Favstar; follow-ups 300k+ retweets each",
+    "category": "viral-post",
+    "creator": "The Free Library / Western Mail",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "record",
+      "quote"
+    ],
+    "format": "picture-text",
+    "hook": "No-one is born hating another person because of the colour of his skin or his background or his religion.",
+    "platform": "x",
+    "title": "Obama's response most-liked tweet in history.",
+    "url": "https://www.thefreelibrary.com/Obama%27s+response+most-liked+tweet+in+history.-a0500786817",
+    "why_it_worked": "Full quote in three parts; the middle tweet (taught to love) is the emotional payoff."
+  },
+  {
+    "caption_style": "3.2M likes; Wendy's Nuggs tweet still led retweets at 3.7M",
+    "category": "viral-post",
+    "creator": "Ubergizmo",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "record"
+    ],
+    "format": "picture-text",
+    "hook": "No one is born hating another person because of the color of his skin or his background or his religion…",
+    "platform": "x",
+    "title": "Barack Obama’s Charlottesville Tweet Is The Most Liked Tweet Ever",
+    "url": "https://www.ubergizmo.com/2017/08/barack-obama-charlottesville-tweet-most-liked/",
+    "why_it_worked": "Likes vs retweets diverge: Obama owned likes, Carter Wilkerson owned retweets — different jobs."
+  },
+  {
+    "caption_style": "2.8M likes; 4th most-retweeted; Louis Tomlinson 2.57M retweets ahead of it",
+    "category": "viral-post",
+    "creator": "Gadgets360",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "record"
+    ],
+    "format": "picture-text",
+    "hook": "No one is born hating another person because of the color of his skin or his background or his religion.",
+    "platform": "x",
+    "title": "Twitter Says Obama's Tweet on Charlottesville Violence Becomes Most Liked Ever",
+    "url": "https://www.gadgets360.com/social-networking/news/twitter-obama-charlottesvile-most-liked-tweet-ever-1738250/amp",
+    "why_it_worked": "Eight of the top 10 most-liked tweets came from 2017 — news moments dominate the likes leaderboard."
+  },
+  {
+    "caption_style": "All three tweets reproduced; photo by Pete Souza, daycare 2011; 4.276M likes at writing",
+    "category": "viral-post",
+    "creator": "Innovation Village",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "record",
+      "photo"
+    ],
+    "format": "picture-text",
+    "hook": "No one is born hating another person because of the color of his skin or his background or his religion…",
+    "platform": "x",
+    "title": "Tweet from @BarackObama on the Charlottesville incident is now the most liked Tweet ever",
+    "url": "https://innovation-village.com/tweet-barack-obama-charlottesville/",
+    "why_it_worked": "Photo provenance (Souza, 2011) matters: a real moment, not a stock image, behind the quote."
+  },
+  {
+    "caption_style": "Quote box: one sentence, bold/italic one or two words, flat background, face when possible",
+    "category": "quote-image",
+    "creator": "DigitalMarketer",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "quote-image",
+      "design",
+      "quote-box"
+    ],
+    "format": "picture-text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How to Build Highly Engaging Images for Your Facebook Page",
+    "url": "https://www.digitalmarketer.com/blog/engaging-images-facebook-page/",
+    "why_it_worked": "Quote should be a quick insight into longer content; clean background, message over image."
+  },
+  {
+    "caption_style": "10 categories of quotes; motivational, life, love, humor, wisdom, success, friendship, courage",
+    "category": "quote-image",
+    "creator": "AIGift / Alibaba",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "quote-image",
+      "motivational"
+    ],
+    "format": "picture-text",
+    "hook": "Success is not final, failure is not fatal: It is the courage to continue that counts.",
+    "platform": "facebook",
+    "title": "100+ Best Facebook Images and Quotes for Every Occasion",
+    "url": "https://aigift.alibaba.com/quotes/facebook-images-and-quotes",
+    "why_it_worked": "Shows the wallpaper problem: the most-copied quotes are the most invisible — specificity beats aphorism."
+  },
+  {
+    "caption_style": "Font choice, background contrast, image quality; inspirational, motivational, humorous, thought-provoking",
+    "category": "quote-image",
+    "creator": "Ocoya",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "quote-image",
+      "design",
+      "typography"
+    ],
+    "format": "picture-text",
+    "hook": "The best way to predict the future is to create it.",
+    "platform": "facebook",
+    "title": "Creative Quotes for Eye-Catching Facebook Cover Photos",
+    "url": "https://www.ocoya.com/blog/creative-quotes-facebook-covers",
+    "why_it_worked": "Contrast and clarity decide whether a quote cover is read or skipped."
+  },
+  {
+    "caption_style": "Marketplace of quote bundles: 46,000-quote mega bundle, Canva templates, PLR/MRR packs",
+    "category": "quote-image",
+    "creator": "Etsy",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "quote-image",
+      "templates",
+      "marketplace"
+    ],
+    "format": "picture-text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Quotes for Facebook",
+    "url": "https://www.etsy.com/market/quotes_for_facebook",
+    "why_it_worked": "Evidence of saturation: quote images are a commodity market — differentiation must come from the line, not the template."
+  },
+  {
+    "caption_style": "Photo + quote pairings by mood; funny quotes thrive on timing and exaggeration",
+    "category": "quote-image",
+    "creator": "AIGift / Alibaba",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "quote-image",
+      "humor"
+    ],
+    "format": "picture-text",
+    "hook": "I’m not lazy, I’m on energy-saving mode.",
+    "platform": "facebook",
+    "title": "100+ Best Facebook Photo Quotes for Every Mood & Moment",
+    "url": "https://aigift.alibaba.com/quotes/facebook-photo-quotes",
+    "why_it_worked": "Funny quotes work as relatable comedy; motivational quotes as visual mantras — different jobs, same canvas."
+  },
+  {
+    "caption_style": "Page reach 1.37-1.65% vs Groups 20-40%; 97.3% of most-viewed US posts had no link; hybrid Page+Group strategy",
+    "category": "groups-pages",
+    "creator": "sociilabs (claude-content-writer)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "groups-pages",
+      "algorithm",
+      "reach"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Facebook Content Conventions",
+    "url": "https://github.com/sociilabs/claude-content-writer/blob/HEAD/references/facebook-conventions.md",
+    "why_it_worked": "Clearest hybrid rule: Page for SEO/ads, Group for organic conversation; same post in both is a similarity penalty."
+  },
+  {
+    "caption_style": "Groups 3x interactions/post, 6.8% vs 2.1% engagement; Pages rank in Google; most brands run both",
+    "category": "groups-pages",
+    "creator": "Henify",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "groups-pages",
+      "engagement"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Facebook Groups vs Pages 2026: Growth Strategy Comparison",
+    "url": "https://henify.com/blog/facebook-groups-vs-pages-which-strategy-wins-in-2026",
+    "why_it_worked": "Groups retain, Pages discover — the 2026 decision is both, not either/or."
+  },
+  {
+    "caption_style": "Page reach ~1.25% (870k+ posts, 2026); Groups notify members; 1.8B people use Groups monthly",
+    "category": "groups-pages",
+    "creator": "PilotPoster",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "groups-pages",
+      "reach"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Facebook Groups vs Pages: Which Is Better for Business?",
+    "url": "https://www.pilotposter.com/blog/facebook-groups-vs-pages-for-business/",
+    "why_it_worked": "Largest recent Page-reach benchmark (1.25%) with the Groups notification advantage explained."
+  },
+  {
+    "caption_style": "Effort-based signals: long comments and reply threads outweigh passive likes; passive groups lost 60-70% reach since 2021",
+    "category": "groups-pages",
+    "creator": "Social Media Marketing Techniques",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "groups-pages",
+      "algorithm",
+      "caveat"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "7 Proofs the 2026 Facebook Algorithm Favors Groups",
+    "url": "https://socialmediamarketingtechniques.com/2026-facebook-algorithm/",
+    "why_it_worked": "Honest counterpoint: Groups win only when active — dead groups lost most of their reach too."
+  },
+  {
+    "caption_style": "Groups 20-40% reach vs Pages 1.6-5.9%; 2.04B monthly participants 2026; engagement 200-400% in thriving groups",
+    "category": "groups-pages",
+    "creator": "DailyStory",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "groups-pages",
+      "reach",
+      "community"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "12 tips to use Facebook Groups to grow your business",
+    "url": "https://www.dailystory.com/blog/12-tips-to-use-facebook-groups-to-grow-your-business/",
+    "why_it_worked": "Quantifies the gap and the mechanism: opted-in members who expect the content."
+  },
+  {
+    "caption_style": "Image + 4-word caption; published within 11 minutes of Super Bowl blackout; 16k retweets first hour",
+    "category": "viral-post",
+    "creator": "Oreo (@Oreo)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "real-time",
+      "picture-text"
+    ],
+    "format": "text",
+    "hook": "You can still dunk in the dark.",
+    "platform": "x",
+    "title": "Real-Time Marketing: 12 Examples That Went Viral (Oreo blackout tweet)",
+    "url": "https://www.advergize.com/real-time-marketing-examples/",
+    "why_it_worked": "Speed + relevance + product fit; war-room preparation disguised as spontaneity."
+  },
+  {
+    "caption_style": "Ask, impossible number (18 million), public quest; Wendy's 1M to 2.24M followers in 2017",
+    "category": "viral-post",
+    "creator": "Wendy's / Carter Wilkerson",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "brand",
+      "quest"
+    ],
+    "format": "text",
+    "hook": "Yo @Wendys, how many retweets for a year of free chicken nuggets?",
+    "platform": "x",
+    "title": "Top 12 Viral Marketing Examples (Wendy's Tweets, Oreo)",
+    "url": "https://referralrock.com/blog/viral-marketing/",
+    "why_it_worked": "A specific absurd goal turned a joke into a campaign; the brand honoured the spirit of the deal."
+  },
+  {
+    "caption_style": "Oreo dunk in the dark; Carter Wilkerson HELP ME PLEASE. A MAN NEEDS HIS NUGGS",
+    "category": "viral-post",
+    "creator": "CanIRank",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "most-valuable"
+    ],
+    "format": "text",
+    "hook": "Power out? No problem.",
+    "platform": "x",
+    "title": "The 19 Most Valuable Tweets of All Time",
+    "url": "http://www.canirank.com/blog/most-valuable-tweets/",
+    "why_it_worked": "Values single tweets by earned attention; Kylie Jenner Snapchat, Oreo, NuggsForCarter side by side."
+  },
+  {
+    "caption_style": "Published results only: Oreo ~10k retweets/hour, ALS $115M, Wendy's 3.4M+ retweets, Chipotle 250k submissions",
+    "category": "viral-post",
+    "creator": "5WPR",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "campaigns",
+      "results"
+    ],
+    "format": "text",
+    "hook": "You can still dunk in the dark.",
+    "platform": "x",
+    "title": "5 Best Social Media Marketing Campaigns: Oreo to Chipotle",
+    "url": "https://www.5wpr.com/new/best-social-media-marketing-campaigns/",
+    "why_it_worked": "Only campaigns with published, attributable results — a filter against viral mythology."
+  },
+  {
+    "caption_style": "Oreo, Wendy's, Dove; 20k+ likes and retweets on the blackout tweet",
+    "category": "viral-post",
+    "creator": "Cardinal Digital",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "campaigns"
+    ],
+    "format": "text",
+    "hook": "You can still dunk in the dark.",
+    "platform": "x",
+    "title": "What is Viral Marketing? Examples of Great Campaigns",
+    "url": "https://www.cardinaldigital.com/blog-article/what-is-viral-marketing-examples-of-great-campaigns",
+    "why_it_worked": "Oreo and Wendy's both began with a small tweet — the mechanism is a human exchange, not a budget."
+  },
+  {
+    "caption_style": "Denny's hidden-message scavenger hunt; Wendy's Nuggs; SpongeBob mocking meme",
+    "category": "viral-post",
+    "creator": "FasterCapital",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "meme",
+      "brand"
+    ],
+    "format": "text",
+    "hook": "zoom in on the syrup.",
+    "platform": "x",
+    "title": "Syrup Tweet articles and guides",
+    "url": "https://fastercapital.com/keyword/syrup-tweet.html",
+    "why_it_worked": "Documents the zoom-in meme mechanics: hidden gems, absurdity, curiosity as the engine."
+  },
+  {
+    "caption_style": "Ship 30 for 30 $1M+ from one tweet; Sahil Bloom $10M Twitter-first; Justin Welsh $5M, zero employees",
+    "category": "threads",
+    "creator": "Parag Arora",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "GTM",
+      "creators"
+    ],
+    "format": "thread",
+    "hook": "Who wants to write online every day for 30 days?",
+    "platform": "x",
+    "title": "The Twitter GTM Playbook: 27 Verified Companies That Hit $1M+ ARR Without Traditional Sales",
+    "url": "https://paragarora.com/research/twitter-gtm-million-arr/report/",
+    "why_it_worked": "Verified revenue, not vibes: threads as top of funnel to newsletter/product."
+  },
+  {
+    "caption_style": "Advice, complex-topic, expert-skill, how-I-did-it, story, visual, compilation; Naval and Sahil Bloom examples",
+    "category": "threads",
+    "creator": "Hypefury",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "formats"
+    ],
+    "format": "thread",
+    "hook": "Seek wealth, not money or status.",
+    "platform": "x",
+    "title": "7 amazing Twitter thread formats you should use",
+    "url": "https://hypefury.com/blog/en/twitter-thread-formats/",
+    "why_it_worked": "Naval's thread and Sahil's SWIFT explainer show two thread jobs: reference vs translation."
+  },
+  {
+    "caption_style": "Dickie Bush Ship 30 for 30 origin; Sahil Bloom 100K Club ask to six people",
+    "category": "threads",
+    "creator": "Summarize.Tech",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "growth",
+      "ask"
+    ],
+    "format": "thread",
+    "hook": null,
+    "platform": "x",
+    "title": "I spent 1,637 hours studying the fastest growing newsletters (summary)",
+    "url": "https://www.summarize.tech/www.youtube.com/watch?v=XUCiFyjtdVI",
+    "why_it_worked": "The ask as a growth move: a public question to six people grew a following to 100k."
+  },
+  {
+    "caption_style": "Sahil Bloom named frameworks; Justin Welsh; Amanda Natividad; Ship 30 atomic essay",
+    "category": "threads",
+    "creator": "SupaBird",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "creators",
+      "frameworks"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "7 Best Twitter Accounts for Founders and Marketers in 2026",
+    "url": "https://supabird.io/articles/best-twitter-accounts",
+    "why_it_worked": "Named ideas travel: a labelled framework survives repackaging across formats."
+  },
+  {
+    "caption_style": "Carousel: reader email, 4 steps, named concepts (sunk-cost trap, evidence asymmetry, 30-for-30 approach)",
+    "category": "storytelling",
+    "creator": "Sahil Bloom (@sahilbloom)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "creators",
+      "frameworks",
+      "carousel"
+    ],
+    "format": "picture-text",
+    "hook": "Too late is a myth.",
+    "platform": "facebook",
+    "title": "Instagram post by Sahil Bloom: How To Reinvent Your Life",
+    "url": "https://www.instagram.com/p/Dbdh5bQDs1l/",
+    "why_it_worked": "Cross-platform note: the same named-framework thread format works as a carousel; comments quote specific lines."
+  },
+  {
+    "caption_style": "Dataset visualisation: 27 companies, tactics, median ARR by tactic",
+    "category": "threads",
+    "creator": "Parag Arora",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "GTM",
+      "data"
+    ],
+    "format": "thread",
+    "hook": null,
+    "platform": "x",
+    "title": "The Twitter GTM Playbook (visualisation)",
+    "url": "https://paragarora.com/research/twitter-gtm-million-arr/viz.html",
+    "why_it_worked": "Creator-to-product has the highest median ARR; build-in-public is the most common tactic (10 of 27)."
+  },
+  {
+    "caption_style": "Bold headline over mundane arrest photo; caption: Two arrests have been made; 1.3k likes, 480 comments",
+    "category": "screenshot-repost",
+    "creator": "LADbible",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "screenshot-repost",
+      "shock-headline",
+      "caution"
+    ],
+    "format": "picture-text",
+    "hook": "FIVE CHILDREN DISCOVERED LOCKED IN FILTHY 'DUNGEON' WITH CAMERAS THAT THEY COULDN'T ESCAPE FROM",
+    "platform": "facebook",
+    "title": "FIVE CHILDREN DISCOVERED LOCKED IN FILTHY 'DUNGEON' (Facebook post)",
+    "url": "https://www.facebook.com/LADbible/posts/pfbid0ezGSwdJ93pXHcjkWS5p3VqxbViPG8tcoZSR7WMrMzD3NddYNgrdMinks1T4dartYl",
+    "why_it_worked": "Cautionary example: sensational headline over a mundane image drives outrage comments — and hides/reports."
+  },
+  {
+    "caption_style": "Screenshot from video, headline overlay, caption: Footage of the incident went viral; 700 likes, 760 comments",
+    "category": "screenshot-repost",
+    "creator": "LADbible",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "screenshot-repost",
+      "shock-headline",
+      "caution"
+    ],
+    "format": "picture-text",
+    "hook": "CYCLIST WHO KNEED GIRL, 5, ONTO FLOOR HITS BACK AFTER LOSING LEGAL BATTLE.",
+    "platform": "facebook",
+    "title": "CYCLIST WHO KNEED GIRL, 5, ONTO FLOOR HITS BACK AFTER LOSING LEGAL BATTLE (Facebook post)",
+    "url": "https://www.facebook.com/LADbible/posts/pfbid02VFZ2cEDJN92YAvwcvuhGjez9saCDU6vLfz1hyo2iFhK5UcTQbscd2TnYWkZb3HVSl",
+    "why_it_worked": "Shows the cost side: comment thread dominated by threats and profanity when the headline asserts intent the video cannot prove."
+  },
+  {
+    "caption_style": "Portrait + bold headline + one-line caption: Hide in plain sight and all that; 110 likes, 6 comments",
+    "category": "screenshot-repost",
+    "creator": "LADbible",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "screenshot-repost",
+      "headline-frame",
+      "deep-dive"
+    ],
+    "format": "picture-text",
+    "hook": "MAN TAUNTED POLICE BY COMMENTING ON HIS OWN WANTED POSTER ON FACEBOOK",
+    "platform": "facebook",
+    "title": "MAN TAUNTED POLICE BY COMMENTING ON HIS OWN WANTED POSTER ON FACEBOOK (Facebook post)",
+    "url": "https://www.facebook.com/LADbible/posts/pfbid02WKtDURwy3wKHLQQksZxvJnSQFYLzoiWcqyVtnXF7fxSz6Lzk3ueQ3FhzNuJ87CP8l",
+    "why_it_worked": "Same frame, mild emotion, small result — the format guarantees legibility, the emotion sets the ceiling."
+  },
+  {
+    "caption_style": "Ideal length ~50 chars (BuzzSumo 1B posts); 80-150 also strong; SocialInsider engagement by post type",
+    "category": "length",
+    "creator": "Marketing Scoop",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "length",
+      "BuzzSumo"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How to Create the Perfect Facebook Post in 2025",
+    "url": "https://www.marketingscoop.com/marketing/how-to-craft-perfect-posts-for-facebook-linkedin-twitter-slideshare/",
+    "why_it_worked": "Reconciles short-for-likes with longer-for-shares in one place."
+  },
+  {
+    "caption_style": "Organic Facebook 1-80 chars; BuzzSumo 800M posts <50 chars most engaging; paid 5-18 words",
+    "category": "length",
+    "creator": "VeryGoodCopy",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "length",
+      "BuzzSumo"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "The Ideal Social Media Post Length: A Guide for Every Platform",
+    "url": "https://www.verygoodcopy.com/hootsuite-1/the-ideal-social-media-post-length-a-guide-for-every-platform",
+    "why_it_worked": "Cites the original BuzzSumo sample size and the Jeff Bullas 66% figure with provenance."
+  },
+  {
+    "caption_style": "Limit 63,206 chars; optimal 40-80; engagement table by length band",
+    "category": "length",
+    "creator": "LetterCounter",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "length",
+      "limits"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Facebook Character Limits 2026: Posts, Ads, Bios & Page Descriptions",
+    "url": "https://lettercounter.org/blog/facebook-character-limit-guide/",
+    "why_it_worked": "Limit vs optimum distinguished: 63k allowed, 40-80 optimal."
+  },
+  {
+    "caption_style": "Honest note: most recent big study is 2016, an eternity in social years, but still the best starting point",
+    "category": "length",
+    "creator": "University of St Andrews",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "length",
+      "caveat"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Ideal length of social media posts: a guide for Facebook",
+    "url": "https://communications.wp.st-andrews.ac.uk/2024/01/25/ideal-length-of-social-media-posts-a-guide-for-facebook/",
+    "why_it_worked": "The only source that says plainly how old the length data is — essential honesty for our doc."
+  },
+  {
+    "caption_style": "Facebook 40-80 chars (+66%); Twitter 71-100; mobile shows ~150-200 chars before truncation",
+    "category": "length",
+    "creator": "LetterCounter",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "length",
+      "mobile"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Optimal Post Length by Platform: What the Engagement Data Shows",
+    "url": "https://lettercounter.org/blog/optimal-post-length-engagement-data/",
+    "why_it_worked": "Mobile truncation point (150-200 chars) is the practical See More wall for Facebook."
+  },
+  {
+    "caption_style": "Optimal 40 chars; image or link is the star; video sweet spot ~2 min at 70% engagement",
+    "category": "length",
+    "creator": "Techno Goober",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "length",
+      "video"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How to Make a Facebook Post People Actually Engage With",
+    "url": "https://www.technogoober.com/blog/how-to-craft-the-perfect-facebook-post/",
+    "why_it_worked": "Short text + strong attachment: the caption is not the post, the attachment is."
+  },
+  {
+    "caption_style": "Headline 25-55 chars; <50 char posts most engagement; list posts with 10 perform best; no-hashtag posts win",
+    "category": "length",
+    "creator": "Social Media Today",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "length",
+      "headlines",
+      "hashtags"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "5 Key Lessons to Help Boost the Performance of Your Facebook Posts",
+    "url": "https://www.socialmediatoday.com/social-networks/5-key-lessons-help-boost-performance-your-facebook-posts",
+    "why_it_worked": "Three independent findings in one: headline length, post length, and the no-hashtag result."
+  },
+  {
+    "caption_style": "Short posts get likes, long posts (450+ chars) get shares; 450 and 700 chars highest shares",
+    "category": "length",
+    "creator": "MakeUseOf",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "length",
+      "shares-vs-likes"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How to Get More Likes and Shares on Facebook",
+    "url": "https://www.makeuseof.com/tag/how-to-get-more-likes-and-shares-on-facebook-according-to-researchers/",
+    "why_it_worked": "The key split: likes and shares want different lengths — use one length per job."
+  },
+  {
+    "caption_style": "Facebook up to 80 chars; paid ads 5-19 words; Facebook video 30-60s",
+    "category": "length",
+    "creator": "GenX Translation Services",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "length"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Ideal Length of Social Media Posts: A Guide for Every Platform",
+    "url": "https://www.genxtranslationservices.com/post/social-media-posts-the-ideal-lengths-across-all-platforms",
+    "why_it_worked": "Compact cross-format table: text, ads, and video lengths in one place."
+  },
+  {
+    "caption_style": "Organic 1-80 chars; ad headline 5 words, ad text 19 words, link description 13 words",
+    "category": "length",
+    "creator": "Repithwin",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "length",
+      "ads"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Ideal Length of Social Media Posts: A Guide for Every Platform",
+    "url": "https://blog.repithwin.com/ideal-length-of-social-media-posts-a-guide-for-every-platform/",
+    "why_it_worked": "Ad copy lengths differ from organic — 5-word headlines, 19-word ad text."
+  },
+  {
+    "caption_style": "Facebook 1-80 chars optimal; lead with key message before See More; Meta 2026 guidance agrees",
+    "category": "length",
+    "creator": "Digital Marketing Notes",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "length"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Social media post length, ideal sizes for each platform",
+    "url": "https://digitalmarketingnotes.site/social-media-post-length-ideal-sizes-for-each-platform/",
+    "why_it_worked": "Confirms the 40-80 rule against Meta's own 2026 guidance to lead with the key message."
+  },
+  {
+    "caption_style": "Native formats: iOS Note confession, iMessage conversation, Tweet/X review card; screenshots outperform polished creative on cold traffic",
+    "category": "screenshot-repost",
+    "creator": "gquthier (autonomous-ad-creative)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "screenshot-repost",
+      "native-formats",
+      "text-card"
+    ],
+    "format": "picture-text",
+    "hook": null,
+    "platform": "x",
+    "title": "Native & High-CTR Ad Format Library (native-formats.md)",
+    "url": "https://github.com/gquthier/autonomous-ad-creative/blob/HEAD/formats/native-formats.md",
+    "why_it_worked": "Native screenshot formats win because they do not look like ads — zero ad feel, high thumb-stop."
+  },
+  {
+    "caption_style": "Turn text into a clean tweet-style image; light/dark, 1:1, 9:16, card; watermark on free",
+    "category": "quote-image",
+    "creator": "MakeItAQuote",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "text-card",
+      "tools",
+      "quote-card"
+    ],
+    "format": "picture-text",
+    "hook": null,
+    "platform": "x",
+    "title": "Tweet Generator: Make a Tweet Image or Turn a Tweet into a Quote (Free)",
+    "url": "https://makeitaquote.ai/tweet-generator/",
+    "why_it_worked": "Shows the tooling risk too: fake tweets are trivial to make, so real screenshots must keep handle and timestamp."
+  },
+  {
+    "caption_style": "Screenshot route for proof (handle, badge, timestamp) vs restyle route for reuse; 1:1 and 9:16 presets",
+    "category": "screenshot-repost",
+    "creator": "Circleboom",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "screenshot-repost",
+      "text-card",
+      "tools"
+    ],
+    "format": "picture-text",
+    "hook": null,
+    "platform": "x",
+    "title": "How to turn a tweet into a shareable image",
+    "url": "https://circleboom.com/blog/how-to-turn-a-tweet-into-a-shareable-image",
+    "why_it_worked": "The decision rule: screenshot when social context is the point, restyle when the idea matters more than the frame."
+  },
+  {
+    "caption_style": "Quote card: text, author line, clean background; line choice and contrast decide the result",
+    "category": "quote-image",
+    "creator": "Circleboom",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "quote-card",
+      "typography",
+      "design"
+    ],
+    "format": "picture-text",
+    "hook": null,
+    "platform": "x",
+    "title": "How to create a quote card from a tweet",
+    "url": "https://circleboom.com/blog/how-to-create-a-quote-card-from-a-tweet",
+    "why_it_worked": "A sharp tweet on a plain card beats a weak line on an ornate one; solid colour beats busy photo."
+  },
+  {
+    "caption_style": "Brené Brown vulnerability, Mel Robbins quote (6.1k likes, 1.5k shares), Jay Shetty most-viewed post; short body, depth in comments",
+    "category": "viral-post",
+    "creator": "Paperbell",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "coaches",
+      "case-study"
+    ],
+    "format": "text",
+    "hook": "You’re one decision away from a completely different life",
+    "platform": "facebook",
+    "title": "How To Go Viral on Facebook in 2026: 8 Strategies That Actually Work for Coaches",
+    "url": "https://paperbell.com/blog/how-to-go-viral-on-facebook/",
+    "why_it_worked": "Five real coach posts with the mechanism each time; Laurel Portié trick: short body, deeper content in comments."
+  },
+  {
+    "caption_style": "2025 top over-performing posts ranked by multiples of average likes/views",
+    "category": "viral-post",
+    "creator": "Resonate (Substack)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "trends",
+      "data"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "What's Resonating: Monday, December 15th",
+    "url": "https://whatsresonating.substack.com/p/whats-resonating-monday-december-b8f",
+    "why_it_worked": "Over-performance (multiple of average) is a better virality measure than raw views for small pages."
+  },
+  {
+    "caption_style": "Leaderboard Nov 2026: Cute New World image post 224k interactions, 5M views, 40,723 shares; 5-Minute Crafts Reel 167k interactions",
+    "category": "viral-post",
+    "creator": "Publisher in a Box / NewsBomb",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "leaderboard",
+      "image-post"
+    ],
+    "format": "picture-text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Facebook to send alert when your posts are going viral, and respond to them",
+    "url": "https://publisherinabox.kit.com/posts/facebook-to-send-alert-when-your-posts-are-going-viral-and-respond-to-them",
+    "why_it_worked": "Live leaderboard evidence: a question in the image, no link, 18% shares; a 5-word caption on a Reel that shows the build."
+  },
+  {
+    "caption_style": "5-slide carousel, same question, absurd answers (MATCHA!!, Y2K fashion); caption: our favourite trend was everything u did; 1.2k likes, 470 comments",
+    "category": "viral-post",
+    "creator": "Meta India",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "carousel",
+      "meme"
+    ],
+    "format": "picture-text",
+    "hook": "What was your favourite trend of 2025?",
+    "platform": "facebook",
+    "title": "What was your favourite trend of 2025? (Facebook carousel)",
+    "url": "https://www.facebook.com/MetaIndia/posts/pfbid0h968GTHL6tNasQYZBe5M5b7HzqegBba9z8i5sYhi2LURbn34wpzrWaRdeWgQ2scbl",
+    "why_it_worked": "Bait-and-switch per slide: a serious question answered with absurd punchlines; comments name their favourite slide."
+  },
+  {
+    "caption_style": "40-tweet thread republished as an essay; wealth vs money vs status; leverage, specific knowledge",
+    "category": "threads",
+    "creator": "Naval Ravikant (@naval)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "naval",
+      "reference"
+    ],
+    "format": "thread",
+    "hook": "Seek wealth, not money or status.",
+    "platform": "x",
+    "title": "How to Get Rich (without getting lucky)",
+    "url": "https://alwaysday1.beehiiv.com/p/get-rich",
+    "why_it_worked": "Every tweet is a standalone aphorism, so the thread survives as screenshots, a book, and a podcast."
+  },
+  {
+    "caption_style": "Tweet-by-tweet reading; thread head https://twitter.com/naval/status/1002103360646823936",
+    "category": "threads",
+    "creator": "Morning Brew / Founders Journal",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "naval",
+      "deep-dive"
+    ],
+    "format": "thread",
+    "hook": "Seek wealth, not money or status. Wealth is having assets that earn while you sleep.",
+    "platform": "x",
+    "title": "How to Get Rich (Without Getting Lucky) — Naval thread read aloud",
+    "url": "https://foundersjournalpod.morningbrew.com/how-to-get-rich-without-getting-lucky/",
+    "why_it_worked": "Called the most viral business thread ever; the reading shows each tweet earns its place."
+  },
+  {
+    "caption_style": "Thread broken into wealth, equity, specific knowledge, leverage sections",
+    "category": "threads",
+    "creator": "Listen Money Matters",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "naval"
+    ],
+    "format": "thread",
+    "hook": "Seek wealth, not money or status. Wealth is having assets that earn while you sleep.",
+    "platform": "x",
+    "title": "How To Get Rich Without Getting Lucky (Naval thread breakdown)",
+    "url": "https://www.listenmoneymatters.com/how-to-get-rich-without-getting-lucky/",
+    "why_it_worked": "Shows the thread is really a blog post in 40 parts — density, not length, is the variable."
+  },
+  {
+    "caption_style": "Full tweetstorm reproduced; Naval: principles carried in his head for 30 years, information-dense and timeless",
+    "category": "threads",
+    "creator": "Navalmanack",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "naval",
+      "book"
+    ],
+    "format": "thread",
+    "hook": "Seek wealth, not money or status.",
+    "platform": "x",
+    "title": "Almanack of Naval Ravikant",
+    "url": "https://navalmanack.vercel.app/understanding-wealth",
+    "why_it_worked": "The thread became a book because it was timeless — no news hook, no date, no platform reference."
+  },
+  {
+    "caption_style": "5M posts, 1,000 businesses: emoji posts +29% pageviews; 1 emoji optimum; down arrow best; place at end",
+    "category": "emoji",
+    "creator": "Echobox",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "emoji",
+      "study",
+      "data"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Using emojis for marketing on Facebook: 4 expert tips",
+    "url": "https://www.echobox.com/resources/blog/do-facebook-emojis-increase-clicks-and-traffic/",
+    "why_it_worked": "Largest emoji dataset found, with a clear optimum (one) and placement (end) — not more is better."
+  },
+  {
+    "caption_style": "Academic study: each emoji reaction associated with 4% higher odds of improved vaccination intention",
+    "category": "emoji",
+    "creator": "Tien-Chin Wu et al. (GWU)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "emoji",
+      "groups",
+      "study"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Participant engagement in a moderated Facebook group to promote COVID-19 vaccination",
+    "url": "https://hsrc.himmelfarb.gwu.edu/gwhpubs/7077/",
+    "why_it_worked": "Emoji reactions are not vanity: in a moderated group they tracked with real intention change."
+  },
+  {
+    "caption_style": "21,000 posts, 57M reactions, 8M comments: Angry most likely to share, just-likes least likely",
+    "category": "emoji",
+    "creator": "William Pritchard",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "emoji",
+      "reactions",
+      "shares"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Emotional Reactions Predict sharing - a study of Facebook Media Pages",
+    "url": "https://www.slideshare.net/slideshow/emotional-reactions-predict-sharing-a-study-of-facebook-media-pages-william-pritchard-student-from-universite-paris-diderot/68707610",
+    "why_it_worked": "Strong emotion travels: Angry posts share most, plain Likes share least — the share-vs-like split quantified."
+  },
+  {
+    "caption_style": "130k posts after Reactions launch: likes/shares/comments still 97% of interactions; Love most used new reaction",
+    "category": "emoji",
+    "creator": "Agency Platform",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "emoji",
+      "reactions"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Wow, the Audiences Love Facebook",
+    "url": "https://www.agencyplatform.com/blog/wow-the-audiences-love/",
+    "why_it_worked": "Reactions barely moved engagement at launch — the Like still dominates, so optimise for comments/shares, not reactions."
+  },
+  {
+    "caption_style": "600 posts: on Facebook hashtags, images, long text help; emojis and videos can reduce engagement in this niche",
+    "category": "emoji",
+    "creator": "MDPI / Sustainability",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "emoji",
+      "study",
+      "counter-evidence"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "#ProtectNature — How Characteristics of Nature Conservation Posts Impact User Engagement on Facebook and Twitter",
+    "url": "https://Www.Mdpi.Com/2071-1050/13/22/12768",
+    "why_it_worked": "Counter-evidence to the emoji rule: in a serious niche, emojis reduced Facebook engagement — context matters."
+  },
+  {
+    "caption_style": "Reply under larger accounts, borrow distribution; good reply adds insight/example/number; 20-50 target accounts",
+    "category": "reply-strategy",
+    "creator": "SupaBird",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "reply-strategy",
+      "growth"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "The Reply Guy Strategy: A Growth Guide for X",
+    "url": "https://supabird.io/articles/the-reply-guy-strategy-a-growth-guide-for-x",
+    "why_it_worked": "A reply on a 50k-impression post can out-see your own 200-view post; mid-size accounts beat celebrities."
+  },
+  {
+    "caption_style": "15-25 accounts 2-10x your size; reply in first 15-30 min; 10-20 replies/day by hand; 2023 weights table",
+    "category": "reply-strategy",
+    "creator": "ClimbX",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "reply-strategy",
+      "growth",
+      "weights"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Twitter Reply Guy Strategy: Grow With Replies (2026)",
+    "url": "https://climbx.so/blog/twitter-reply-guy-strategy",
+    "why_it_worked": "The 2-10x rule: big enough to matter, small enough that your reply is visible."
+  },
+  {
+    "caption_style": "Single tweet 100-200 chars; thread 5-12; quote tweet addition under 150 chars; 50% of time replying",
+    "category": "reply-strategy",
+    "creator": "sytaylor (social-posts-plugin)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "reply-strategy",
+      "formats",
+      "length"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Twitter/X Optimization Guide",
+    "url": "https://github.com/sytaylor/social-posts-plugin/blob/HEAD/platforms/twitter.md",
+    "why_it_worked": "Practical ratios: 1-2 originals, 1-2 replies, 0-1 quote tweet per day; quote addition must add value, not This."
+  },
+  {
+    "caption_style": "70/30 rule: 70-80% replies, 20-30% originals; 30-50 target accounts 5-20x your size; early replies win",
+    "category": "reply-strategy",
+    "creator": "SupaBird",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "reply-strategy",
+      "70-30"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "How Replying and Commenting on Twitter (X) Grows Your Account",
+    "url": "https://supabird.io/articles/how-replying-to-tweets-grows-your-account-faster",
+    "why_it_worked": "Replies are the predictable growth path for new accounts; originals build the profile replies land on."
+  },
+  {
+    "caption_style": "Let Them Theory viral Facebook post 8.0M impressions; TikTok 17.7M views; 2.5M Facebook followers",
+    "category": "viral-post",
+    "creator": "Mel Robbins (via Scribd media coverage)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "book",
+      "theory"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Media Coverage of Mel Robbins' Let Them Theory",
+    "url": "https://www.scribd.com/document/974406326/The-Let-Them-Theory",
+    "why_it_worked": "A two-word named theory (Let Them) travelled across platforms — naming is the mechanism."
+  },
+  {
+    "caption_style": "Short clip, weak-vs-strong people contrast; 1.3k likes, 46 comments; comments echo the framework",
+    "category": "viral-post",
+    "creator": "Jay Shetty",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "short-video",
+      "clip",
+      "mindset"
+    ],
+    "format": "short-video",
+    "hook": "It’s all about what we’re focusing on",
+    "platform": "facebook",
+    "title": "It’s all about what we’re focusing on (Mel Robbins clip)",
+    "url": "https://www.facebook.com/jayshetty/videos/711332765154059/",
+    "why_it_worked": "A binary contrast (weak vs strong) that commenters expand in their own words."
+  },
+  {
+    "caption_style": "On-screen text carries the claim sound-off; caption is the claim + one emoji; 24k likes, 200 comments, split thread",
+    "category": "viral-post",
+    "creator": "Jay Shetty",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "short-video",
+      "deep-dive",
+      "debate"
+    ],
+    "format": "short-video",
+    "hook": "Hard conversations should make you closer",
+    "platform": "facebook",
+    "title": "Hard conversations should make you closer (Mel Robbins Podcast clip)",
+    "url": "https://www.facebook.com/reel/1224612936467214/",
+    "why_it_worked": "A debatable stance splits the room honestly — disagreement is the engagement engine."
+  },
+  {
+    "caption_style": "Weak vs strong across noticing mistakes, gossip, envy; 1.1k likes, 43 comments",
+    "category": "viral-post",
+    "creator": "Jay Shetty",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "short-video",
+      "clip"
+    ],
+    "format": "short-video",
+    "hook": "It’s all about what we’re focusing on",
+    "platform": "facebook",
+    "title": "It’s all about what we’re focusing on (Mel Robbins Show clip)",
+    "url": "https://www.facebook.com/jayshetty/videos/622331580907053/",
+    "why_it_worked": "Same framework, second clip — repetition of a named frame across clips builds recognition."
+  },
+  {
+    "caption_style": "Love without expectation vs transaction; caption thanks Mel Robbins; 48k likes, 490 comments, three-way debate",
+    "category": "viral-post",
+    "creator": "Jay Shetty",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "short-video",
+      "debate",
+      "love"
+    ],
+    "format": "short-video",
+    "hook": "That’s a transaction.",
+    "platform": "facebook",
+    "title": "That’s a transaction (Mel Robbins Podcast clip)",
+    "url": "https://www.facebook.com/reel/1681081842849883/",
+    "why_it_worked": "A 3-word verdict as caption; comments split three ways — the liveliest debate pattern in the set."
+  },
+  {
+    "caption_style": "Weekly top 10 by multiple of usual views; Jeremy Nguyen 97.4x usual, 145.9k views; openings analysed",
+    "category": "viral-post",
+    "creator": "Postel",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "weekly",
+      "creators"
+    ],
+    "format": "text",
+    "hook": "I just had a prospective student email me, hoping to do a PhD.",
+    "platform": "x",
+    "title": "What's Going Viral on X This Week: Top Posts by Creators",
+    "url": "https://www.postel.app/viral",
+    "why_it_worked": "Multiple-of-usual is the honest virality metric; the week's winners are specific, personal, and short."
+  },
+  {
+    "caption_style": "Ran it through Pangram: 100% human written. It's rare like seeing a double rainbow; 145.9k views, Nov 17",
+    "category": "viral-post",
+    "creator": "Jeremy Nguyen (@JeremyNguyenPhD)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "ai-detection",
+      "humor"
+    ],
+    "format": "text",
+    "hook": "I just had a prospective student email me, hoping to do a PhD.",
+    "platform": "x",
+    "title": "I just had a prospective student email me, hoping to do a PhD.",
+    "url": "https://x.com/JeremyNguyenPhD/status/2122642714814804320",
+    "why_it_worked": "Timely AI-detection joke with a concrete test result; 97.4x the author's usual views."
+  },
+  {
+    "caption_style": "One-line tribal claim; 84.2x usual, 134.1k views, Nov 18",
+    "category": "viral-post",
+    "creator": "John (@jrysana)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "tribal",
+      "tech"
+    ],
+    "format": "text",
+    "hook": "All of the best engineers I know are switching back to C++ from Rust",
+    "platform": "x",
+    "title": "All of the best engineers I know are switching back to C++ from Rust",
+    "url": "https://x.com/jrysana/status/2122982587924717610",
+    "why_it_worked": "A tribal comparison in a live argument — one sentence, instant side-taking."
+  },
+  {
+    "caption_style": "Photo post; 78.7x usual, 56.1k views, 945 followers",
+    "category": "viral-post",
+    "creator": "Kevin Liu (@kevskgs)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "photo",
+      "small-account"
+    ],
+    "format": "picture-text",
+    "hook": "Friendly reminder to update your GitHub readme!",
+    "platform": "x",
+    "title": "Friendly reminder to update your GitHub readme!",
+    "url": "https://x.com/kevskgs/status/2122800695741198436",
+    "why_it_worked": "945 followers, 56k views: a useful reminder with a photo beats follower count."
+  },
+  {
+    "caption_style": "Grok most-shared list, link-checked: GIF discovery 25.2M views, Chiikawa 16.7M, hippo/alligator 11M",
+    "category": "viral-post",
+    "creator": "Apna News",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "roundup",
+      "views"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Going Viral: November 10, 2026 – The Posts Everyone Is Sharing",
+    "url": "https://apnanews.ca/going-viral-november-10-2026-the-posts-everyone-is-sharing/",
+    "why_it_worked": "Shows what actually tops X on a given day: cute, weird, and visual — not threads."
+  },
+  {
+    "caption_style": "Cybertruck 7.3M, Chiikawa comic 5.8M, musician self-correction 4M, Robotaxi quote-post",
+    "category": "viral-post",
+    "creator": "Apna News",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "roundup"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Going Viral: November 12, 2026 – The Posts Everyone Is Sharing",
+    "url": "https://apnanews.ca/going-viral-november-12-2026-the-posts-everyone-is-sharing/",
+    "why_it_worked": "A musician's public self-correction at 4M views: honesty as a viral format."
+  },
+  {
+    "caption_style": "Pieter Levels Maps comparison 25.4M views; Danny Postma 26.75M; Jack Friks laptop complaint 13.8M; Ion tribal comparison 128k",
+    "category": "viral-post",
+    "creator": "Parsly",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "breakouts",
+      "2026"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "How to go viral on X (Twitter): what breaks out in 2026",
+    "url": "https://parsly.to/guides/how-to-go-viral-on-x/",
+    "why_it_worked": "Biggest posts are rarely about the product: comparisons everyone has an opinion on, relatable gripes."
+  },
+  {
+    "caption_style": "Boseman 6,736,110 likes; Musk Coca-Cola 4,166,905; Obama Mandela 3,390,684; Greta reply 328,997,280 views",
+    "category": "viral-post",
+    "creator": "Sorsa",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "records",
+      "likes"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Twitter Top Tweets Finder — most liked tweets of all time",
+    "url": "https://api.sorsa.io/playground/top-tweets",
+    "why_it_worked": "Live counts as of Nov 28, 2026: most-liked are moments, most-viewed is a reply."
+  },
+  {
+    "caption_style": "Hourly top 10 across platforms; X US trends listed beside Mastodon and others",
+    "category": "viral-post",
+    "creator": "Top 10 Trends",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "trends"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Top 10s on Friday, November 20, 2026",
+    "url": "https://top10-trends.vercel.app/archive/2026-11-20?hour=8",
+    "why_it_worked": "Trend lists show how fast X topics turn over — hourly, not daily."
+  },
+  {
+    "caption_style": "17M videos on Facebook, 10B views, $100M; challenge three people, snowball effect",
+    "category": "viral-post",
+    "creator": "ALS Association / Pete Frates",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "short-video",
+      "challenge",
+      "fundraising"
+    ],
+    "format": "short-video",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Mass Philanthropy and Social Media: From the Ice Bucket Challenge (UQAM)",
+    "url": "https://philab.uqam.ca/en/blog-fevrier-2018-philanthropie-de-masse-et-reseaux-sociaux-du-ice-bucket-challenge-la-crise-humanitaire-internationale-2/",
+    "why_it_worked": "Nomination as distribution: each video creates three new videos; the act is the content."
+  },
+  {
+    "caption_style": "$115M US, $220M worldwide; 17M participants; celebrities as participants not endorsers",
+    "category": "viral-post",
+    "creator": "Marketing with Dave",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "short-video",
+      "challenge",
+      "case-study"
+    ],
+    "format": "short-video",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Case Study: How the ALS Ice Bucket Challenge Raised $220M for Nonprofit Marketing",
+    "url": "https://marketingwithdave.com/case-study-how-the-als-ice-bucket-challenge-raised-220m-for-nonprofit-marketing/",
+    "why_it_worked": "Simple, copyable, physical: dump water, film it, nominate three — a 10-year-old and a CEO can both do it."
+  },
+  {
+    "caption_style": "$31.5M Jul 29-Aug 19, 638k new donors; Pete Frates posted the challenge on Facebook in late July",
+    "category": "viral-post",
+    "creator": "The NonProfit Times",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "short-video",
+      "challenge",
+      "fundraising"
+    ],
+    "format": "short-video",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Way Cool! - The NonProfit Times (Ice Bucket Challenge)",
+    "url": "https://thenonprofittimes.com/npt_articles/way-cool/",
+    "why_it_worked": "Day-by-day donation curve shows the tipping point: Aug 11-15, ~$2M a day."
+  },
+  {
+    "caption_style": "$115M in 8 weeks; NEK1 gene discovery funded; nomination chain as dare, performance, goodwill",
+    "category": "viral-post",
+    "creator": "ASMR Education",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "short-video",
+      "challenge"
+    ],
+    "format": "short-video",
+    "hook": null,
+    "platform": "facebook",
+    "title": "What was the name of the viral ice bucket challenge? ALS Ice Bucket Challenge 2014",
+    "url": "https://asmr.education/faq/2010s/als-ice-bucket-challenge-name-2014",
+    "why_it_worked": "The challenge funded real science (NEK1 gene, 2016) — the outcome justifies the format."
+  },
+  {
+    "caption_style": "1.2M videos uploaded, 15M comments and shares; 24-hour rule; Bill Gates and Mark Zuckerberg joined",
+    "category": "viral-post",
+    "creator": "Gabby Bryan (Penn State)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "short-video",
+      "challenge",
+      "case-study"
+    ],
+    "format": "short-video",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Case Study: The ALS Ice Bucket Challenge",
+    "url": "https://sites.psu.edu/gmbryan/2019/02/24/case-study-the-als-ice-bucket-challenge/",
+    "why_it_worked": "24-hour deadline creates urgency without a timer; social expiry beats technical expiry."
+  },
+  {
+    "caption_style": "Denny's zoom-in meme; Oreo blackout; Arby's Pharrell hat as trendjacking cases",
+    "category": "viral-post",
+    "creator": "FasterCapital",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "meme",
+      "trendjacking"
+    ],
+    "format": "text",
+    "hook": "zoom in on the syrup.",
+    "platform": "x",
+    "title": "Zoom Meme Trend",
+    "url": "https://fastercapital.com/keyword/zoom-meme-trend.html",
+    "why_it_worked": "Trendjacking done right: a circulating format executed better, with a better punchline."
+  },
+  {
+    "caption_style": "51k retweets, 65k likes in 8 hours; hidden messages ending: has this distracted you from overwhelming existential dread lol",
+    "category": "viral-post",
+    "creator": "Denny's (@DennysDiner)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "deep-dive",
+      "meme"
+    ],
+    "format": "picture-text",
+    "hook": "zoom in on the syrup.",
+    "platform": "x",
+    "title": "Denny's Got a Bit Too Real With a New Meme, and the Result Is the Brand's Best Tweet Ever",
+    "url": "https://www.adweek.com/creativity/dennys-got-a-bit-too-real-with-a-new-meme-and-the-result-is-the-brands-best-tweet-ever/",
+    "why_it_worked": "Interaction is the content: you cannot get the joke without zooming; payoff is not a sales line."
+  },
+  {
+    "caption_style": "85k retweets, 116k+ likes; social as an online extension of the Denny's booth",
+    "category": "viral-post",
+    "creator": "Denny's / John Dillon (CMO)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "brand",
+      "strategy"
+    ],
+    "format": "picture-text",
+    "hook": "zoom in on the syrup.",
+    "platform": "x",
+    "title": "Denny's CMO Explains the Strategy Behind One of the Most Popular Brand Tweets of All Time",
+    "url": "https://www.adweek.com/brand-marketing/dennys-cmo-tells-the-story-behind-one-of-the-most-popular-brand-tweets-of-all-time/",
+    "why_it_worked": "Strategy quote: channels as a welcoming booth where strangers have fun conversations — the post is the strategy."
+  },
+  {
+    "caption_style": "108k retweets, 152k+ likes in days; passed Arby's Pharrell hat tweet",
+    "category": "viral-post",
+    "creator": "Adweek",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "stats"
+    ],
+    "format": "text",
+    "hook": "zoom in on the syrup.",
+    "platform": "x",
+    "title": "9 Digital Marketing Stats From This Week That Jumped Off the Page",
+    "url": "https://www.adweek.com/?p=814201",
+    "why_it_worked": "Tracks the climb: 51k to 85k to 108k retweets — the count itself became part of the story."
+  },
+  {
+    "caption_style": "Denny's beets/Beats tweet; Arby's Pharrell hat as the previous best brand tweet",
+    "category": "viral-post",
+    "creator": "The UFC (blog)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "brand"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Denny’s Tweets About Vegetable Acquisition, Wins At Brand Social Media",
+    "url": "https://the-ufc.blogspot.com/2014/05/dennys-tweets-about-vegetable.html",
+    "why_it_worked": "Brand Twitter history: each record-holder (Arby's hat, Denny's beets, Denny's syrup) raised the bar for the next."
+  },
+  {
+    "caption_style": "Facebook Reel 15-30s, in-feed 30-60s, Stories 5-15s/slide, ads 6-15s; all Facebook video now Reels",
+    "category": "video",
+    "creator": "Hootsuite",
+    "date_found": "2026-11-29",
+    "duration_seconds": 30,
+    "edit_tags": [
+      "video",
+      "length",
+      "Reels"
+    ],
+    "format": "short-video",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How long should a social media video be? Tips for every network",
+    "url": "https://blog.hootsuite.com/social-media-video-length/",
+    "why_it_worked": "Platform-published length table; 15-30s is the reach length, longer is the engagement length."
+  },
+  {
+    "caption_style": "Facebook Reels 15-30s optimal, 9:16, captions for sound-off; 1.3-second hook rule",
+    "category": "video",
+    "creator": "Josiah Siegel (viral-video-master skill)",
+    "date_found": "2026-11-29",
+    "duration_seconds": 30,
+    "edit_tags": [
+      "video",
+      "Reels",
+      "hook"
+    ],
+    "format": "short-video",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Short-Form Video Mastery (2025-2026)",
+    "url": "https://github.com/josiahsiegel/claude-plugin-marketplace/blob/HEAD/plugins/viral-video-master/skills/viral-video-short-form/SKILL.md",
+    "why_it_worked": "1.3 seconds to stop the scroll on video — the hook is visual, not verbal."
+  },
+  {
+    "caption_style": "No official length cap; Meta: 10-30s reels drive reach, 30s-3min+ drive engagement; checked Nov 15, 2026",
+    "category": "video",
+    "creator": "Dev.to / Deepege",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "video",
+      "Reels",
+      "Meta-guidance"
+    ],
+    "format": "short-video",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Facebook Video Length in 2026: How Long Can Videos and Reels Be?",
+    "url": "https://dev.to/deepege/facebook-video-length-in-2026-how-long-can-videos-and-reels-be-2ig8",
+    "why_it_worked": "Checked against Meta's own pages: the cap is gone, the job split (reach vs engagement) remains."
+  },
+  {
+    "caption_style": "Facebook reels 10-30s reach, 30s-3min+ engagement; practical targets per platform",
+    "category": "video",
+    "creator": "QuickVeed",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "video",
+      "length"
+    ],
+    "format": "short-video",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Best Video Length for Social Media Marketing (2026)",
+    "url": "https://quickveed.com/blogs/best-video-length-for-social-media-marketing",
+    "why_it_worked": "One rule per platform from what each platform publishes — no invented universal length."
+  },
+  {
+    "caption_style": "Reels 8.3x more reach than static posts; sweet spot 90-120s; Live 30-40 min",
+    "category": "video",
+    "creator": "Vincent Goh",
+    "date_found": "2026-11-29",
+    "duration_seconds": 105,
+    "edit_tags": [
+      "video",
+      "Reels",
+      "benchmark"
+    ],
+    "format": "short-video",
+    "hook": null,
+    "platform": "facebook",
+    "title": "11 Facebook Video Secrets (2026)",
+    "url": "https://vincentgoh.com/facebook-video-secrets/",
+    "why_it_worked": "Contrarian length finding: Facebook's audience sits longer (90-120s) than TikTok's — single-source, flagged as such."
+  },
+  {
+    "caption_style": "Full exchange reproduced; Tate's 33 cars setup, Thunberg's 11-word reply, How dare you?!",
+    "category": "viral-post",
+    "creator": "Greta Thunberg (@GretaThunberg)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "reply",
+      "deep-dive"
+    ],
+    "format": "text",
+    "hook": "yes, please do enlighten me. email me at smalldickenergy@getalife.com",
+    "platform": "x",
+    "title": "Twitter Has Declared Greta Thunberg The Victor In Unexpected Beef War With Andrew Tate",
+    "url": "https://knowyourmeme.com/news/twitter-has-declared-greta-thunberg-the-victor-in-unexpected-beef-war-with-andrew-tate",
+    "why_it_worked": "Brevity against verbosity: 11 lowercase words beat a car catalogue; restraint as status."
+  },
+  {
+    "caption_style": "Thunberg replied in just over an hour; Tate took 9+ hours for a comeback",
+    "category": "viral-post",
+    "creator": "TheWrap",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "reply"
+    ],
+    "format": "text",
+    "hook": "yes, please do enlighten me. email me at smalldickenergy@getalife.com",
+    "platform": "x",
+    "title": "Kickboxer Andrew Tate Couldn't Just Stop Talking After Being Shut Down by Greta Thunberg",
+    "url": "https://www.thewrap.com/kickboxer-andrew-tate-couldnt-just-stop-talking-after-being-shut-down-by-greta-thunberg-for-small-dick-energy/",
+    "why_it_worked": "Speed asymmetry is part of the story: the fast, short reply wins over the slow video rant."
+  },
+  {
+    "caption_style": "1M+ likes in ~7 hours; Tate's How dare you?!; pizza-box follow-up",
+    "category": "viral-post",
+    "creator": "Dexerto",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "reply"
+    ],
+    "format": "text",
+    "hook": "Yes, please do enlighten me. Email me at smalld*ckenergy@getalife.com.",
+    "platform": "x",
+    "title": "Greta Thunberg brutally roasts Andrew Tate after he starts beef over owning 33 cars",
+    "url": "https://www.dexerto.com/entertainment/greta-thunberg-brutally-roasts-andrew-tate-after-he-starts-beef-over-owning-33-cars-2019026/",
+    "why_it_worked": "The reply hit 1M likes in 7 hours — the fastest-climbing reply in the set."
+  },
+  {
+    "caption_style": "Essay: both sides got the engagement they wanted; the point was accumulation, not argument",
+    "category": "viral-post",
+    "creator": "Ian Leslie",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "reply",
+      "essay"
+    ],
+    "format": "text",
+    "hook": "yes, please do enlighten me. email me at smalldickenergy@getalife.com",
+    "platform": "x",
+    "title": "Mutually Assured Engagement",
+    "url": "https://www.ian-leslie.com/p/mutually-assured-engagement",
+    "why_it_worked": "Names the uncomfortable truth: the exchange worked for both — engagement is the currency, not the argument."
+  },
+  {
+    "caption_style": "Full saga: 33 cars, smalldickenergy, pizza box, arrest; callback as the third act",
+    "category": "viral-post",
+    "creator": "Scary Mommy",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "reply",
+      "callback"
+    ],
+    "format": "text",
+    "hook": "This is what happens when you don’t recycle your pizza boxes.",
+    "platform": "x",
+    "title": "Greta Thunberg's Epic Clap-Back To Andrew Tate Basically Led To His Detainment",
+    "url": "https://www.scarymommy.com/entertainment/greta-thunberg-andrew-tate-tweet-detainment",
+    "why_it_worked": "The callback line ties the saga together — a third act no writer could have planned."
+  },
+  {
+    "caption_style": "Replies overwhelmingly supportive; comparison to the ET-with-hammers tweet",
+    "category": "viral-post",
+    "creator": "NME",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "reply"
+    ],
+    "format": "text",
+    "hook": "Yes, please do enlighten me. Email me at smalldickenergy@getalife.com.",
+    "platform": "x",
+    "title": "Greta Thunberg claps back at Andrew Tate’s small dick energy",
+    "url": "https://www.nme.com/news/greta-thunberg-claps-back-at-andrew-tates-small-dick-energy-3372184",
+    "why_it_worked": "Readers ranked it against the all-time great tweets in real time — the reply entered the canon within hours."
+  },
+  {
+    "caption_style": "40-tweet thread, May 31 2018; title-only hook; each tweet a standalone aphorism",
+    "category": "viral-post",
+    "creator": "Naval Ravikant (@naval)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "threads",
+      "naval",
+      "deep-dive"
+    ],
+    "format": "text",
+    "hook": "Seek wealth, not money or status.",
+    "platform": "x",
+    "title": "How to Get Rich (without getting lucky) — thread head",
+    "url": "https://twitter.com/naval/status/1002103360646823936",
+    "why_it_worked": "Aphoristic density: every tweet quotable alone, so the thread survives as screenshots, book, and podcast."
+  },
+  {
+    "caption_style": "Death-announcement tweet most-liked ever, 6M+ likes in under 24h, 7M+ by Aug 31",
+    "category": "viral-post",
+    "creator": "TimeNote",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "record",
+      "moment"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Chadwick Boseman",
+    "url": "https://timenote.info/en/Chadwick-Boseman",
+    "why_it_worked": "Most-liked tweets are moments, not arguments — private illness, public grief, one family statement."
+  },
+  {
+    "caption_style": "Same record: over 6M likes in under 24h, over 7M by Aug 31",
+    "category": "viral-post",
+    "creator": "Gravepedia",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "record"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Chadwick Boseman (1976-2020) American Actor and Playwright",
+    "url": "https://www.gravepedia.com/grave/chadwick-boseman",
+    "why_it_worked": "Independent corroboration of the Boseman record and its speed."
+  },
+  {
+    "caption_style": "Boseman 6,761,054 likes, 1,745,049 reposts; 8 of top 10 came out of a news moment; Guinness verified 7.5M",
+    "category": "viral-post",
+    "creator": "LurkAPI",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "records",
+      "counts"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "The most liked tweets of all time, with exact counts",
+    "url": "https://lurkapi.com/blog/most-liked-tweets",
+    "why_it_worked": "Exact counts Oct 2026 with the key insight: eight of the top 10 are news moments."
+  },
+  {
+    "caption_style": "7.1M likes, 65% more than previous record (Obama 4.3M); Yahoo/Variety reporting",
+    "category": "viral-post",
+    "creator": "Slashdot",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "record"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Surprise News About Superhero Actor Chadwick Boseman Becomes Most-Liked Tweet Ever",
+    "url": "https://entertainment.slashdot.org/story/20/08/30/202205/surprise-news-about-superhero-actor-chadwick-bosemans-death-becomes-most-liked-tweet-ever?sdsrc=next",
+    "why_it_worked": "The record margin (65% above the old record) shows a moment can reset the leaderboard overnight."
+  },
+  {
+    "caption_style": "Two black-and-white photos + family statement; most retweeted of 2020",
+    "category": "viral-post",
+    "creator": "Trill Mag",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "record"
+    ],
+    "format": "text",
+    "hook": "it is with immeasurable grief that we confirm the passing of Chadwick Boseman.",
+    "platform": "x",
+    "title": "Tweet Announcing Chadwick Boseman's Death is Most Retweeted of 2020, Most Liked of All Time",
+    "url": "https://www.trillmag.com/life/social-media/tweet-announcing-chadwick-bosemans-death-is-most-retweeted-of-2020-most-liked-of-all-time/",
+    "why_it_worked": "Photo + statement, not a thread: the announcement format for a death is one image, one statement."
+  },
+  {
+    "caption_style": "6M+ likes, 3M+ retweets; previous record Obama 4M likes; Black Panther most tweeted-about film 2018",
+    "category": "viral-post",
+    "creator": "Syfy",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "record"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Chadwick Boseman's final tweet becomes most-liked post in Twitter's history",
+    "url": "https://www.syfy.com/syfy-wire/chadwick-bosemans-final-tweet-makes-twitter-history",
+    "why_it_worked": "Twitter itself confirmed the record the same day — the platform's own voice as the source."
+  },
+  {
+    "caption_style": "5.7M likes in under 24h; official @Twitter account announced the record",
+    "category": "viral-post",
+    "creator": "ComicBook.com",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "record"
+    ],
+    "format": "text",
+    "hook": "Most liked Tweet ever. A tribute fit for a King. #WakandaForever",
+    "platform": "x",
+    "title": "Chadwick Boseman Family Statement Confirming His Passing Is Most Liked Tweet Ever",
+    "url": "https://comicbook.com/marvel/news/chadwick-boseman-death-family-statement-most-liked-tweet-twitter/",
+    "why_it_worked": "The platform's own announcement tweet became part of the moment — #WakandaForever as the shared language."
+  },
+  {
+    "caption_style": "Boseman 7.4M+ likes, held the record from the first hour; most-liked are moments, not jokes",
+    "category": "viral-post",
+    "creator": "TwitterAPI.io",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "records"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "Most Liked Tweet of All Time: Top 10 (2026)",
+    "url": "https://twitterapi.io/blog/most-liked-tweets",
+    "why_it_worked": "The thesis in one line: one short text catching a shared emotional wave for millions at once."
+  },
+  {
+    "caption_style": "Four steps inventory-signals-predictions-relevance; meaningful interaction core; DM shares top indicator; 3.07B MAU",
+    "category": "algorithm",
+    "creator": "Webtonic",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "algorithm",
+      "2026"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How the Facebook Algorithm Works in 2026",
+    "url": "https://www.webtonic.io/blog/facebook-algorithm",
+    "why_it_worked": "Cleanest statement of the 2026 model with per-surface differences (Feed vs Reels vs Groups)."
+  },
+  {
+    "caption_style": "May 2026 SilverTorch retrieval overhaul; Mar 2026 Friend Bubbles for Reels; Sep 2026 no change",
+    "category": "algorithm",
+    "creator": "SocialPilot",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "algorithm",
+      "2026",
+      "updates"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Facebook Algorithm 2026: How It Works (September Updated)",
+    "url": "https://www.socialpilot.co/blog/facebook-algorithm",
+    "why_it_worked": "Dated update log: smaller accounts get a better shot via wider retrieval; close-friend interactions lift Reels."
+  },
+  {
+    "caption_style": "Comments top signal; shares with commentary over bare shares over reactions; unconnected recommended content rising",
+    "category": "algorithm",
+    "creator": "Navneet Suman / Medium",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "algorithm",
+      "2026"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "How the Facebook Algorithm Works in 2026 (And What It Ranks)",
+    "url": "https://medium.com/postbuzz/how-the-facebook-algorithm-works-in-2026-and-what-it-ranks-3b278f1ab437",
+    "why_it_worked": "Facebook now behaves partly like TikTok: content earns strangers, not just followers."
+  },
+  {
+    "caption_style": "Prediction engine; 20%+ of feed now AI-recommended from accounts not followed; relevance score per user",
+    "category": "algorithm",
+    "creator": "SocialBee",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "algorithm",
+      "2026"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "facebook",
+    "title": "Facebook Algorithm 2026: How Does Facebook Algorithm Work?",
+    "url": "https://socialbee.com/blog/facebook-algorithm-explained/",
+    "why_it_worked": "Quantifies the discovery shift: a fifth of the feed is now unconnected recommendations."
+  },
+  {
+    "caption_style": "14-slide carousel ranking deaths by social reaction; Boseman #2 with 7.5M likes on the death-announcement tweet",
+    "category": "viral-post",
+    "creator": "@trysta_yeg (Instagram carousel documenting X posts)",
+    "date_found": "2026-11-29",
+    "duration_seconds": null,
+    "edit_tags": [
+      "viral-post",
+      "records",
+      "cross-platform"
+    ],
+    "format": "text",
+    "hook": null,
+    "platform": "x",
+    "title": "FAMOUS DEATHS: Chadwick Boseman death-announcement tweet, most-liked ever at 7.5M likes",
+    "url": "https://www.instagram.com/p/DgMyOquE4v8/",
+    "why_it_worked": "Cross-platform documentation: an Instagram carousel ranking X moments shows the most-liked tweet travelling as a list."
+  }
+]
