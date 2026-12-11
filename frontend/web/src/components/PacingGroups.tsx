@@ -1,0 +1,111 @@
+"use client";
+
+import { useState } from "react";
+
+export type PacingGroup = {
+  label: string;
+  entries: { key: string; value: string }[];
+};
+
+/**
+ * Pacing (read-only) rendered as collapsed groups — one per niche (or per
+ * top-level key of the GET /pacing payload). The payload is dozens of
+ * niches with a dozen keys each, so rendering every key as its own row
+ * made the Learning-loop tab ~4,000px of dense JSON. Groups start
+ * collapsed with a short summary line (niche + key count); tapping a
+ * group expands it to show every key/value, nothing hidden. Expand all /
+ * Collapse all cover the whole list at once.
+ */
+export function PacingGroups({ groups }: { groups: PacingGroup[] }) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+
+  if (groups.length === 0) {
+    return (
+      <div className="p-5 text-sm text-white/55">
+        No measured data yet. Pacing parameters appear here once the pacing API returns them.
+      </div>
+    );
+  }
+
+  const toggle = (label: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(label)) next.delete(label);
+      else next.add(label);
+      return next;
+    });
+  const expandAll = () => setOpen(new Set(groups.map((g) => g.label)));
+  const collapseAll = () => setOpen(new Set());
+
+  return (
+    <div className="p-5">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <span className="text-xs text-white/55">
+          {groups.length} {groups.length === 1 ? "group" : "groups"} · {open.size} expanded
+        </span>
+        <span className="flex gap-3">
+          <button
+            type="button"
+            onClick={expandAll}
+            className="text-xs text-white/60 underline underline-offset-2 hover:text-white/85"
+          >
+            Expand all
+          </button>
+          <button
+            type="button"
+            onClick={collapseAll}
+            className="text-xs text-white/60 underline underline-offset-2 hover:text-white/85"
+          >
+            Collapse all
+          </button>
+        </span>
+      </div>
+      <div className="space-y-2">
+        {groups.map((group) => {
+          const isOpen = open.has(group.label);
+          const count = group.entries.length;
+          return (
+            <div
+              key={group.label}
+              className="overflow-hidden rounded-xl border border-white/10 bg-black/20"
+            >
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() => toggle(group.label)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-white/75 hover:bg-white/5"
+              >
+                <span className="min-w-0">
+                  <span className="font-medium text-white/85">{group.label}</span>
+                  <span className="ml-2 text-xs text-white/55">
+                    {count} {count === 1 ? "key" : "keys"}
+                  </span>
+                </span>
+                <span aria-hidden="true" className="shrink-0 text-xs text-white/55">
+                  {isOpen ? "▾" : "▸"}
+                </span>
+              </button>
+              {isOpen ? (
+                <div className="space-y-1 border-t border-white/10 px-3 py-2">
+                  {group.entries.map((entry) => (
+                    <div
+                      key={entry.key}
+                      className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm"
+                    >
+                      <span className="shrink-0 font-mono text-xs text-white/85">
+                        {entry.key}
+                      </span>
+                      <span className="min-w-0 flex-1 break-words text-xs text-white/55">
+                        {entry.value}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

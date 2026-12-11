@@ -1,0 +1,118 @@
+import Link from "next/link";
+import { InfluencerEditor, InfluencerDetailTabs } from "@/components/InfluencerEditor";
+import { TopBar } from "@/components/TopBar";
+import { apiGetJson } from "@/lib/server-api";
+
+type Influencer = {
+  id: number;
+  name: string;
+  niche: string;
+  description: string;
+  page_ids: number[];
+  pages: { id: number; platform: string; page_name?: string; page_id?: string }[];
+  preferred_templates: string[];
+  posting_frequency: number;
+  status: string;
+  persona: Record<string, unknown>;
+};
+type Page = { id: number; platform: string; page_name?: string; page_id: string };
+type Template = { id: string; name: string; form: string; description: string };
+type Run = { id: number; thread_id: string; status: string; judge_score?: number | null; created_at?: string | null };
+type Asset = {
+  id: number;
+  platform: string;
+  form: string;
+  template_id?: string | null;
+  text: string;
+  series_id?: string | null;
+  series_part?: number | null;
+  series_total?: number | null;
+  source: string;
+  status: string;
+};
+
+export default async function InfluencerDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const [influencer, runs, assets, pages, templates] = await Promise.all([
+    apiGetJson<Influencer>(`/influencers/${id}`),
+    apiGetJson<{ items: Run[] }>(`/influencers/${id}/runs`),
+    apiGetJson<{ items: Asset[] }>(`/influencers/${id}/assets`),
+    apiGetJson<Page[]>("/pages?user_id=1"),
+    apiGetJson<{ templates: Template[] }>("/templates"),
+  ]);
+  return (
+    <div className="space-y-7">
+      <TopBar
+        title={influencer.name}
+        right={
+          <Link className="action" href="/influencers">
+            Back to influencers
+          </Link>
+        }
+      />
+      <p className="text-sm text-white/65">
+        {influencer.niche ? `Niche: ${influencer.niche}` : "No niche set yet"} · {influencer.status} ·{" "}
+        {influencer.description || "No description."}
+      </p>
+      <InfluencerDetailTabs
+        settings={
+          <InfluencerEditor
+            influencerId={influencer.id}
+            pages={pages}
+            templates={templates.templates}
+            currentPageIds={influencer.page_ids}
+            currentTemplates={influencer.preferred_templates}
+            postingFrequency={influencer.posting_frequency}
+          />
+        }
+        runs={
+          <section className="panel space-y-4">
+            <h2 className="font-semibold">Recent runs</h2>
+            {!runs.items.length ? (
+              <p className="text-sm text-white/60">No orchestrator runs yet. Run a cycle from the Agents page or the API.</p>
+            ) : (
+              <ul className="space-y-2 text-sm">
+                {runs.items.map((r) => (
+                  <li key={r.id} className="flex flex-wrap justify-between gap-2">
+                    <span className="break-all">{r.thread_id}</span>
+                    <span>
+                      {r.status}
+                      {r.judge_score !== null && r.judge_score !== undefined ? ` · judge ${r.judge_score}` : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        }
+        assets={
+          <section className="panel space-y-4">
+            <h2 className="font-semibold">Adapted assets</h2>
+            {!assets.items.length ? (
+              <p className="text-sm text-white/60">No per-channel assets yet — they appear after a run adapts a draft.</p>
+            ) : (
+              <ul className="space-y-3 text-sm">
+                {assets.items.map((a) => (
+                  <li key={a.id} className="space-y-1 border-b border-white/10 pb-3 last:border-0">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <span>
+                        {a.platform} · {a.form}
+                        {a.template_id ? ` · ${a.template_id}` : ""}
+                      </span>
+                      <span>{a.status}</span>
+                    </div>
+                    <p className="break-words text-white/70">{a.text.slice(0, 280)}</p>
+                    <p className="text-xs text-white/50">
+                      Source: {a.source}
+                      {a.series_id ? ` · series ${a.series_id.slice(0, 8)}… part ${a.series_part} of ${a.series_total}` : ""}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        }
+      />
+    </div>
+  );
+}
