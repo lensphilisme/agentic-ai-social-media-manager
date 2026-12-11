@@ -1,0 +1,456 @@
+"""Manual Studio service layer (workstream D).
+
+One code path for manual and autonomous: every manual flow reuses the
+same services the LangGraph orchestrator uses — ContentGenerationEngine
+for drafts, the deterministic judge for AI-assisted drafts, the discovery
+service for link fetch/summarise, the video pipeline for long→shorts, and
+the Post model / scheduler mechanism for publishing and scheduling.
+
+Rules enforced here (not duplicated in the routes):
+- Typed manual posts are the user's own words: NO judge gate, only the
+  shared guardrails check (same as POST /posts).
+- Every AI-assisted draft passes the judge; its score/reasons are returned
+  to the UI, and a failing draft is held — never published.
+- Scheduling reuses the existing scheduled-Post mechanism (post_status =
+  "scheduled" + scheduled_time); publish-now reuses dispatch_post.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
+from backend.content_engine.engine import ContentGenerationEngine
+from backend.content_engine.models import ContentRequest, ViralPostSpec
+from backend.integrations import discovery as _discovery
+from backend.models.agent import Agent
+from backend.models.page import Page
+from backend.models.post import Post
+from backend.orchestrator.carousel import build_carousel, render_carousel
+from backend.orchestrator.judge import score_carousel, score_draft
+from backend.publishing import dispatch_post
+from backend.security.guardrails import validate_post
+
+# Indirection so tests can stub the network fetch without touching the
+# discovery module itself: patch ``backend.manual.service.fetch_article``.
+fetch_article = _discovery.extract_article
+
+
+# ---------------------------------------------------------------------------
+# Agent + page resolution
+# ---------------------------------------------------------------------------
+
+def get_owned_agent(db: Session, agent_id: int, user_id: int) -> Agent:
+    agent = db.get(Agent, agent_id)
+    if not agent or agent.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Influencer not found")
+    return agent
+
+
+def selected_pages(db: Session, agent: Agent) -> list[Page]:
+    """The influencer's selected pages (M2M), falling back to the primary page."""
+    pages = list(getattr(agent, "pages", None) or [])
+    if pages:
+        return pages
+    if agent.page_id:
+        primary = db.get(Page, agent.page_id)
+        return [primary] if primary else []
+    return []
+
+
+def validate_page_selection(
+    db: Session, agent: Agent, page_ids: list[int] | None, user_id: int
+) -> list[Page]:
+    """Resolve the requested pages, in order.
+
+    Empty/omitted selection means "all of the influencer's selected pages".
+    Any id that is unknown, belongs to another user, or is not among the
+    influencer's selected pages is a 400 — never silently dropped.
+    """
+    selected = selected_pages(db, agent)
+    if not selected:
+        raise HTTPException(status_code=400, detail="Influencer has no pages selected")
+    allowed = {int(p.id): p for p in selected}
+    if not page_ids:
+        return selected
+    wanted = list(dict.fromkeys(int(pid) for pid in page_ids))
+    unknown = [pid for pid in wanted if pid not in allowed]
+    if unknown:
+        # Distinguish "does not exist / not yours" from "not selected for
+        # this influencer" only in the message; both are 400.
+        existing = {int(p.id) for p in db.query(Page).filter(Page.id.in_(unknown)).all()}
+        not_found = [pid for pid in unknown if pid not in existing]
+        not_selected = [pid for pid in unknown if pid in existing]
+        detail = []
+        if not_found:
+            detail.append(f"Pages not found: {not_found}")
+        if not_selected:
+            detail.append(
+                f"Pages not selected for this influencer: {not_selected}"
+            )
+        raise HTTPException(status_code=400, detail="; ".join(detail))
+    return [allowed[pid] for pid in wanted]
+
+
+# ---------------------------------------------------------------------------
+# Post creation (shared by typed + approved-AI flows)
+# ---------------------------------------------------------------------------
+
+def post_to_dict(post: Post) -> dict:
+    return {
+        "id": post.id,
+        "agent_id": post.agent_id,
+        "page_id": post.page_id,
+        "content": post.content,
+        "media_url": post.media_url,
+        "media_urls": list(post.media_urls or []),
+        "content_type": post.content_type,
+        "post_status": post.post_status,
+        "scheduled_time": post.scheduled_time.isoformat() if post.scheduled_time else None,
+        "published_time": post.published_time.isoformat() if post.published_time else None,
+        "approved": post.approved,
+    }
+
+
+def create_posts_for_pages(
+    db: Session,
+    *,
+    agent: Agent,
+    pages: list[Page],
+    content: str,
+    content_type: str = "text_post",
+    media_url: str | None = None,
+    media_urls: list[str] | None = None,
+    scheduled_time: datetime | None = None,
+    publish_now: bool = False,
+) -> list[Post]:
+    """Create one Post per page via the existing Post/scheduler mechanism.
+
+    Guardrails (the shared safety check, same as POST /posts) still apply
+    to manual text; the judge does NOT — callers decide that upstream.
+    """
+    text = (content or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Post text is empty")
+    issues = validate_post(text=text, guardrails=dict(agent.guardrails or {}))
+    if issues:
+        raise HTTPException(status_code=400, detail={"guardrails_blocked": issues})
+    if scheduled_time is not None and not publish_now:
+        if scheduled_time <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=400, detail="scheduled_time must be in the future")
+    if publish_now and scheduled_time is not None:
+        raise HTTPException(status_code=400, detail="Choose either publish now or a scheduled time, not both")
+
+    approved = bool(publish_now or scheduled_time is not None)
+    created: list[Post] = []
+    for page in pages:
+        post = Post(
+            agent_id=agent.id,
+            page_id=int(page.id),
+            content=text,
+            media_url=media_url,
+            media_urls=list(media_urls or []),
+            content_type=content_type,
+            scheduled_time=None if publish_now else scheduled_time,
+            post_status="queued" if publish_now else ("scheduled" if scheduled_time else "draft"),
+            approved=approved,
+            approved_at=datetime.now(timezone.utc) if approved else None,
+        )
+        db.add(post)
+        created.append(post)
+    db.commit()
+    for post in created:
+        db.refresh(post)
+    if publish_now:
+        for post in created:
+            dispatch_post(post.id)
+            db.refresh(post)
+    return created
+
+
+# ---------------------------------------------------------------------------
+# Draft composition (same shape the Studio UI already composes from engine output)
+# ---------------------------------------------------------------------------
+
+def _join_hashtags(raw) -> str:
+    tags = [str(t or "").strip() for t in (raw if isinstance(raw, list) else [])]
+    tags = [t if t.startswith("#") else f"#{t.replace(' ', '')}" for t in tags if t]
+    return f"\n\n{' '.join(tags)}" if tags else ""
+
+
+def compose_engine_text(output: dict, content_type: str) -> str:
+    """Turn a ContentGenerationEngine output dict into post text."""
+    get = lambda k: output.get(k)  # noqa: E731
+    if content_type == "text_post":
+        seen: list[str] = []
+        for k in ("hook", "insight", "body", "call_to_action"):
+            part = str(get(k) or "").strip()
+            if part and part not in seen:
+                seen.append(part)
+        body = "\n\n".join(seen)
+        return f"{body}{_join_hashtags(get('hashtags'))}".strip()
+    if content_type in ("caption", "meme_post", "quote_image", "carousel_post"):
+        caption = str(get("caption") or "").strip()
+        return f"{caption}{_join_hashtags(get('hashtags'))}".strip()
+    if content_type == "story_image":
+        return str(get("story_text") or "").strip()
+    if content_type == "hashtags":
+        return _join_hashtags(get("hashtags")).strip()
+    if content_type == "reel_script":
+        hook = str(get("hook") or "").strip()
+        beats = [f"- {b}" for b in (get("beats") or []) if isinstance(b, str)]
+        cta = str(get("call_to_action") or "").strip()
+        caption = str(get("caption") or "").strip()
+        body = "\n\n".join([x for x in [hook, "\n".join(beats), cta] if x])
+        return f"{caption}\n\n{body}{_join_hashtags(get('hashtags'))}".strip() if caption else f"{body}{_join_hashtags(get('hashtags'))}".strip()
+    return str(output or "").strip()
+
+
+def judge_text(agent: Agent, text: str, *, topic: str | None = None) -> dict:
+    """Score a draft with the same deterministic judge the orchestrator uses.
+
+    P3: the result also carries ``subscores`` (hook/flow/value/trend +
+    composite, "ranking signal, not a prediction"). Sub-scores rank
+    drafts for review only — they never change the judge verdict and
+    never appear in any publish decision path.
+    """
+    from backend.orchestrator.subscores import compute_subscores
+
+    result = score_draft(text or "", guardrails=dict(agent.guardrails or {}), topic=topic)
+    result["subscores"] = compute_subscores(text or "", result, topic=topic)
+    return result
+
+
+def carousel_draft(
+    *,
+    agent: Agent,
+    topic: str,
+    ideas,
+    style: str = "general",
+    keyword: str | None = None,
+    hook_formula: str = "numbered",
+    hook_text: str | None = None,
+    typed: bool = False,
+) -> dict:
+    """Build a P2 carousel (slides + caption) and judge-score it.
+
+    ``typed=True`` means the slides are the user's own words: NO judge
+    gate (guardrails only, applied at publish time by
+    ``create_posts_for_pages``). Otherwise the carousel is AI-assisted
+    and is scored by ``score_carousel``; ``publishable`` is False on a
+    failing score and the caller must hold it (422 at publish time).
+    Rendering is done by the route (it owns media storage).
+    """
+    from backend.orchestrator.carousel import build_carousel as _build
+
+    carousel = _build(
+        topic=topic, ideas=list(ideas or []), keyword=keyword,
+        style=style, hook_formula=hook_formula, hook_text=hook_text,
+    )
+    if typed:
+        judge = None
+        publishable = True
+    else:
+        judge = score_carousel(
+            [s.to_dict() for s in carousel.slides],
+            topic=topic, guardrails=dict(agent.guardrails or {}),
+        )
+        publishable = bool(judge["passed"])
+        # P3: rank-only sub-scores on the carousel judge result (same
+        # mapping as drafts; score_carousel nests base checks under
+        # base_* keys, which compute_subscores reads as a fallback).
+        from backend.orchestrator.subscores import compute_subscores
+
+        judge["subscores"] = compute_subscores(
+            carousel.caption or "", judge, topic=topic
+        )
+    return {
+        "carousel": carousel,
+        "slides": [s.to_dict() for s in carousel.slides],
+        "caption": carousel.caption,
+        "topic": topic,
+        "style": carousel.style,
+        "keyword": carousel.keyword,
+        "hook_formula": carousel.hook_formula,
+        "judge": judge,
+        "publishable": publishable,
+    }
+
+
+def render_carousel_slides(agent: Agent, user_id: int, carousel) -> list[dict]:
+    """Render a carousel's slides to real PNGs in local media storage.
+
+    Returns the slide dicts with ``media_url`` set (``/media-files/...``).
+    The summary slide is watermarked via the agent's style kwargs so it
+    survives screenshots.
+    """
+    import uuid as _uuid
+
+    from backend.media_engine.providers.phase2_templates import style_kwargs_for_agent
+    from config.settings import settings
+
+    out_dir = f"{settings.media_local_dir}/manual_uploads/user_{user_id}/carousel-{_uuid.uuid4().hex[:12]}"
+    render_carousel(carousel, out_dir=out_dir, style_kwargs=style_kwargs_for_agent(agent))
+    # The PNGs already live under media_local_dir, so their served URL is
+    # the path relative to that root (same convention as LocalMediaStorage).
+    from pathlib import Path
+
+    root = Path(settings.media_local_dir)
+    slides = [s.to_dict() for s in carousel.slides]
+    for slide, obj in zip(slides, carousel.slides):
+        rel = Path(obj.png_path).relative_to(root).as_posix()
+        slide["media_url"] = f"/media-files/{rel}"
+    return slides
+
+
+def draft_from_prompt(
+    *, agent: Agent, topic: str, content_type: str = "text_post"
+) -> dict:
+    """Draft via ContentGenerationEngine, then judge-score it. No keys → the
+    engine raises RuntimeError with a clear message (never a fake draft)."""
+    topic = (topic or "").strip()
+    if not topic:
+        raise HTTPException(status_code=400, detail="Topic/prompt is required")
+    engine = ContentGenerationEngine()
+    req = ContentRequest(
+        agent_id=agent.id,
+        platform="facebook",
+        content_type=content_type,  # type: ignore[arg-type]
+        spec=ViralPostSpec(topic=topic),
+        max_chars=600,
+    )
+    res = engine.generate(agent=agent, req=req)
+    draft = compose_engine_text(dict(res.output or {}), content_type)
+    result = judge_text(agent, draft, topic=topic)
+    return {
+        "draft": draft,
+        "topic": topic,
+        "content_type": content_type,
+        "provider": res.provider,
+        "judge": result,
+        "publishable": bool(result["passed"]),
+    }
+
+
+def draft_from_link(
+    *, agent: Agent, url: str, content_type: str = "text_post"
+) -> dict:
+    """Fetch + summarise a link via the discovery service, draft from it,
+    judge-score the draft. The fetch is the real Trafilatura extraction;
+    failures raise a clear RuntimeError (surfaced as 400/502 by the route)."""
+    url = (url or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="URL is required")
+    page = fetch_article(url)
+    title = (page.title or "").strip()
+    excerpt = " ".join((page.text or "").split())[:800]
+    topic = f"{title} — {excerpt[:300]}" if title else excerpt[:300]
+    if not topic.strip():
+        raise RuntimeError(f"No usable text extracted from {url}")
+    drafted = draft_from_prompt(agent=agent, topic=topic, content_type=content_type)
+    drafted["source_url"] = url
+    drafted["source_title"] = title or None
+    drafted["source_excerpt"] = excerpt
+    return drafted
+
+
+# ---------------------------------------------------------------------------
+# P2 screenshot-repost (link -> screenshot -> caption -> judge -> post/schedule)
+# ---------------------------------------------------------------------------
+
+def screenshot_repost(
+    db: Session,
+    *,
+    agent: Agent,
+    pages: list[Page],
+    url: str,
+    caption: str,
+    handle: str | None = None,
+    scheduled_time: datetime | None = None,
+    publish_now: bool = False,
+    default_scheduled: bool = False,
+) -> dict:
+    """Manual screenshot-repost flow (shared rules, see
+    ``backend/orchestrator/screenshot_repost.py``).
+
+    Order matters: validate URL + caption + credit first, judge the
+    caption WITH its credit line second (a failing caption returns
+    before anything is captured), enforce the 1-in-5 frequency guard
+    third, capture last. Raises HTTPException (400/422) or RuntimeError
+    (capture failure, surfaced as 502 by the route) — nothing is created
+    on any failure.
+    """
+    from backend.orchestrator.screenshot_repost import (
+        ScreenshotFrequencyBlocked,
+        build_repost_text,
+        capture_and_store,
+        check_frequency_guard,
+        create_screenshot_repost,
+        credit_line_for,
+        judge_repost_caption,
+        validate_repost_caption,
+    )
+    from backend.orchestrator.screenshots import validate_screenshot_url
+
+    try:
+        clean_url = validate_screenshot_url(url, allow_file=False)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        clean_caption = validate_repost_caption(caption)
+        credit = credit_line_for(clean_url, handle=handle)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    full_text = build_repost_text(clean_caption, credit)
+    result = judge_repost_caption(
+        full_text,
+        guardrails=dict(agent.guardrails or {}),
+        topic=getattr(agent, "niche", "") or "",
+    )
+    if not result["passed"]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Caption failed the judge gate — nothing was captured or posted",
+                "score": result["score"],
+                "reasons": result["reasons"],
+            },
+        )
+    try:
+        check_frequency_guard(db, agent.id)
+    except ScreenshotFrequencyBlocked as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        preview_url, capture_report = capture_and_store(url=clean_url, user_id=agent.user_id)
+    except (ValueError, RuntimeError) as exc:
+        raise RuntimeError(str(exc)) from exc
+    posts = create_screenshot_repost(
+        db,
+        agent=agent,
+        pages=pages,
+        caption=clean_caption,
+        credit_line=credit,
+        source_url=clean_url,
+        media_url=preview_url,
+        scheduled_time=scheduled_time,
+        publish_now=publish_now,
+        default_scheduled=default_scheduled,
+    )
+    from backend.models.channel_asset import ChannelAsset
+
+    assets = (
+        db.query(ChannelAsset)
+        .filter(ChannelAsset.post_id.in_([p.id for p in posts]))
+        .all()
+    )
+    return {
+        "preview_url": preview_url,
+        "caption": clean_caption,
+        "credit_line": credit,
+        "source_url": clean_url,
+        "judge": result,
+        "capture": capture_report,
+        "posts": posts,
+        "assets": assets,
+    }

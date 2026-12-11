@@ -1,0 +1,46 @@
+# MoneyPrinterTurbo overlay config — our §6 defaults (P1).
+# Source: docs/CAPTION-MONEYPRINTER-SPEC.md §6. This file is the
+# human-readable copy of backend/video_pipeline/moneyprinter_config.py
+# (MPT_DEFAULTS); that module is the source of truth the render path
+# imports. If you run MPT itself, copy these values into its config.toml
+# [app]/[ui] sections — do NOT rely on MPT's shipped defaults.
+# Font note (P0): Montserrat Black is the spec font; the bundled
+# Montserrat.ttf is a variable font that renders thin in libass, so the
+# P0 templates use Archivo Black as the stand-in until a real
+# Montserrat-Black file is bundled.
+
+subtitle_display_mode = "word_by_word"
+subtitle_animation = "pop_spring"
+subtitle_pop_duration_s = 0.18
+subtitle_pop_overshoot_max = 1.35
+font_name = "Montserrat-Black"
+font_name_fallback = "Anton"
+font_size = 100
+font_size_ratio = 0.052
+stroke_width = 5.0
+stroke_color = "#000000"
+text_fore_color = "#FFFFFF"
+keyword_accent = "#FFD93D"
+subtitle_position = "two_thirds_bottom"
+custom_position = 65.0
+subtitle_background_enabled = false
+
+bgm_volume = 0.2
+bgm_ducking = true
+bgm_duck_threshold = 0.02
+bgm_duck_ratio = 8.0
+bgm_duck_attack_ms = 100
+bgm_duck_release_ms = 500
+bgm_ducked_level = 0.2
+
+voice_rate = 1.0
+voice_rate_min = 0.95
+voice_rate_max = 1.05
+voice_provider_preference = ["kokoro", "edge"]
+voice_default = "af_heart"
+
+video_transition_mode = "none"
+video_transition_emphasis = "ZoomIn"
+max_clip_duration = 5
+video_concat_mode = "sequential"
+unique_clips_only = true

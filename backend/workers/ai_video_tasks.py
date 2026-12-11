@@ -1,0 +1,97 @@
+"""Celery task for background AI-video jobs (proposal 1).
+
+One job = one row in ``ai_video_jobs`` (``backend/models/ai_video_job.py``),
+one render through the SAME pipeline as the synchronous Studio path
+(``backend/manual/video_service.py:generate_ai_video``): judge gate
+first — a failing script raises before any paid provider call — then
+provider generation via the registry, chaining, narration, caption
+burn-in, and draft-Post stamping. The task only owns the job row's
+lifecycle (pending -> running -> done/failed) and never retries
+automatically: a failed generation stays failed with its error on the
+row, and the user re-enqueues from the Studio.
+
+In no-Docker dev mode (``CELERY_ALWAYS_EAGER=true``) the task runs
+inline on enqueue, so the enqueue response already carries a finished
+job; in real Celery mode the Studio polls ``GET
+/manual/ai-video/jobs/{job_id}`` for the same row.
+"""
+from __future__ import annotations
+
+import json
+
+from backend.workers.celery_app import celery_app
+
+
+def _load_job(db, job_id: int):
+    from backend.models.ai_video_job import AiVideoJob
+
+    job = db.get(AiVideoJob, job_id)
+    if job is None:
+        raise ValueError(f"AiVideoJob {job_id} not found")
+    return job
+
+
+def run_ai_video_job(job_id: int) -> dict:
+    """Run one background AI-video job to done/failed. Returns a summary.
+
+    Imported lazily inside the Celery task so the module can be
+    imported without a database; the task wrapper below is the Celery
+    entry point.
+    """
+    from backend.db.session import SessionLocal
+    from backend.manual.video_service import generate_ai_video
+    from backend.models.agent import Agent
+
+    with SessionLocal() as db:
+        job = None
+        try:
+            job = _load_job(db, job_id)
+            job.status = "running"
+            job.progress = 10
+            job.error = None
+            db.commit()
+            request = json.loads(job.request_json or "{}")
+            agent = db.get(Agent, job.agent_id) if job.agent_id else None
+            if agent is None:
+                raise ValueError(f"Agent {job.agent_id} not found for AiVideoJob {job_id}")
+            job.progress = 50
+            db.commit()
+            result = generate_ai_video(
+                agent=agent,
+                prompt=request.get("prompt") or job.prompt,
+                source_text=request.get("source_text"),
+                template_key=request.get("template_key"),
+                captions_mode=request.get("captions_mode", job.captions_mode),
+                render_style="ai",
+                page_id=request.get("page_id"),
+                ab_test_id=request.get("ab_test_id"),
+                db=db,
+                video_template=request.get("video_template") or job.video_template,
+                provider_name=job.provider,
+            )
+            job.status = "done"
+            job.progress = 100
+            job.video_path = result.get("video_path")
+            job.post_id = result.get("post_id")
+            job.estimated_cost_usd = result.get("estimated_cost_usd")
+            job.result_json = json.dumps(result, default=str)
+            db.commit()
+            return {
+                "ok": True,
+                "job_id": job.id,
+                "status": job.status,
+                "video_path": job.video_path,
+                "post_id": job.post_id,
+                "estimated_cost_usd": job.estimated_cost_usd,
+            }
+        except Exception as exc:  # noqa: BLE001 - failure is recorded on the row
+            if job is not None:
+                job.status = "failed"
+                job.error = str(exc)
+                db.commit()
+            return {"ok": False, "job_id": job_id, "status": "failed", "error": str(exc)}
+
+
+@celery_app.task(name="ai_video.run", acks_late=True, reject_on_worker_lost=True, soft_time_limit=1800, time_limit=1860)
+def ai_video_task(job_id: int) -> dict:
+    return run_ai_video_job(job_id)

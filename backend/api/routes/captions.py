@@ -1,0 +1,249 @@
+"""Caption engine API (Phase 1). All routes are tenant-scoped to the signed-in user."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
+from pydantic import BaseModel, Field
+
+from backend.captions.ass_templates import list_templates
+from backend.captions.models import CaptionStyle
+from backend.captions.service import MAX_DOWNLOAD_BYTES, start_transcription
+from backend.db.session import SessionLocal
+from backend.models.caption_job import CaptionJob
+from backend.security.auth import require_user
+from backend.workers.caption_tasks import burn_in_task, transcribe_task
+
+router = APIRouter()
+
+
+class TranscribeRequest(BaseModel):
+    source_path: str | None = None
+    media_url: str | None = None
+    agent_id: int | None = None
+    model: str | None = None
+
+
+class BurnInRequest(BaseModel):
+    style: CaptionStyle | None = None
+
+
+def _owned_job(job_id: int, user_id: int) -> CaptionJob:
+    with SessionLocal() as db:
+        job = db.get(CaptionJob, job_id)
+        if not job or job.user_id != user_id:
+            raise HTTPException(status_code=404, detail="Caption job not found")
+        db.expunge(job)
+    return job
+
+
+def _job_payload(job: CaptionJob) -> dict:
+    transcript = None
+    if job.transcript_json:
+        try:
+            transcript = json.loads(job.transcript_json)
+        except ValueError:
+            transcript = None
+    srt_text = None
+    if job.srt_path and Path(job.srt_path).exists():
+        srt_text = Path(job.srt_path).read_text(encoding="utf-8")
+    return {
+        "job_id": job.id,
+        "user_id": job.user_id,
+        "agent_id": job.agent_id,
+        "source_path": job.source_path,
+        "source_kind": job.source_kind,
+        "status": job.status,
+        "model": job.model,
+        "language": job.language,
+        "srt_path": job.srt_path,
+        "output_path": job.output_path,
+        "error": job.error,
+        "transcript": transcript,
+        "srt": srt_text,
+    }
+
+
+def _reload(job_id: int) -> CaptionJob:
+    with SessionLocal() as db:
+        job = db.get(CaptionJob, job_id)
+        db.expunge(job)
+    return job
+
+
+@router.post("/transcribe")
+def transcribe(payload: TranscribeRequest, request: Request) -> dict:
+    user = require_user(request)
+    if payload.agent_id is not None:
+        with SessionLocal() as db:
+            from backend.models.agent import Agent
+
+            agent = db.get(Agent, payload.agent_id)
+            if not agent or agent.user_id != user.id:
+                raise HTTPException(status_code=404, detail="Agent not found")
+    try:
+        job = start_transcription(
+            user_id=user.id,
+            agent_id=payload.agent_id,
+            source_path=payload.source_path,
+            media_url=payload.media_url,
+            model=payload.model,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    transcribe_task.delay(job.id)  # eager in local dev, queued in production
+    return {"job_id": job.id, "status": _reload(job.id).status}
+
+
+@router.post("/upload")
+async def upload(request: Request, file: UploadFile = File(...)) -> dict:
+    user = require_user(request)
+    data = await file.read()
+    if len(data) > MAX_DOWNLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 200 MB cap")
+    if not data:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    job = start_transcription(
+        user_id=user.id, file_bytes=data, filename=file.filename or "upload.mp4"
+    )
+    transcribe_task.delay(job.id)
+    return {"job_id": job.id, "status": _reload(job.id).status}
+
+
+@router.get("")
+def list_jobs(request: Request) -> dict:
+    user = require_user(request)
+    with SessionLocal() as db:
+        jobs = (
+            db.query(CaptionJob)
+            .filter(CaptionJob.user_id == user.id)
+            .order_by(CaptionJob.id.desc())
+            .limit(100)
+            .all()
+        )
+        items = [
+            {k: v for k, v in _job_payload(j).items() if k not in {"transcript", "srt"}}
+            for j in jobs
+        ]
+    return {"items": items}
+
+
+@router.get("/templates")
+def list_caption_templates(request: Request) -> dict:
+    """List the 10 ASS caption templates (P0 + P5) with their params."""
+    user = require_user(request)
+    return {"templates": list_templates()}
+
+
+# ---------------------------------------------------------------------------
+# Caption style editor (user, 2026-11-30) — fonts + live preview.
+# ---------------------------------------------------------------------------
+
+class AddFontRequest(BaseModel):
+    name: str = Field(..., min_length=1, description="Google Font family name, e.g. 'Bebas Neue'")
+
+
+class StylePreviewRequest(BaseModel):
+    caption_template: str | None = None
+    video_template: str | None = None
+    override: dict | None = None
+    text: str | None = None
+
+
+@router.get("/fonts")
+def list_caption_fonts(request: Request) -> dict:
+    """List the free Google Fonts registered for caption styles."""
+    require_user(request)
+    from backend.captions.fonts import list_fonts
+
+    return {"fonts": list_fonts()}
+
+
+@router.post("/fonts")
+def add_caption_font(payload: AddFontRequest, request: Request) -> dict:
+    """Add a free Google Font family by name (OFL only).
+
+    Downloads the Regular file from google/fonts, verifies it, and
+    registers it in both font dirs + the README record. 400 for an
+    unknown family, a non-OFL licence, or a failed download.
+    """
+    require_user(request)
+    from backend.captions.fonts import add_google_font
+
+    try:
+        entry = add_google_font(payload.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"font": entry.model_dump()}
+
+
+@router.post("/styles/preview")
+def preview_caption_style(payload: StylePreviewRequest, request: Request) -> Response:
+    """Live preview PNG: sample caption text in a template's style + override.
+
+    ``video_template`` (e.g. "zack-d-style") or ``caption_template`` (a P0
+    key) picks the base style; ``override`` is a CaptionStyleOverride dict
+    (None = the AI default). Rendered with the same Pillow renderer as
+    the gradient path — exact for gradients, near-exact for solid styles
+    (the real ASS burn differs only in the per-word pop animation, which
+    a still cannot show).
+    """
+    require_user(request)
+    from backend.captions.ass_templates import get_template
+    from backend.captions.gradient import render_preview
+    from backend.captions.style_override import CaptionStyleOverride, apply_override
+
+    try:
+        override = (
+            CaptionStyleOverride.model_validate(payload.override or {})
+            if payload.override
+            else None
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        if payload.video_template:
+            from backend.video_pipeline.video_templates import resolve_video_template
+
+            tpl = resolve_video_template(payload.video_template)
+            base = get_template(tpl.pipeline.caption_template)
+        elif payload.caption_template:
+            base = get_template(payload.caption_template)
+        else:
+            raise ValueError(
+                "Provide video_template (e.g. 'zack-d-style') or caption_template "
+                "(e.g. 'hormozi_observed')"
+            )
+        effective = (
+            apply_override(base, override)
+            if override is not None and not override.is_empty()
+            else base
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    png = render_preview(
+        payload.text or "What if the Moon vanished tonight? $40,000",
+        effective, override,
+    )
+    return Response(content=png, media_type="image/png")
+
+
+@router.get("/{job_id}")
+def get_job(job_id: int, request: Request) -> dict:
+    user = require_user(request)
+    return _job_payload(_owned_job(job_id, user.id))
+
+
+@router.post("/{job_id}/burn-in")
+def burn_in(job_id: int, payload: BurnInRequest, request: Request) -> dict:
+    user = require_user(request)
+    job = _owned_job(job_id, user.id)
+    if job.status != "done":
+        raise HTTPException(
+            status_code=409, detail=f"Caption job is not transcribed yet (status={job.status})"
+        )
+    style = (payload.style or CaptionStyle()).model_dump()
+    burn_in_task.delay(job.id, style)
+    reloaded = _reload(job.id)
+    return {"job_id": reloaded.id, "status": reloaded.status, "output_path": reloaded.output_path}

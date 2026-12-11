@@ -1,0 +1,701 @@
+{
+"niches": [
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 300.0,
+"description": "Long-form explainers and documentaries that answer a big question with researched evidence and a slow, deliberate payoff.",
+"difficulty": "hard",
+"difficulty_note": "Research-heavy long-form; cadence must match production cost (faceless-youtube \u00a79.2).",
+"example_creators": [
+"Kurzgesagt",
+"LEMMiNO"
+],
+"formats": [
+"long-video",
+"short-video"
+],
+"hook_style": "question",
+"id": "documentary",
+"name": "Documentary",
+"payoff_interval_s": 180.0,
+"source": "P3 seed (pacing.py SEEDS); GAP-FILL gap-5 - Kurzgesagt withholds payoff to the final third; faceless-youtube.md \u00a77.1/\u00a79.1 (science long-form 7-15 min, documentary 1-7h).",
+"visual_style": "Custom animation or archival footage; scale shifts every 60-90s; no burned-in captions, the transcript feeds search."
+},
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 300.0,
+"description": "Retelling the past well: animated explainers, battle documentaries, and long-form history, comedy-first or scale-first.",
+"difficulty": "hard",
+"difficulty_note": "Accuracy of the skeleton matters; a narrator who sounds like Wikipedia flops.",
+"example_creators": [
+"OverSimplified",
+"Kings and Generals",
+"Fall of Civilizations"
+],
+"formats": [
+"long-video",
+"short-video",
+"carousel"
+],
+"hook_style": "question",
+"id": "history",
+"name": "History",
+"payoff_interval_s": 180.0,
+"source": "P3 seed (pacing.py SEEDS); faceless-youtube.md \u00a71.1/\u00a79.1 (animated explainer 16-30 min, documentary 1-7h).",
+"visual_style": "Animated maps and timelines, or archival footage; comedy-first or scale-first retelling, never a textbook voice."
+},
+{
+"caption_template_key": "bold_pop",
+"chapter_rhythm_s": 30.0,
+"description": "Concrete hypotheticals with a number, a time limit, or a specific change - and a cost or twist, not just a power fantasy.",
+"difficulty": "hard",
+"difficulty_note": "The moat is distinctive 3D animation; stock footage over a what-if script reads as AI slop (faceless-youtube \u00a711.2).",
+"example_creators": [
+"Zack D. Films",
+"Bright Side"
+],
+"formats": [
+"long-video",
+"short-video"
+],
+"hook_style": "question",
+"id": "what-if",
+"name": "What-If / Hypothetical",
+"payoff_interval_s": 4.0,
+"source": "P3 seed (pacing.py SEEDS); GAP-FILL gap-5 - Zack D. Films 19 chapters in ~10 min, ~30s each; faceless-youtube.md \u00a71.11/\u00a77.1/\u00a79.1 (what-if 8-12 min).",
+"visual_style": "3D animation, kinetic word-by-word captions, reverse-chronology countdown (hours/stages), a twist at ~50%."
+},
+{
+"caption_template_key": "bold_pop",
+"chapter_rhythm_s": 45.0,
+"description": "Visual gags, trick shots, and physical comedy - timing first, wordless where possible.",
+"difficulty": "medium",
+"difficulty_note": "Timing is everything; forced punchlines and laugh-track energy flop (playbook \u00a77).",
+"example_creators": [
+"Colin Amazing"
+],
+"formats": [
+"short-video",
+"picture-text",
+"story"
+],
+"hook_style": "contrarian",
+"id": "comedy",
+"name": "Comedy",
+"payoff_interval_s": 3.0,
+"source": "P3 seed (pacing.py SEEDS); captions-editing.md \u00a72.5 (comedy 10-20 cuts/min, punch-then-breath); VIRAL-PLAYBOOK.md \u00a71.8 (wordless wins).",
+"visual_style": "Visual gag first, punch-in on the punchline; wordless clips dominate the all-time short lists."
+},
+{
+"caption_template_key": "hormozi_observed",
+"chapter_rhythm_s": 45.0,
+"description": "One usable idea per piece, delivered as a cinematic montage over philosophical narration - not a platitude.",
+"difficulty": "easy",
+"difficulty_note": "One usable idea per piece; generic quote filler is targeted by the July 2025 rules.",
+"example_creators": [
+"Ben Lionel Scott",
+"Alex Hormozi"
+],
+"formats": [
+"short-video",
+"picture-text",
+"carousel"
+],
+"hook_style": "numbered",
+"id": "motivation",
+"name": "Motivation / Self-Improvement",
+"payoff_interval_s": 3.0,
+"source": "P3 seed (pacing.py SEEDS); captions-editing.md \u00a72.5/\u00a71.2 (Hormozi 1-3s jump cuts); faceless-youtube.md \u00a71.10.",
+"visual_style": "Bold type, punchline caption, cinematic montage over narration; Hormozi-style 1-3s jump cuts."
+},
+{
+"caption_template_key": "hormozi_observed",
+"chapter_rhythm_s": 90.0,
+"description": "Specific numbers, comparisons the viewer cannot resolve alone, and a mechanism - not just an outcome.",
+"difficulty": "medium",
+"difficulty_note": "Highest RPM but strictest accuracy demands; a number in the title, a mechanism not just an outcome.",
+"example_creators": [
+"MagnatesMedia",
+"Economics Explained",
+"Alux.com"
+],
+"formats": [
+"carousel",
+"long-video",
+"text",
+"short-video"
+],
+"hook_style": "numbered",
+"id": "finance",
+"name": "Finance / Money",
+"payoff_interval_s": 4.0,
+"source": "P3 seed (pacing.py SEEDS); captions-editing.md \u00a72.5 (finance/business 2-4 cuts/min); faceless-youtube.md \u00a71.2/\u00a79.1 (finance explainer 8-15 min).",
+"visual_style": "Charts, maps and data visualisation; keyword-colour highlight on the number."
+},
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 90.0,
+"description": "Teach one idea clearly: concept-visual sync, examples, and open loops at chapter breaks.",
+"difficulty": "medium",
+"difficulty_note": "A wall of text per slide flops; examples and visuals carry the idea.",
+"example_creators": [
+"The Infographics Show",
+"AsapSCIENCE"
+],
+"formats": [
+"carousel",
+"long-video",
+"short-video"
+],
+"hook_style": "question",
+"id": "education",
+"name": "Education / Explainers",
+"payoff_interval_s": 4.0,
+"source": "P3 seed (pacing.py SEEDS); captions-editing.md \u00a72.5 (education/explainer 3-5 cuts/min, concept-visual sync).",
+"visual_style": "One idea per slide, concept-visual sync; karaoke fill suits tutorials and stories over 30s."
+},
+{
+"caption_template_key": "boxed",
+"chapter_rhythm_s": 60.0,
+"description": "Event-first, timestamped, direct - the event is the hook, verification is the job.",
+"difficulty": "hard",
+"difficulty_note": "Speed without verification flops; event-first and timestamped.",
+"example_creators": [],
+"formats": [
+"short-video",
+"text",
+"carousel"
+],
+"hook_style": "question",
+"id": "news",
+"name": "News / Commentary",
+"payoff_interval_s": 3.5,
+"source": "P3 seed (pacing.py SEEDS); captions-editing.md \u00a72.5 (news/commentary 3-5s visual change, evidence shots 4-10s).",
+"visual_style": "Direct tone, evidence shots 4-10s, boxed captions for legibility over noisy visuals."
+},
+{
+"caption_template_key": "hormozi_observed",
+"chapter_rhythm_s": 120.0,
+"description": "No specific niche: the global defaults apply until the influencer's topic is known.",
+"difficulty": "easy",
+"difficulty_note": "The fallback, not a niche to aim for; pick a real niche when the topic is known.",
+"example_creators": [],
+"formats": [
+"short-video",
+"carousel",
+"text",
+"picture-text",
+"story",
+"long-video"
+],
+"hook_style": "numbered",
+"id": "general",
+"name": "General",
+"payoff_interval_s": 5.0,
+"source": "P3 seed (pacing.py SEEDS); global defaults (no niche evidence either way).",
+"visual_style": "Default Hormozi-observed captions; no niche-specific visual language."
+},
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 300.0,
+"description": "A question the viewer has actually asked, answered with a visual language nobody else has.",
+"difficulty": "hard",
+"difficulty_note": "Custom visuals are the moat; generic 'amazing facts' over stock footage has no identity.",
+"example_creators": [
+"Kurzgesagt",
+"AsapSCIENCE",
+"Veritasium"
+],
+"formats": [
+"long-video",
+"short-video"
+],
+"hook_style": "question",
+"id": "science",
+"name": "Science",
+"payoff_interval_s": 180.0,
+"source": "faceless-youtube.md \u00a71.5/\u00a77.1/\u00a79.1 (science 7-15 min; Kurzgesagt scale shift every 60-90s; payoff withheld to the final third, GAP-FILL gap-5) - same mapping as the P3 documentary seed.",
+"visual_style": "Custom animation or whiteboard; counter-intuitive fact, visual demo, scale shifts every 60-90s."
+},
+{
+"caption_template_key": "clean_lower",
+"chapter_rhythm_s": 300.0,
+"description": "Real cases told with real footage or documents, a calm narrator, and a case structure the viewer can follow.",
+"difficulty": "hard",
+"difficulty_note": "Human voice is the moat; sensationalism without sources flops.",
+"example_creators": [
+"JCS - Criminal Psychology",
+"MrBallen",
+"fern"
+],
+"formats": [
+"long-video",
+"short-video"
+],
+"hook_style": "question",
+"id": "true-crime",
+"name": "True Crime",
+"payoff_interval_s": 180.0,
+"source": "faceless-youtube.md \u00a71.3/\u00a73.4 (true crime 20-45 min; show-then-tell x3; first case evidence in the first 3 min) - same mapping as the P3 documentary seed.",
+"visual_style": "Real footage or documents on screen, calm narration, long uncut takes; evidence, never decoration."
+},
+{
+"caption_template_key": "clean_lower",
+"chapter_rhythm_s": 300.0,
+"description": "The story is a company: a rise-and-fall arc, a mechanism explained clearly, and a human consequence at the end.",
+"difficulty": "medium",
+"difficulty_note": "A Wikipedia summary with stock footage flops: no mechanism, no consequence.",
+"example_creators": [
+"MagnatesMedia",
+"ColdFusion",
+"Company Man"
+],
+"formats": [
+"long-video",
+"short-video"
+],
+"hook_style": "question",
+"id": "business",
+"name": "Business Documentaries",
+"payoff_interval_s": 180.0,
+"source": "faceless-youtube.md \u00a71.4/\u00a73.4 (business documentary 12-20 min; payoff every 15-20 min, one per chapter) - same mapping as the P3 documentary seed.",
+"visual_style": "Stock plus archival plus motion graphics, 3-8s per clip; a chart or document proves each claim."
+},
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 300.0,
+"description": "Systems explained through maps: the map is the argument, not the illustration.",
+"difficulty": "medium",
+"difficulty_note": "A geography piece that shows nothing spatial is a podcast with pictures.",
+"example_creators": [
+"Wendover Productions",
+"RealLifeLore",
+"Half as Interesting"
+],
+"formats": [
+"long-video",
+"short-video"
+],
+"hook_style": "question",
+"id": "geography",
+"name": "Geography / Systems",
+"payoff_interval_s": 180.0,
+"source": "faceless-youtube.md \u00a71.6/\u00a73.3 (the map is the argument; a chapter every 3-10 min in long-form) - same mapping as the P3 documentary seed.",
+"visual_style": "Maps and data visualisation carry the argument; a new map or timeline marks each chapter."
+},
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 300.0,
+"description": "A genuine question the narrator spent real time on, with theories ruled out one by one and a verifiable payoff.",
+"difficulty": "hard",
+"difficulty_note": "Needs genuinely interesting research in the middle; an unsolved shrug dressed as a cliffhanger flops.",
+"example_creators": [
+"LEMMiNO",
+"Nexpo"
+],
+"formats": [
+"long-video",
+"short-video"
+],
+"hook_style": "question",
+"id": "mystery",
+"name": "Mystery / Internet Rabbit Holes",
+"payoff_interval_s": 180.0,
+"source": "faceless-youtube.md \u00a71.8/\u00a73.4 (mystery 18-50 min; elimination structure; big payoff at 90-98%) - same mapping as the P3 documentary seed.",
+"visual_style": "Archival images and documents, long holds on evidence (5-15s), calm voice against strange content."
+},
+{
+"caption_template_key": "clean_lower",
+"chapter_rhythm_s": 300.0,
+"description": "First-person true scary stories, slow and flat: a place, a time, a feeling - the voice is the video.",
+"difficulty": "easy",
+"difficulty_note": "Cheapest format in the bank to produce - which is why it is the most copied by AI slop (faceless-youtube \u00a71.9).",
+"example_creators": [
+"Mr. Nightmare",
+"Chills"
+],
+"formats": [
+"long-video",
+"short-video"
+],
+"hook_style": "question",
+"id": "horror",
+"name": "Horror Narration",
+"payoff_interval_s": 180.0,
+"source": "faceless-youtube.md \u00a71.9/\u00a73.4/\u00a79.1 (horror narration 10-25 min; one story per ~8 min; slow flat first-person) - same mapping as the P3 documentary seed.",
+"visual_style": "Near-black screen, minimal imagery; slow, flat, first-person narration - slowness is the scare."
+},
+{
+"caption_template_key": "bold_pop",
+"chapter_rhythm_s": 60.0,
+"description": "Curated chains of surprising clips: payoff density is the product, curation judgement is the work.",
+"difficulty": "hard",
+"difficulty_note": "Curation is the work; unattributed reuploads are a copyright problem, not a format (faceless-youtube \u00a711.2).",
+"example_creators": [
+"Daily Dose Of Internet"
+],
+"formats": [
+"long-video",
+"short-video"
+],
+"hook_style": "question",
+"id": "compilations",
+"name": "Compilations",
+"payoff_interval_s": 25.0,
+"source": "faceless-youtube.md \u00a71.12/\u00a73.4 (compilation 10-15 min; a surprising clip every 20-30s). Payoff 25s is the midpoint of the cited 20-30s range.",
+"visual_style": "Found clips in a chain, title payoff delayed; a provenance record per clip is required."
+},
+{
+"caption_template_key": "hormozi_classic",
+"chapter_rhythm_s": 60.0,
+"description": "Numbered lists with escalation: daily, cheap to research, one item at a time with a payoff per item.",
+"difficulty": "easy",
+"difficulty_note": "Cheap to research, so daily cadence works - but interchangeable items are exactly what the July 2025 rules target.",
+"example_creators": [
+"Alux.com"
+],
+"formats": [
+"long-video",
+"short-video",
+"carousel"
+],
+"hook_style": "numbered",
+"id": "listicle",
+"name": "Listicle",
+"payoff_interval_s": 60.0,
+"source": "faceless-youtube.md \u00a71.2/\u00a73.4 (Alux 15-item list ~18 min; one item every ~60-70s); VIRAL-PLAYBOOK.md \u00a71.4 (numbered list with escalation). Payoff 60s is the cited per-item cadence.",
+"visual_style": "Numbered items with escalation, stock B-roll 2-4s per beat, a chart or stat per item."
+},
+{
+"caption_template_key": "hormozi_classic",
+"chapter_rhythm_s": 90.0,
+"description": "Demo first, spec numbers, comparison - the verdict teased in the hook, proved in the demo.",
+"difficulty": "medium",
+"difficulty_note": "Spec-sheet reading flops; the demo is the content.",
+"example_creators": [
+"ColdFusion"
+],
+"formats": [
+"short-video",
+"long-video",
+"carousel"
+],
+"hook_style": "question",
+"id": "tech",
+"name": "Tech / Reviews",
+"payoff_interval_s": 4.0,
+"source": "captions-editing.md \u00a72.5 (tech reviews 4-7 cuts/min, 8-15 min, demo-heavy B-roll, verdict tease in hook).",
+"visual_style": "Demo first, spec numbers, comparison; B-roll proves the claim."
+},
+{
+"caption_template_key": "hormozi_classic",
+"chapter_rhythm_s": 60.0,
+"description": "Form close-ups and energy-matching tempo: show the move, cue the key moment, keep it moving.",
+"difficulty": "easy",
+"difficulty_note": "Show the move; a talking head describing exercise flops.",
+"example_creators": [],
+"formats": [
+"short-video",
+"carousel",
+"long-video"
+],
+"hook_style": "numbered",
+"id": "fitness",
+"name": "Fitness / Tutorials",
+"payoff_interval_s": 4.0,
+"source": "captions-editing.md \u00a72.5 (fitness/tutorials 5-9 cuts/min, 8-15 min; shorts visual change 3-5s, form close-ups).",
+"visual_style": "Form close-ups, energy-matching tempo, zoom on the key cue."
+},
+{
+"caption_template_key": "bold_pop",
+"chapter_rhythm_s": 45.0,
+"description": "Highlights compressed to the best moments, with commentary pacing that matches the play.",
+"difficulty": "medium",
+"difficulty_note": "Highlight compression and commentary pacing; licence gate on game footage.",
+"example_creators": [],
+"formats": [
+"short-video",
+"long-video"
+],
+"hook_style": "contrarian",
+"id": "gaming",
+"name": "Gaming",
+"payoff_interval_s": 3.0,
+"source": "captions-editing.md \u00a72.5 (gaming 8-15 cuts/min, 10-25 min, highlight compression, commentary pacing); viral-bank COUNTS.md: gaming 95 entries.",
+"visual_style": "Highlight clips compressed to the best moments, commentary over gameplay."
+},
+{
+"caption_template_key": "boxed",
+"chapter_rhythm_s": 60.0,
+"description": "A labelled take, event-first, with receipts - opinion anchored to something verifiable.",
+"difficulty": "hard",
+"difficulty_note": "Rage-bait and unverified claims flop; receipts required.",
+"example_creators": [],
+"formats": [
+"text",
+"short-video",
+"carousel"
+],
+"hook_style": "contrarian",
+"id": "politics",
+"name": "Politics",
+"payoff_interval_s": 3.5,
+"source": "VIRAL-PLAYBOOK.md \u00a77 (politics: labelled take, event-first, receipts); captions-editing.md \u00a72.5 (news/commentary 3-5s visual change). Same pacing as the P3 news seed.",
+"visual_style": "Labelled take, event-first, evidence shots; boxed captions over noisy visuals."
+},
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 90.0,
+"description": "Daily life as a narrative arc: emotional payoff, rhythm-led editing, aesthetic unhurried shots.",
+"difficulty": "easy",
+"difficulty_note": "The arc carries it; a montage with no story is just footage.",
+"example_creators": [],
+"formats": [
+"short-video",
+"carousel",
+"story",
+"picture-text"
+],
+"hook_style": "question",
+"id": "lifestyle",
+"name": "Lifestyle / Vlogs",
+"payoff_interval_s": 4.0,
+"source": "captions-editing.md \u00a72.5 (vlogs/daily life 6-10 cuts/min, 10-20 min, narrative arc, rhythm-led editing); viral-bank COUNTS.md: lifestyle 81 entries.",
+"visual_style": "Narrative arc, emotional payoff, rhythm-led editing; aesthetic, unhurried shots."
+},
+{
+"caption_template_key": "clean_lower",
+"chapter_rhythm_s": 120.0,
+"description": "Process shots in order, a recipe keyword, and ASMR sound - the dish is the payoff.",
+"difficulty": "easy",
+"difficulty_note": "Show the process; a slow intro with no payoff flops.",
+"example_creators": [],
+"formats": [
+"short-video",
+"carousel",
+"picture-text"
+],
+"hook_style": "save_promise",
+"id": "food",
+"name": "Food / Cooking",
+"payoff_interval_s": 5.0,
+"source": "VIRAL-PLAYBOOK.md \u00a76/\u00a77 (Reels skew cooking; food: process shots, recipe keyword, ASMR sound). No pacing evidence in the research, so global defaults (5.0/120.0) apply.",
+"visual_style": "Process shots in order, recipe keyword CTA, ASMR sound; slow intros flop."
+},
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 120.0,
+"description": "One tip per slide with a save trigger - credible sourcing on screen, never a bare claim.",
+"difficulty": "medium",
+"difficulty_note": "Medical claims without sources flop; credible sourcing required.",
+"example_creators": [],
+"formats": [
+"carousel",
+"short-video",
+"picture-text"
+],
+"hook_style": "save_promise",
+"id": "health",
+"name": "Health",
+"payoff_interval_s": 5.0,
+"source": "VIRAL-PLAYBOOK.md \u00a77 (health: one tip per slide, save trigger, credible sourcing; carousels native to health). No pacing evidence in the research, so global defaults (5.0/120.0) apply.",
+"visual_style": "One tip per slide, save trigger, credible sourcing on screen."
+},
+{
+"caption_template_key": "bold_pop",
+"chapter_rhythm_s": 120.0,
+"description": "A cute or funny moment first, wordless where possible - the animal is the hook.",
+"difficulty": "easy",
+"difficulty_note": "The moment is the content; over-captioning kills it.",
+"example_creators": [],
+"formats": [
+"short-video",
+"story"
+],
+"hook_style": "question",
+"id": "animals",
+"name": "Animals",
+"payoff_interval_s": 5.0,
+"source": "VIRAL-PLAYBOOK.md \u00a77 (animals: cute/funny moment first, wordless) and \u00a71.8 (wordless wins). No pacing evidence in the research, so global defaults (5.0/120.0) apply.",
+"visual_style": "Cute or funny moment first, wordless where possible; over-captioning kills it."
+},
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 120.0,
+"description": "Story cold opens and confessions, written to earn a reply, not a like.",
+"difficulty": "easy",
+"difficulty_note": "The story carries it; generic advice with no story flops.",
+"example_creators": [],
+"formats": [
+"text",
+"carousel",
+"short-video"
+],
+"hook_style": "question",
+"id": "relationships",
+"name": "Relationships",
+"payoff_interval_s": 5.0,
+"source": "viral-bank COUNTS.md: relationships 82 entries. No pacing evidence in the research, so global defaults (5.0/120.0) apply.",
+"visual_style": "Story cold open or confession in the first line; written to earn a reply, not a like."
+},
+{
+"caption_template_key": "bold_pop",
+"chapter_rhythm_s": 120.0,
+"description": "The car in motion in frame one, demo and spec numbers carrying the piece.",
+"difficulty": "medium",
+"difficulty_note": "Demo and spec numbers carry it; spec-sheet reading flops.",
+"example_creators": [],
+"formats": [
+"short-video",
+"long-video",
+"picture-text"
+],
+"hook_style": "question",
+"id": "cars",
+"name": "Cars / Automotive",
+"payoff_interval_s": 5.0,
+"source": "viral-bank COUNTS.md: cars 65 entries. No pacing evidence in the research, so global defaults (5.0/120.0) apply.",
+"visual_style": "Demo first, spec numbers, the car in motion in frame one."
+},
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 120.0,
+"description": "Calm, measured teaching: one idea per piece, quote or teaching with attribution.",
+"difficulty": "medium",
+"difficulty_note": "Attribution matters; a quote with no source reads as filler.",
+"example_creators": [],
+"formats": [
+"long-video",
+"short-video",
+"text"
+],
+"hook_style": "question",
+"id": "faith",
+"name": "Faith",
+"payoff_interval_s": 5.0,
+"source": "viral-bank COUNTS.md: faith 44 entries. No pacing evidence in the research, so global defaults (5.0/120.0) apply.",
+"visual_style": "Calm, measured narration; one idea per piece, quote or teaching with attribution."
+},
+{
+"caption_template_key": "bold_pop",
+"chapter_rhythm_s": 120.0,
+"description": "Demo first, before/after, close-ups - the process over the promise.",
+"difficulty": "easy",
+"difficulty_note": "Show the result; a promise with no demo flops.",
+"example_creators": [],
+"formats": [
+"short-video",
+"carousel",
+"picture-text"
+],
+"hook_style": "question",
+"id": "beauty",
+"name": "Beauty",
+"payoff_interval_s": 5.0,
+"source": "viral-bank COUNTS.md: beauty 17 entries. No pacing evidence in the research, so global defaults (5.0/120.0) apply.",
+"visual_style": "Demo first, before/after, close-ups; process over promise."
+},
+{
+"caption_template_key": "bold_pop",
+"chapter_rhythm_s": 120.0,
+"description": "The outfit in motion in frame one, one look per beat, lookbook pacing.",
+"difficulty": "easy",
+"difficulty_note": "Motion sells the look; a static flat-lay with no movement flops.",
+"example_creators": [],
+"formats": [
+"short-video",
+"carousel",
+"picture-text",
+"story"
+],
+"hook_style": "question",
+"id": "fashion",
+"name": "Fashion",
+"payoff_interval_s": 5.0,
+"source": "viral-bank COUNTS.md: fashion 10 entries. No pacing evidence in the research, so global defaults (5.0/120.0) apply.",
+"visual_style": "Outfit in motion in frame one; lookbook pacing, one look per beat."
+},
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 120.0,
+"description": "One idea per slide with a save trigger: a quote with attribution, the cover in frame.",
+"difficulty": "easy",
+"difficulty_note": "The quote is the content; unattributed quotes read as filler.",
+"example_creators": [],
+"formats": [
+"carousel",
+"picture-text",
+"text"
+],
+"hook_style": "save_promise",
+"id": "books",
+"name": "Books / Reading",
+"payoff_interval_s": 5.0,
+"source": "VIRAL-PLAYBOOK.md \u00a76 (carousels native to books); viral-bank COUNTS.md: books 6 entries. No pacing evidence in the research, so global defaults (5.0/120.0) apply.",
+"visual_style": "One idea per slide, save trigger, quote with attribution; cover in frame."
+},
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 120.0,
+"description": "The place in frame one, with a scale fact or hidden detail as the hook.",
+"difficulty": "medium",
+"difficulty_note": "Needs real footage of the place; stock montage over a generic script flops.",
+"example_creators": [],
+"formats": [
+"short-video",
+"carousel",
+"picture-text",
+"story"
+],
+"hook_style": "question",
+"id": "travel",
+"name": "Travel",
+"payoff_interval_s": 5.0,
+"source": "viral-bank COUNTS.md: travel 5 entries. No pacing evidence in the research, so global defaults (5.0/120.0) apply.",
+"visual_style": "The place in frame one, scale fact or hidden detail as the hook."
+},
+{
+"caption_template_key": "karaoke_fill",
+"chapter_rhythm_s": 120.0,
+"description": "Before/after and save-worthy how-to steps: one room or project per piece.",
+"difficulty": "easy",
+"difficulty_note": "The transformation is the payoff; steps without a result flop.",
+"example_creators": [],
+"formats": [
+"short-video",
+"carousel",
+"picture-text"
+],
+"hook_style": "save_promise",
+"id": "home",
+"name": "Home / DIY",
+"payoff_interval_s": 5.0,
+"source": "viral-bank COUNTS.md: home 13 entries. No pacing evidence in the research, so global defaults (5.0/120.0) apply.",
+"visual_style": "Before/after, one room or project per piece, save-worthy how-to steps."
+},
+{
+"caption_template_key": "bold_pop",
+"chapter_rhythm_s": 120.0,
+"description": "Sports as true crime with a box score: the audience already cares about the outcome, the piece explains why it happened.",
+"difficulty": "hard",
+"difficulty_note": "Copyrighted footage is a licence hard gate (playbook \u00a711).",
+"example_creators": [
+"JxmyHighroller",
+"Secret Base"
+],
+"formats": [
+"short-video",
+"text",
+"picture-text"
+],
+"hook_style": "question",
+"id": "sports",
+"name": "Sports Stories",
+"payoff_interval_s": 5.0,
+"source": "faceless-youtube.md \u00a71.7 (sports stories: same documentary grammar as true crime); VIRAL-PLAYBOOK.md \u00a77 (best moment first, replay/zoom, stat card). No pacing numbers in the research, so global defaults (5.0/120.0) apply.",
+"visual_style": "Best moment first, replay and zoom, stat card on screen."
+}
+],
+"note": "Niche bank (P4). Every row traces to the research docs or the P3 seeds in backend/orchestrator/pacing.py. Pacing values are the global defaults (5.0/120.0) unless the cited research gives a rhythm; long-form niches use the same mapping the P3 seeds use (a withheld/delayed payoff maps to 180s, chapters of 3-10 min map to 300s). No niche, creator, or number was invented. English only; no music niche; no Creole/Spanish niches.",
+"version": 1
+}
