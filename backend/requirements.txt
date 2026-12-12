@@ -1,0 +1,52 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+sqlalchemy>=2.0
+psycopg[binary]>=3.2
+pydantic-settings>=2.5
+celery>=5.4
+redis>=5.0
+anyio>=4.5
+mcp>=1.0
+requests>=2.32
+python-dotenv>=1.0
+httpx>=0.27
+Pillow>=10.4
+boto3>=1.34
+cryptography>=42.0
+
+# LangGraph (agent workflow engine)
+langgraph>=0.2
+
+# Phase 1: caption engine (transcription with word-level timestamps)
+faster-whisper>=1.0
+# P0: ASS caption templates (word-level karaoke/scale burn-in via FFmpeg ass filter)
+pysubs2>=1.7
+# Pin PyAV: faster-whisper 1.2.1 calls av.open(metadata_errors=...), which
+# PyAV 19 removed (TypeError at transcribe time); av 14.x has no wheel here
+# and needs FFmpeg 7 dev headers to build. 15.1.0 is verified working.
+av==15.1.0
+
+# RSS ingestion for topic sources
+feedparser>=6.0
+
+# Browser automation (controlled capabilities like capture/screenshot for previews and audits)
+playwright>=1.49
+
+# Phase 2 wiring (open-source blueprint): discovery, publishing, video
+# All are DISABLED by default until keys/OAuth are configured — wrappers in
+# backend/integrations/ fail loudly instead of silently doing nothing.
+trafilatura>=2.0
+tweepy>=4.14
+yt-dlp>=2024.1.0
+moviepy>=2.0
+google-api-python-client>=2.100
+pytrends>=4.9
+crawlee>=1.0
+
+# Motion-design render family (motion-design/): bg removal for the
+# AI-visual supply chain (generate -> rembg/u2net -> cutout -> template).
+# rembg 2.0.86 is the studio's pinned version; onnxruntime is already a
+# transitive dep. NOTE: refresh backend/requirements.lock with the
+# documented `uv pip compile` command before the next deploy, or the
+# deployed image will not include rembg.
+rembg==2.0.86
