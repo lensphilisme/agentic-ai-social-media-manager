@@ -1,0 +1,118 @@
+{
+ "title": "Domino Table Club \u2014 Real dominoes. Real people.",
+ "url": "https://domino-team.vercel.app/",
+ "scrollH": 1920,
+ "header": [
+  {
+   "text": "DOMINO\nKLIB PRIVE DOMINO\nAp konekte\nKR\nKoul\u00e8 ou yo\n Ledger",
+   "x": 32,
+   "y": 18,
+   "w": 1015,
+   "h": 62
+  }
+ ],
+ "h1": [
+  {
+   "text": "Domino vre.\nMoun vre.",
+   "x": 232,
+   "y": 191,
+   "w": 615,
+   "h": 116
+  }
+ ],
+ "main": [
+  {
+   "text": "Tab la pou ou\nDomino vre.\nMoun vre.\n\nChita, envite zanmi ou ",
+   "x": 32,
+   "y": 108,
+   "w": 1015,
+   "h": 1784
+  }
+ ],
+ "button": [
+  {
+   "text": "KR",
+   "x": 741,
+   "y": 27,
+   "w": 55,
+   "h": 36
+  },
+  {
+   "text": "Koul\u00e8 ou yo",
+   "x": 805,
+   "y": 27,
+   "w": 122,
+   "h": 36
+  },
+  {
+   "text": " Ledger",
+   "x": 936,
+   "y": 27,
+   "w": 100,
+   "h": 36
+  },
+  {
+   "text": "",
+   "x": 772,
+   "y": 128,
+   "w": 128,
+   "h": 40
+  },
+  {
+   "text": "",
+   "x": 908,
+   "y": 128,
+   "w": 128,
+   "h": 40
+  },
+  {
+   "text": "",
+   "x": 772,
+   "y": 180,
+   "w": 264,
+   "h": 40
+  },
+  {
+   "text": "Kijan pou jwe \u00b7 30 segond",
+   "x": 432,
+   "y": 356,
+   "w": 225,
+   "h": 48
+  },
+  {
+   "text": "Jwe solo kounye a",
+   "x": 667,
+   "y": 356,
+   "w": 181,
+   "h": 48
+  },
+  {
+   "text": "Jwe",
+   "x": 36,
+   "y": 488,
+   "w": 502,
+   "h": 40
+  },
+  {
+   "text": "Klib prive domino",
+   "x": 542,
+   "y": 488,
+   "w": 502,
+   "h": 40
+  },
+  {
+   "text": "P",
+   "x": 0,
+   "y": 0,
+   "w": 0,
+   "h": 0
+  },
+  {
+   "text": "Non ou montre",
+   "x": 0,
+   "y": 0,
+   "w": 0,
+   "h": 0
+  }
+ ]
+}
