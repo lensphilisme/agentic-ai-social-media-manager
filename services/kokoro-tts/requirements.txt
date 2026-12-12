@@ -1,0 +1,7 @@
+# Kokoro TTS microservice — separate service, own venv (never in backend/.venv).
+# CPU mode. First run downloads the Kokoro-82M model (~300 MB) from Hugging Face.
+kokoro>=0.9
+fastapi>=0.115
+uvicorn[standard]>=0.30
+soundfile>=0.12
+numpy>=1.26

@@ -1,0 +1,192 @@
+# Postiz sidecar — deployment package (AGPL-3.0, self-hosted)
+#
+# DECISION (user, 2026-11-28 23:47 EST): Postiz stays a SEPARATE self-hosted
+# service. Its code is NEVER copied into our codebase (AGPL network-copyleft
+# would force source disclosure). Our backend calls it over HTTP only, via
+# backend/integrations/postiz.py. Self-hosting is free (no licence fee);
+# Postiz Cloud ($29/mo+) is NOT used.
+#
+# Source of truth: this file is derived from the repo-root
+# docker-compose.postiz.yml (itself verified by inspection against
+# vendor/postiz-app/docker-compose.yaml), extended with the provider
+# credentials from vendor/postiz-app/.env.example / docker-compose.yaml.
+# Differences from the vendor compose, made deliberately:
+#   - No spotlight / temporal-ui / temporal-admin-tools / Elasticsearch:
+#     monitoring and admin UIs are not needed for a single-purpose sidecar.
+#     Temporal runs without Elasticsearch (DB=postgresql, as in the
+#     repo-root file — the vendor file uses DB=postgres12; either is a
+#     Temporal auto-setup value, neither was run live here).
+#   - Temporal pinned at 1.26.2 as in the repo-root file. The vendor copy
+#     now ships 1.28.1; bumping it is untested — see DEPLOY.md.
+#   - Redis gets a named volume (postiz-redis-data); the repo-root file
+#     had none, so recreating the container would have wiped Redis data.
+#   - All ports bound to 127.0.0.1 (the vendor file exposes 4007/7233/8080
+#     on all interfaces). Put a reverse proxy in front for public access.
+#
+# Image tag: ghcr.io/gitroomhq/postiz-app:latest — the vendor compose uses
+# `latest` and no pinned version tag could be verified (the vendor checkout
+# reports v1.47.0 in version.txt, but that is the checkout snapshot, not a
+# published image tag). Pin to a dated tag only after confirming it exists
+# on ghcr.io at deploy time. `latest` means an upgrade happens on the next
+# `docker compose pull`; record the running version after first deploy.
+#
+# NOT RUN ON THIS VM: no Docker here. This file was validated by YAML
+# parsing only (see DEPLOY.md). It has NOT been started anywhere yet.
+#
+# Usage (on a Docker host): cp -r postiz/ /path/to/postiz/ && cd /path/to/postiz
+#   cp .env.example .env   # fill in the secrets — never commit .env
+#   docker compose up -d
+# See DEPLOY.md for the full steps and POSTIZ.md for the API surface.
+
+services:
+  postiz:
+    image: ghcr.io/gitroomhq/postiz-app:latest
+    container_name: postiz
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "127.0.0.1:4007:5000"
+    environment:
+      # === Required settings
+      MAIN_URL: ${POSTIZ_MAIN_URL:-http://127.0.0.1:4007}
+      FRONTEND_URL: ${POSTIZ_FRONTEND_URL:-http://127.0.0.1:4007}
+      NEXT_PUBLIC_BACKEND_URL: ${POSTIZ_API_URL:-http://127.0.0.1:4007/api}
+      BACKEND_INTERNAL_URL: http://localhost:3000
+      JWT_SECRET: ${POSTIZ_JWT_SECRET:?Set POSTIZ_JWT_SECRET in .env}
+      DATABASE_URL: postgres://postiz-user:${POSTIZ_DB_PASSWORD:?Set POSTIZ_DB_PASSWORD in .env}@postiz-postgres:5432/postiz-db-local
+      REDIS_URL: redis://postiz-redis:6379
+      TEMPORAL_ADDRESS: temporal:7233
+      IS_GENERAL: "true"
+      DISABLE_REGISTRATION: ${POSTIZ_DISABLE_REGISTRATION:-false}
+      # === Storage (local uploads inside the named volume)
+      STORAGE_PROVIDER: ${POSTIZ_STORAGE_PROVIDER:-local}
+      UPLOAD_DIRECTORY: /uploads
+      NEXT_PUBLIC_UPLOAD_DIRECTORY: /uploads
+      # === Social provider credentials (empty = provider not connectable;
+      # fill in only the providers you intend to connect — see .env.example)
+      X_URL: ${X_URL:-}
+      X_API_KEY: ${X_API_KEY:-}
+      X_API_SECRET: ${X_API_SECRET:-}
+      LINKEDIN_CLIENT_ID: ${LINKEDIN_CLIENT_ID:-}
+      LINKEDIN_CLIENT_SECRET: ${LINKEDIN_CLIENT_SECRET:-}
+      REDDIT_CLIENT_ID: ${REDDIT_CLIENT_ID:-}
+      REDDIT_CLIENT_SECRET: ${REDDIT_CLIENT_SECRET:-}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      THREADS_APP_ID: ${THREADS_APP_ID:-}
+      THREADS_APP_SECRET: ${THREADS_APP_SECRET:-}
+      FACEBOOK_APP_ID: ${FACEBOOK_APP_ID:-}
+      FACEBOOK_APP_SECRET: ${FACEBOOK_APP_SECRET:-}
+      YOUTUBE_CLIENT_ID: ${YOUTUBE_CLIENT_ID:-}
+      YOUTUBE_CLIENT_SECRET: ${YOUTUBE_CLIENT_SECRET:-}
+      TIKTOK_CLIENT_ID: ${TIKTOK_CLIENT_ID:-}
+      TIKTOK_CLIENT_SECRET: ${TIKTOK_CLIENT_SECRET:-}
+      TIKTOK_BUSINESS_CLIENT_ID: ${TIKTOK_BUSINESS_CLIENT_ID:-}
+      TIKTOK_BUSINESS_CLIENT_SECRET: ${TIKTOK_BUSINESS_CLIENT_SECRET:-}
+      PINTEREST_CLIENT_ID: ${PINTEREST_CLIENT_ID:-}
+      PINTEREST_CLIENT_SECRET: ${PINTEREST_CLIENT_SECRET:-}
+      DRIBBBLE_CLIENT_ID: ${DRIBBBLE_CLIENT_ID:-}
+      DRIBBBLE_CLIENT_SECRET: ${DRIBBBLE_CLIENT_SECRET:-}
+      TUMBLR_CLIENT_ID: ${TUMBLR_CLIENT_ID:-}
+      TUMBLR_CLIENT_SECRET: ${TUMBLR_CLIENT_SECRET:-}
+      DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:-}
+      DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET:-}
+      DISCORD_BOT_TOKEN_ID: ${DISCORD_BOT_TOKEN_ID:-}
+      SLACK_ID: ${SLACK_ID:-}
+      SLACK_SECRET: ${SLACK_SECRET:-}
+      SLACK_SIGNING_SECRET: ${SLACK_SIGNING_SECRET:-}
+      MASTODON_URL: ${MASTODON_URL:-https://mastodon.social}
+      MASTODON_CLIENT_ID: ${MASTODON_CLIENT_ID:-}
+      MASTODON_CLIENT_SECRET: ${MASTODON_CLIENT_SECRET:-}
+      # === Optional
+      OPENAI_API_KEY: ${POSTIZ_OPENAI_API_KEY:-}
+      API_LIMIT: ${POSTIZ_API_LIMIT:-30}
+    volumes:
+      - postiz-config:/config/
+      - postiz-uploads:/uploads/
+    depends_on:
+      postiz-postgres:
+        condition: service_healthy
+      postiz-redis:
+        condition: service_healthy
+    networks:
+      - postiz-network
+      - temporal-network
+
+  postiz-postgres:
+    image: postgres:17-alpine
+    container_name: postiz-postgres
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER: postiz-user
+      POSTGRES_PASSWORD: ${POSTIZ_DB_PASSWORD:?Set POSTIZ_DB_PASSWORD in .env}
+      POSTGRES_DB: postiz-db-local
+    volumes:
+      - postiz-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postiz-user -d postiz-db-local"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - postiz-network
+
+  postiz-redis:
+    image: redis:7.2
+    container_name: postiz-redis
+    restart: unless-stopped
+    volumes:
+      - postiz-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks:
+      - postiz-network
+
+  # Temporal — Postiz's scheduling engine. Required for scheduled posts.
+  temporal:
+    image: temporalio/auto-setup:1.26.2
+    container_name: postiz-temporal
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7233:7233"
+    environment:
+      DB: postgresql
+      DB_PORT: "5432"
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: temporal
+      POSTGRES_SEEDS: temporal-postgresql
+      DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
+    depends_on:
+      - temporal-postgresql
+    networks:
+      - temporal-network
+
+  temporal-postgresql:
+    image: postgres:16
+    container_name: postiz-temporal-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: temporal
+      POSTGRES_DB: temporal
+    volumes:
+      - temporal-postgres-data:/var/lib/postgresql/data
+    networks:
+      - temporal-network
+
+volumes:
+  postiz-config:
+  postiz-uploads:
+  postiz-postgres-data:
+  postiz-redis-data:
+  temporal-postgres-data:
+
+networks:
+  postiz-network:
+  temporal-network:

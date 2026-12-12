@@ -1,0 +1,10 @@
+# Motion-design pipeline — the exact versions running in the studio (Dec 2026).
+# These are the top-level tools; pip resolves their dependencies.
+# The full 107-package freeze of the studio venv is in requirements-full.txt.
+faster-whisper==1.2.1
+ctranslate2==4.8.4
+yt-dlp==2026.10.26
+rembg==2.0.86
+onnxruntime==1.31.1
+pillow==13.0.0
+numpy==2.5.4
