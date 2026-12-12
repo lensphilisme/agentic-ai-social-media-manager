@@ -38,7 +38,9 @@ playwright>=1.49
 trafilatura>=2.0
 tweepy>=4.14
 yt-dlp>=2024.1.0
-moviepy>=2.0
+# moviepy removed 2026-12-12: unused in the codebase, and every release
+# requires Pillow<12, which conflicts with rembg 2.0.86 (Pillow>=12.1) and
+# made the lock unsatisfiable. Re-add only with a Pillow-compatible release.
 google-api-python-client>=2.100
 pytrends>=4.9
 crawlee>=1.0
