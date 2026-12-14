@@ -87,15 +87,15 @@ export default function BrowserCapturePage() {
       <TopBar title="Browser Capture" />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[420px_1fr]">
-        <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
-          <div className="text-sm text-white/65">Capture Settings</div>
+        <div className="rounded-2xl border border-stroke bg-surface p-5">
+          <div className="text-sm text-muted">Capture Settings</div>
           <div className="mt-4 space-y-3">
-            <label className="block text-xs text-white/60">
+            <label className="block text-xs text-muted">
               Agent
               <select
                 value={agentId}
                 onChange={(e) => setAgentId(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               >
                 {agents.length ? (
                   agents.map((a) => (
@@ -109,33 +109,33 @@ export default function BrowserCapturePage() {
               </select>
             </label>
 
-            <label className="block text-xs text-white/60">
+            <label className="block text-xs text-muted">
               URL
               <input
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                 placeholder="https://example.com — paste the page to capture"
               />
             </label>
 
-            <label className="flex items-center gap-2 text-xs text-white/70">
+            <label className="flex items-center gap-2 text-xs text-foreground/70">
               <input
                 type="checkbox"
                 checked={fullPage}
                 onChange={(e) => setFullPage(e.target.checked)}
-                className="h-4 w-4 rounded border-white/20 bg-black/20"
+                className="h-4 w-4 rounded border-stroke-2 bg-inset"
               />
               Full page screenshot
             </label>
 
             {agents.length === 0 ? (
-              <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-200/90">
+              <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-warning">
                 No agent exists yet — captures are saved under an agent.{" "}
                 <a href="/agents/new" className="inline-flex min-h-11 items-center px-1 align-middle underline">Create an agent</a> first.
               </div>
             ) : null}
-            {err ? <div role="alert" className="text-sm text-rose-200">{err}</div> : null}
+            {err ? <div role="alert" className="text-sm text-danger">{err}</div> : null}
 
             <button
               type="button"
@@ -144,7 +144,7 @@ export default function BrowserCapturePage() {
               title={agents.length === 0 ? "Create an agent first" : !url.trim() ? "Enter a URL to capture" : undefined}
               className={[
                 "w-full rounded-xl px-4 py-2 text-sm font-medium transition",
-                "border border-white/10 bg-white/5 hover:bg-white/10",
+                "border border-stroke bg-surface hover:bg-surface-2",
                 loading ? "opacity-70" : "",
               ].join(" ")}
             >
@@ -155,30 +155,30 @@ export default function BrowserCapturePage() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
-          <div className="text-sm text-white/65">Result</div>
+        <div className="rounded-2xl border border-stroke bg-surface p-5">
+          <div className="text-sm text-muted">Result</div>
           <div className="mt-4">
             {out ? (
               <div className="space-y-3">
-                <div className="text-sm text-white/75">
-                  Agent: <span className="text-white">{selectedAgent?.name || out.agent_id}</span>
+                <div className="text-sm text-foreground/75">
+                  Agent: <span className="text-foreground">{selectedAgent?.name || out.agent_id}</span>
                 </div>
-                <div className="truncate text-xs text-white/60">{out.url}</div>
+                <div className="truncate text-xs text-muted">{out.url}</div>
                 <a
                   href={mediaPreviewUrl(out.media_url)}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center justify-center rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium transition hover:bg-white/10"
+                  className="inline-flex items-center justify-center rounded-xl border border-stroke bg-surface px-4 py-2 text-sm font-medium transition hover:bg-surface-2"
                 >
                   Open Screenshot
                 </a>
-                <div className="overflow-hidden rounded-xl border border-white/10 bg-black/30">
+                <div className="overflow-hidden rounded-xl border border-stroke bg-inset-2">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={mediaPreviewUrl(out.media_url)} alt="Capture" className="h-auto w-full" />
                 </div>
               </div>
             ) : (
-              <div className="rounded-xl border border-white/10 bg-black/20 p-4 text-sm text-white/70">
+              <div className="rounded-xl border border-stroke bg-inset p-4 text-sm text-foreground/70">
                 No capture yet.
               </div>
             )}

@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { LogoutButton } from "@/components/LogoutButton";
 import { RateLimitToast } from "@/components/RateLimitToast";
 import { ScrollToTop } from "@/components/ScrollToTop";
+import { ThemeToggle } from "@/components/ThemeToggle";
 
 export default async function PanelLayout({ children }: { children: React.ReactNode }) {
   const user = await currentSessionUser();
@@ -25,8 +26,9 @@ export default async function PanelLayout({ children }: { children: React.ReactN
         >
           {/* Compact on mobile: email hidden (it is in Account), just
               Sign out — the old stack ate ~190px before content. */}
-          <div className="mb-2 flex items-center justify-end gap-3 text-sm text-white/75 md:mb-5">
+          <div className="mb-2 flex items-center justify-end gap-3 text-sm text-foreground/75 md:mb-5">
             <span className="hidden max-w-full break-all sm:inline">{user.email}</span>
+            <ThemeToggle compact />
             <LogoutButton />
           </div>
           {children}

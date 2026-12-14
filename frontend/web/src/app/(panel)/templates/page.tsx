@@ -204,7 +204,7 @@ export default async function TemplatesPage() {
   return (
     <div className="space-y-4 sm:space-y-7">
       <TopBar title="Templates" />
-      <p className="line-clamp-2 text-sm text-white/65 sm:line-clamp-none">
+      <p className="line-clamp-2 text-sm text-muted sm:line-clamp-none">
         Quote-with-text posts are always rendered from these templates — never from an
         AI image generator. The AI picks the first preferred template that fits the channel form; an
         influencer with no preference gets the per-form default. {templates.length} quote templates
@@ -226,7 +226,7 @@ export default async function TemplatesPage() {
             content: (
       <section className="space-y-4">
         <h2 className="text-lg font-semibold">Video templates ({videoTemplates.templates.length}) — pick by looking, not by name</h2>
-        <p className="text-sm text-white/65">
+        <p className="text-sm text-muted">
           Each video template is a visual system — framing, captions, cuts, colour.
           The thumbnail under each one is a real frame from a test render with that
           template, not a stock photo. Pick one in Studio → Prompt / link → AI video.
@@ -237,19 +237,19 @@ export default async function TemplatesPage() {
               <article className="panel space-y-3" key={t.key}>
                 {videoThumbs[i] ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={videoThumbs[i]!} alt={`${t.name} — real frame from a test render`} className="mx-auto aspect-[9/16] w-48 rounded-xl border border-white/10 object-cover" />
+                  <img src={videoThumbs[i]!} alt={`${t.name} — real frame from a test render`} className="mx-auto aspect-[9/16] w-48 rounded-xl border border-stroke object-cover" />
                 ) : (
-                  <div className="rounded-xl border border-white/10 p-6 text-sm text-white/60">Thumbnail unavailable — no render yet for this template</div>
+                  <div className="rounded-xl border border-stroke p-6 text-sm text-muted">Thumbnail unavailable — no render yet for this template</div>
                 )}
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <h3 className="font-semibold">{t.name}{t.default ? " · default" : ""}</h3>
                 </div>
-                <p className="text-sm text-white/65">{cleanDescription(t.description)}</p>
+                <p className="text-sm text-muted">{cleanDescription(t.description)}</p>
               </article>
             ))}
           </div>
         ) : (
-          <div className="panel text-sm text-white/65">
+          <div className="panel text-sm text-muted">
             The video templates could not be loaded (the backend video endpoint did not answer).
           </div>
         )}
@@ -263,7 +263,7 @@ export default async function TemplatesPage() {
             content: (
       <section className="space-y-4">
         <h2 className="text-lg font-semibold">Motion templates ({motionTemplates.templates.length}) — rendered locally, pick by looking</h2>
-        <p className="text-sm text-white/65">
+        <p className="text-sm text-muted">
           Each motion template is a local render — an HTML + animation composition
           built from a script and rendered on this machine, no AI video model
           involved. The thumbnail under each one is a real frame from that
@@ -276,7 +276,7 @@ export default async function TemplatesPage() {
             ))}
           </div>
         ) : (
-          <div className="panel text-sm text-white/65">
+          <div className="panel text-sm text-muted">
             The motion templates could not be loaded (the backend motion endpoint did not answer).
           </div>
         )}
@@ -290,7 +290,7 @@ export default async function TemplatesPage() {
             content: (
       <section className="space-y-4">
         <h2 className="text-lg font-semibold">Carousel family ({sample ? sample.set.slides.length : 0} slides) — rendered live</h2>
-        <p className="text-sm text-white/65">
+        <p className="text-sm text-muted">
           One carousel is cover → second hook → stake → one body slide per idea → proof →
           summary → end. Every slide is 1080×1350 and shares one visual system. The end slide
           carries exactly one ask: comment the keyword and the influencer DMs the guide. Sample
@@ -299,13 +299,13 @@ export default async function TemplatesPage() {
         </p>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {HOOK_FORMULAS.map((f) => (
-            <div key={f.key} className="rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-xs text-white/70">
-              <span className="font-medium text-white/90">{humanTitle(f.name)}</span>
-              <span className="mt-0.5 block text-white/60">{f.pattern}</span>
+            <div key={f.key} className="rounded-xl border border-stroke bg-inset px-3 py-2 text-xs text-foreground/70">
+              <span className="font-medium text-foreground/90">{humanTitle(f.name)}</span>
+              <span className="mt-0.5 block text-muted">{f.pattern}</span>
             </div>
           ))}
         </div>
-        <p className="text-xs text-white/60">
+        <p className="text-xs text-muted">
           Cover-hook formulas — every hook is kept to 5–10 words. Build your own set from
           Studio → Create carousel.
         </p>
@@ -315,9 +315,9 @@ export default async function TemplatesPage() {
               <article className="panel space-y-3" key={`${s.role}-${i}`}>
                 {sample.previews[i] ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={sample.previews[i]!} alt={`${s.role} slide preview`} className="w-full rounded-xl border border-white/10" />
+                  <img src={sample.previews[i]!} alt={`${s.role} slide preview`} className="w-full rounded-xl border border-stroke" />
                 ) : (
-                  <div className="rounded-xl border border-white/10 p-6 text-sm text-white/60">Preview unavailable</div>
+                  <div className="rounded-xl border border-stroke p-6 text-sm text-muted">Preview unavailable</div>
                 )}
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <h3 className="font-semibold">
@@ -327,10 +327,10 @@ export default async function TemplatesPage() {
                     {s.size[0]}×{s.size[1]}
                   </span>
                 </div>
-                <p className="text-sm text-white/65">{ROLE_BLURBS[s.role] ?? s.role}</p>
-                <p className="whitespace-pre-line text-sm text-white/80">{sample.texts[i]}</p>
+                <p className="text-sm text-muted">{ROLE_BLURBS[s.role] ?? s.role}</p>
+                <p className="whitespace-pre-line text-sm text-foreground/80">{sample.texts[i]}</p>
                 {s.role === "end" ? (
-                  <p className="text-xs text-white/60">
+                  <p className="text-xs text-muted">
                     Keyword call-to-action — comment “{sample.set.keyword ?? CAROUSEL_SAMPLE.keyword}” to trigger the DM guide.
                   </p>
                 ) : null}
@@ -338,7 +338,7 @@ export default async function TemplatesPage() {
             ))}
           </div>
         ) : (
-          <div className="panel text-sm text-white/65">
+          <div className="panel text-sm text-muted">
             The live carousel sample could not be rendered (the backend set endpoint did not
             answer) — the three carousel templates are still listed below.
           </div>
@@ -363,9 +363,9 @@ export default async function TemplatesPage() {
           <article className="panel space-y-3" key={t.id}>
             {previews[i] ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={previews[i]!} alt={`${t.name} preview`} className="w-full rounded-xl border border-white/10" />
+              <img src={previews[i]!} alt={`${t.name} preview`} className="w-full rounded-xl border border-stroke" />
             ) : (
-              <div className="rounded-xl border border-white/10 p-6 text-sm text-white/60">Preview unavailable</div>
+              <div className="rounded-xl border border-stroke p-6 text-sm text-muted">Preview unavailable</div>
             )}
             <div className="flex flex-wrap items-start justify-between gap-2">
               <h2 className="font-semibold">{t.name}</h2>
@@ -373,15 +373,15 @@ export default async function TemplatesPage() {
                 {humanTitle(t.form)} · {t.size[0]}×{t.size[1]}
               </span>
             </div>
-            <p className="text-sm text-white/65">{t.description}</p>
-            <p className="text-xs text-white/60">
+            <p className="text-sm text-muted">{t.description}</p>
+            <p className="text-xs text-muted">
               {[t.family ? humanTitle(t.family) : null, t.slide_role ? humanTitle(t.slide_role) : null, t.is_carousel_family ? "Carousel family" : null].filter(Boolean).join(" · ")}
             </p>
             {t.palette ? (
-              <p className="flex items-center gap-2 text-xs text-white/60">
-                <span className="inline-block h-3 w-3 rounded-full border border-white/20" style={{ backgroundColor: t.palette.background }} />
-                <span className="inline-block h-3 w-3 rounded-full border border-white/20" style={{ backgroundColor: t.palette.text }} />
-                <span className="inline-block h-3 w-3 rounded-full border border-white/20" style={{ backgroundColor: t.palette.accent }} />
+              <p className="flex items-center gap-2 text-xs text-muted">
+                <span className="inline-block h-3 w-3 rounded-full border border-stroke-2" style={{ backgroundColor: t.palette.background }} />
+                <span className="inline-block h-3 w-3 rounded-full border border-stroke-2" style={{ backgroundColor: t.palette.text }} />
+                <span className="inline-block h-3 w-3 rounded-full border border-stroke-2" style={{ backgroundColor: t.palette.accent }} />
                 <span>{(t.fonts ?? []).join(", ")}</span>
               </p>
             ) : null}

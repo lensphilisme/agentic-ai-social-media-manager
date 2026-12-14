@@ -439,7 +439,7 @@ export default function NewAgentPage() {
         right={
           <Link
             href="/agents"
-            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium transition hover:bg-white/10"
+            className="inline-flex min-h-11 items-center justify-center rounded-xl border border-stroke bg-surface px-4 py-2 text-sm font-medium transition hover:bg-surface-2"
           >
             Back
           </Link>
@@ -449,15 +449,15 @@ export default function NewAgentPage() {
       <div className="mx-auto w-full max-w-5xl space-y-5">
         <WizardProgress steps={STEPS} current={step} furthest={furthest} onStep={goTo} />
         {err ? (
-          <div ref={errRef} role="alert" className="scroll-mt-24 rounded-xl border border-rose-400/40 bg-rose-400/10 px-3 py-2 text-sm text-rose-100">
+          <div ref={errRef} role="alert" className="scroll-mt-24 rounded-xl border border-rose-400/40 bg-rose-400/10 px-3 py-2 text-sm text-danger">
             {err}
           </div>
         ) : null}
 
         {step === 0 ? (
-          <div className="space-y-3 rounded-2xl border border-white/10 bg-white/5 p-5">
-            <div className="text-sm text-white/65">Basics</div>
-            <label className="block text-xs text-white/60">
+          <div className="space-y-3 rounded-2xl border border-stroke bg-surface p-5">
+            <div className="text-sm text-muted">Basics</div>
+            <label className="block text-xs text-muted">
               Copy settings from agent (optional)
               <select
                 value={templateId}
@@ -467,7 +467,7 @@ export default function NewAgentPage() {
                   const picked = templates.find((a) => String(a.id) === String(next));
                   if (picked) applyTemplate(picked);
                 }}
-                className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                 disabled={templates.length === 0}
               >
                 <option value="">None</option>
@@ -477,36 +477,36 @@ export default function NewAgentPage() {
                   </option>
                 ))}
               </select>
-              <div className="mt-1 text-xs text-white/60">
+              <div className="mt-1 text-xs text-muted">
                 This pre-fills the configuration. You only need to set Name, Description, and Page for the new agent.
               </div>
             </label>
 
-            <label className="block text-xs text-white/60">
+            <label className="block text-xs text-muted">
               Agent Name
               <input
                 value={name}
                 aria-invalid={errField === "name" || undefined}
                 onChange={(e) => { setName(e.target.value); if (errField === "name") { setErrField(null); setErr(null); } }}
-                className={`mt-1 w-full rounded-xl border bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20 ${errField === "name" ? "border-rose-400/70 ring-2 ring-rose-400/30" : "border-white/10"}`}
+                className={`mt-1 w-full rounded-xl border bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2 ${errField === "name" ? "border-rose-400/70 ring-2 ring-rose-400/30" : "border-stroke"}`}
               />
             </label>
-            <label className="block text-xs text-white/60">
+            <label className="block text-xs text-muted">
               Description
               <textarea
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 rows={3}
-                className="mt-1 w-full resize-none rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               />
             </label>
-            <label className="block text-xs text-white/60">
+            <label className="block text-xs text-muted">
               Page Connected
               <select
                 value={pageInternalId}
                 aria-invalid={errField === "page" || undefined}
                 onChange={(e) => { setPageInternalId(e.target.value); if (errField === "page") { setErrField(null); setErr(null); } }}
-                className={`mt-1 w-full rounded-xl border bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20 ${errField === "page" ? "border-rose-400/70 ring-2 ring-rose-400/30" : "border-white/10"}`}
+                className={`mt-1 w-full rounded-xl border bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2 ${errField === "page" ? "border-rose-400/70 ring-2 ring-rose-400/30" : "border-stroke"}`}
               >
                 {loadingPages ? <option>Loading pages...</option> : null}
                 {!loadingPages && pages.length === 0 ? (
@@ -521,7 +521,7 @@ export default function NewAgentPage() {
             </label>
             {!loadingPages && pages.length === 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2">
-                <p className="text-sm text-amber-200/90">
+                <p className="text-sm text-warning">
                   No Facebook Page is connected yet. An agent needs a Page to manage.
                 </p>
                 <Link href="/pages/connect" className="action action-primary">Connect a Page</Link>
@@ -529,40 +529,40 @@ export default function NewAgentPage() {
             ) : null}
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <label className="block text-xs text-white/60">
+              <label className="block text-xs text-muted">
                 Personality
                 <input
                   value={personality}
                   onChange={(e) => setPersonality(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                  className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                 />
               </label>
-              <label className="block text-xs text-white/60">
+              <label className="block text-xs text-muted">
                 Tone
                 <input
                   value={tone}
                   onChange={(e) => setTone(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                  className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                 />
               </label>
             </div>
 
-            <label className="block text-xs text-white/60">
+            <label className="block text-xs text-muted">
               Writing Style
               <input
                 value={writingStyle}
                 onChange={(e) => setWritingStyle(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               />
             </label>
 
-            <label className="block text-xs text-white/60">
+            <label className="block text-xs text-muted">
               Agent Instructions (posts + captions + comments)
               <textarea
                 value={instructions}
                 onChange={(e) => setInstructions(e.target.value)}
                 rows={6}
-                className="mt-1 w-full resize-none rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                 placeholder="Write like a real social media manager... (rules, voice, do/don't)"
               />
             </label>
@@ -570,13 +570,13 @@ export default function NewAgentPage() {
             {/* Notes are read-only callouts, not fields: accent rule +
                 tint, no input-style box. */}
             <div className="space-y-2 border-l-2 border-emerald-400/50 bg-emerald-400/5 px-4 py-3">
-              <div className="text-xs font-medium text-emerald-200/90">Notes</div>
-              <p className="text-sm text-white/75">
+              <div className="text-xs font-medium text-success">Notes</div>
+              <p className="text-sm text-foreground/75">
                 Agents run concurrently via the orchestrator when enabled. Each
                 agent manages its own content generation, posting, comment
                 pipeline, and analytics review.
               </p>
-              <p className="text-sm text-white/75">
+              <p className="text-sm text-foreground/75">
                 Auto Reply toggle controls whether the comment pipeline publishes
                 replies. Comments are still fetched and classified for visibility.
               </p>
@@ -585,30 +585,30 @@ export default function NewAgentPage() {
         ) : null}
 
         {step === 1 ? (
-          <div className="space-y-3 rounded-2xl border border-white/10 bg-white/5 p-5">
-            <div className="text-sm text-white/65">Content</div>
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-              <div className="text-xs text-white/60">Quote Image Templates</div>
-              <div className="mt-1 text-xs text-white/55">Pick which quote templates this agent is allowed to use.</div>
+          <div className="space-y-3 rounded-2xl border border-stroke bg-surface p-5">
+            <div className="text-sm text-muted">Content</div>
+            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+              <div className="text-xs text-muted">Quote Image Templates</div>
+              <div className="mt-1 text-xs text-muted-2">Pick which quote templates this agent is allowed to use.</div>
               <div className="mt-2 flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => setQuoteEnabled(Object.fromEntries(quoteTemplates.map((t) => [t.id, true])))}
-                  className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-xs text-white/75 hover:bg-white/10"
+                  className="rounded-lg border border-stroke bg-surface px-2 py-1 text-xs text-foreground/75 hover:bg-surface-2"
                 >
                   Select all
                 </button>
                 <button
                   type="button"
                   onClick={() => setQuoteEnabled(Object.fromEntries(quoteTemplates.map((t) => [t.id, false])))}
-                  className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-xs text-white/75 hover:bg-white/10"
+                  className="rounded-lg border border-stroke bg-surface px-2 py-1 text-xs text-foreground/75 hover:bg-surface-2"
                 >
                   Clear
                 </button>
               </div>
               <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-2">
                 {quoteTemplates.map((t) => (
-                  <label key={t.id} className="flex items-center gap-2 text-xs text-white/70">
+                  <label key={t.id} className="flex items-center gap-2 text-xs text-foreground/70">
                     <input
                       type="checkbox"
                       checked={Boolean(quoteEnabled[t.id])}
@@ -625,16 +625,16 @@ export default function NewAgentPage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-              <div className="text-xs text-white/60">Content Types (Mix)</div>
-              <div className="mt-3 grid grid-cols-2 gap-3 text-xs text-white/65">
+            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+              <div className="text-xs text-muted">Content Types (Mix)</div>
+              <div className="mt-3 grid grid-cols-2 gap-3 text-xs text-muted">
                 <label>
                   Memes (%)
                   <input
                     type="number"
                     value={mixMeme}
                     onChange={(e) => setMixMeme(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-sm text-white outline-none"
+                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-sm text-foreground outline-none"
                   />
                 </label>
                 <label>
@@ -643,7 +643,7 @@ export default function NewAgentPage() {
                     type="number"
                     value={mixEducational}
                     onChange={(e) => setMixEducational(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-sm text-white outline-none"
+                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-sm text-foreground outline-none"
                   />
                 </label>
                 <label>
@@ -652,7 +652,7 @@ export default function NewAgentPage() {
                     type="number"
                     value={mixNews}
                     onChange={(e) => setMixNews(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-sm text-white outline-none"
+                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-sm text-foreground outline-none"
                   />
                 </label>
                 <label>
@@ -661,7 +661,7 @@ export default function NewAgentPage() {
                     type="number"
                     value={mixCommunity}
                     onChange={(e) => setMixCommunity(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-sm text-white outline-none"
+                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-sm text-foreground outline-none"
                   />
                 </label>
                 <label>
@@ -670,15 +670,15 @@ export default function NewAgentPage() {
                     type="number"
                     value={mixStory}
                     onChange={(e) => setMixStory(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-sm text-white outline-none"
+                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-sm text-foreground outline-none"
                   />
                 </label>
               </div>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-              <div className="text-xs text-white/60">Text Posts</div>
-              <div className="mt-2 text-xs text-white/55">
+            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+              <div className="text-xs text-muted">Text Posts</div>
+              <div className="mt-2 text-xs text-muted-2">
                 Feed text posts are always text-only. Twitter Light/Dark are image templates and can be used for Quote/Image posts
                 (and as the Story snapshot style).
               </div>
@@ -687,11 +687,11 @@ export default function NewAgentPage() {
         ) : null}
 
         {step === 2 ? (
-          <div className="space-y-3 rounded-2xl border border-white/10 bg-white/5 p-5">
-            <div className="text-sm text-white/65">Stories &amp; hashtags</div>
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-              <div className="text-xs text-white/60">Stories</div>
-              <div className="mt-3 grid grid-cols-1 gap-3 text-xs text-white/70 md:grid-cols-2">
+          <div className="space-y-3 rounded-2xl border border-stroke bg-surface p-5">
+            <div className="text-sm text-muted">Stories &amp; hashtags</div>
+            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+              <div className="text-xs text-muted">Stories</div>
+              <div className="mt-3 grid grid-cols-1 gap-3 text-xs text-foreground/70 md:grid-cols-2">
                 <label className="flex items-center gap-2">
                   <input
                     type="checkbox"
@@ -716,7 +716,7 @@ export default function NewAgentPage() {
                     min={0}
                     value={storyDelaySeconds}
                     onChange={(e) => setStoryDelaySeconds(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-sm text-white outline-none"
+                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-sm text-foreground outline-none"
                     disabled={!storyEnabled}
                   />
                 </label>
@@ -725,7 +725,7 @@ export default function NewAgentPage() {
                   <select
                     value={storyTemplate}
                     onChange={(e) => setStoryTemplate(e.target.value as "twitter_dark" | "twitter_light" | "text_only")}
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-sm text-white outline-none"
+                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-sm text-foreground outline-none"
                     disabled={!storyEnabled}
                   >
                     <option value="twitter_dark">Twitter Dark</option>
@@ -741,46 +741,46 @@ export default function NewAgentPage() {
                     max={30}
                     value={recentHeadlinesDays}
                     onChange={(e) => setRecentHeadlinesDays(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-sm text-white outline-none"
+                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-sm text-foreground outline-none"
                   />
                 </label>
               </div>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-              <div className="text-xs text-white/60">Hashtags</div>
-              <label className="mt-3 block text-xs text-white/60">
+            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+              <div className="text-xs text-muted">Hashtags</div>
+              <label className="mt-3 block text-xs text-muted">
                 Strategy
                 <select
                   value={hashtagsStrategy}
                   onChange={(e) => setHashtagsStrategy(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                 >
                   <option value="light">Light</option>
                   <option value="medium">Medium</option>
                   <option value="heavy">Heavy</option>
                 </select>
               </label>
-              <label className="mt-3 block text-xs text-white/60">
+              <label className="mt-3 block text-xs text-muted">
                 Permanent hashtags (always included)
                 <input
                   value={permanentHashtags}
                   onChange={(e) => setPermanentHashtags(e.target.value)}
                   placeholder="#yourbrand #yourtag"
-                  className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                 />
               </label>
-              <label className="mt-3 block text-xs text-white/60">
+              <label className="mt-3 block text-xs text-muted">
                 Hashtag bank/group (one per line)
                 <textarea
                   value={hashtagBank}
                   onChange={(e) => setHashtagBank(e.target.value)}
                   rows={4}
                   placeholder={"#viral\n#facebook\n#growth"}
-                  className="mt-1 w-full resize-none rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                  className="mt-1 w-full resize-none rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                 />
               </label>
-              <label className="mt-3 block text-xs text-white/60">
+              <label className="mt-3 block text-xs text-muted">
                 Hashtags per post (non-permanent)
                 <input
                   type="number"
@@ -788,7 +788,7 @@ export default function NewAgentPage() {
                   max={20}
                   value={hashtagsPerPost}
                   onChange={(e) => setHashtagsPerPost(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                 />
               </label>
             </div>
@@ -796,10 +796,10 @@ export default function NewAgentPage() {
         ) : null}
 
         {step === 3 ? (
-          <div className="space-y-3 rounded-2xl border border-white/10 bg-white/5 p-5">
-            <div className="text-sm text-white/65">Schedule &amp; engagement</div>
+          <div className="space-y-3 rounded-2xl border border-stroke bg-surface p-5">
+            <div className="text-sm text-muted">Schedule &amp; engagement</div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <label className="block text-xs text-white/60">
+              <label className="block text-xs text-muted">
                 Posting Frequency (posts/day)
                 <input
                   type="number"
@@ -807,10 +807,10 @@ export default function NewAgentPage() {
                   max={24}
                   value={postingFrequency}
                   onChange={(e) => setPostingFrequency(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                  className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                 />
               </label>
-              <label className="flex items-center gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-3 text-sm text-white/75">
+              <label className="flex items-center gap-3 rounded-xl border border-stroke bg-inset px-3 py-3 text-sm text-foreground/75">
                 <input
                   type="checkbox"
                   checked={autoReplyEnabled}
@@ -820,61 +820,61 @@ export default function NewAgentPage() {
               </label>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-              <div className="text-xs text-white/60">Posting Schedule</div>
+            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+              <div className="text-xs text-muted">Posting Schedule</div>
               <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-                <label className="block text-xs text-white/60">
+                <label className="block text-xs text-muted">
                   Type
                   <select
                     value={scheduleType}
                     onChange={(e) =>
                       setScheduleType(e.target.value as "frequency" | "custom")
                     }
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                   >
                     <option value="frequency">Frequency</option>
                     <option value="custom">Custom</option>
                   </select>
                 </label>
-                <label className="block text-xs text-white/60">
+                <label className="block text-xs text-muted">
                   Timezone
                   <input
                     value={timezone}
                     onChange={(e) => setTimezone(e.target.value)}
                     placeholder="Use account timezone"
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                   />
                 </label>
               </div>
               {scheduleType === "custom" ? (
-                <label className="mt-3 block text-xs text-white/60">
+                <label className="mt-3 block text-xs text-muted">
                   Times (comma-separated HH:MM)
                   <input
                     value={customTimes}
                     onChange={(e) => setCustomTimes(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                   />
                 </label>
               ) : null}
             </div>
 
-            <label className="block text-xs text-white/60">
+            <label className="block text-xs text-muted">
               Engagement Style
               <input
                 value={engagementStyle}
                 onChange={(e) => setEngagementStyle(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               />
             </label>
           </div>
         ) : null}
 
         {step === 4 ? (
-          <div className="space-y-3 rounded-2xl border border-white/10 bg-white/5 p-5">
-            <div className="text-sm text-white/65">Safety &amp; topics</div>
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-              <div className="text-xs text-white/60">Safety + Approval</div>
-              <label className="mt-3 flex items-center gap-2 text-xs text-white/65">
+          <div className="space-y-3 rounded-2xl border border-stroke bg-surface p-5">
+            <div className="text-sm text-muted">Safety &amp; topics</div>
+            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+              <div className="text-xs text-muted">Safety + Approval</div>
+              <label className="mt-3 flex items-center gap-2 text-xs text-muted">
                 <input
                   type="checkbox"
                   checked={previewMode}
@@ -882,38 +882,38 @@ export default function NewAgentPage() {
                 />
                 Preview mode (requires approval before posting)
               </label>
-              <label className="mt-3 block text-xs text-white/60">
+              <label className="mt-3 block text-xs text-muted">
                 Max replies per hour
                 <input
                   type="number"
                   value={maxRepliesPerHour}
                   onChange={(e) => setMaxRepliesPerHour(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                 />
               </label>
-              <label className="mt-3 block text-xs text-white/60">
+              <label className="mt-3 block text-xs text-muted">
                 Forbidden words (comma-separated)
                 <input
                   value={forbiddenWords}
                   onChange={(e) => setForbiddenWords(e.target.value)}
                   placeholder="e.g. guaranteed, get-rich-quick"
-                  className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                 />
               </label>
-              <label className="mt-3 block text-xs text-white/60">
+              <label className="mt-3 block text-xs text-muted">
                 Allowed link domains (comma-separated, optional)
                 <input
                   value={allowDomains}
                   onChange={(e) => setAllowDomains(e.target.value)}
                   placeholder="example.com, mysite.com"
-                  className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                 />
               </label>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-              <div className="text-xs text-white/60">Engagement Settings</div>
-              <label className="mt-3 flex items-center gap-2 text-xs text-white/65">
+            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+              <div className="text-xs text-muted">Engagement Settings</div>
+              <label className="mt-3 flex items-center gap-2 text-xs text-muted">
                 <input
                   type="checkbox"
                   checked={autolikeEnabled}
@@ -921,7 +921,7 @@ export default function NewAgentPage() {
                 />
                 Autolike posts
               </label>
-              <label className="mt-2 flex items-center gap-2 text-xs text-white/65">
+              <label className="mt-2 flex items-center gap-2 text-xs text-muted">
                 <input
                   type="checkbox"
                   checked={likeCommentsEnabled}
@@ -929,16 +929,16 @@ export default function NewAgentPage() {
                 />
                 Like comments
               </label>
-              <label className="mt-3 block text-xs text-white/60">
+              <label className="mt-3 block text-xs text-muted">
                 Max likes per hour
                 <input
                   type="number"
                   value={maxLikesPerHour}
                   onChange={(e) => setMaxLikesPerHour(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                 />
               </label>
-              <label className="mt-3 flex items-center gap-2 text-xs text-white/65">
+              <label className="mt-3 flex items-center gap-2 text-xs text-muted">
                 <input
                   type="checkbox"
                   checked={pinEnabled}
@@ -947,40 +947,40 @@ export default function NewAgentPage() {
                 Auto-pin top comment (internal)
               </label>
               <div className="mt-3 grid grid-cols-2 gap-3">
-                <label className="text-xs text-white/60">
+                <label className="text-xs text-muted">
                   Pin min likes
                   <input
                     type="number"
                     value={pinMinLikeCount}
                     onChange={(e) => setPinMinLikeCount(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-1.5 text-sm text-white outline-none"
+                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-sm text-foreground outline-none"
                   />
                 </label>
               </div>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-              <div className="text-xs text-white/60">Topic Sources</div>
-              <label className="mt-3 block text-xs text-white/60">
+            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+              <div className="text-xs text-muted">Topic Sources</div>
+              <label className="mt-3 block text-xs text-muted">
                 Seed topics (one per line)
                 <textarea
                   value={seedTopicsText}
                   onChange={(e) => setSeedTopicsText(e.target.value)}
                   rows={4}
                   placeholder="Write 5-20 topics your audience cares about..."
-                  className="mt-1 w-full resize-none rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                  className="mt-1 w-full resize-none rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                 />
               </label>
-              <label className="mt-3 block text-xs text-white/60">
+              <label className="mt-3 block text-xs text-muted">
                 RSS feed URL (optional)
                 <input
                   value={rssUrl}
                   onChange={(e) => setRssUrl(e.target.value)}
                   placeholder="https://example.com/rss"
-                  className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
+                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
                 />
               </label>
-              <div className="mt-2 text-xs text-white/60">
+              <div className="mt-2 text-xs text-muted">
                 You can add/edit sources later in the Topics page.
               </div>
             </div>
@@ -988,48 +988,48 @@ export default function NewAgentPage() {
         ) : null}
 
         {step === 5 ? (
-          <div className="space-y-3 rounded-2xl border border-white/10 bg-white/5 p-5">
-            <div className="text-sm text-white/65">Review &amp; create</div>
-            <p className="text-sm text-white/60">Check the key choices below. Go back to any step to change them — nothing is lost.</p>
+          <div className="space-y-3 rounded-2xl border border-stroke bg-surface p-5">
+            <div className="text-sm text-muted">Review &amp; create</div>
+            <p className="text-sm text-muted">Check the key choices below. Go back to any step to change them — nothing is lost.</p>
             <dl className="space-y-3 text-sm">
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/60">Name</dt>
+                <dt className="w-36 shrink-0 text-muted">Name</dt>
                 <dd>{name.trim() || "—"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/60">Page</dt>
+                <dt className="w-36 shrink-0 text-muted">Page</dt>
                 <dd>{selectedPage ? `${selectedPage.page_name || "Unnamed"} (id ${selectedPage.id})` : "No page selected"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/60">Personality</dt>
+                <dt className="w-36 shrink-0 text-muted">Personality</dt>
                 <dd>{personality || "—"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/60">Tone</dt>
+                <dt className="w-36 shrink-0 text-muted">Tone</dt>
                 <dd>{tone || "—"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/60">Posting frequency</dt>
+                <dt className="w-36 shrink-0 text-muted">Posting frequency</dt>
                 <dd>{postingFrequency} per day</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/60">Content mix</dt>
+                <dt className="w-36 shrink-0 text-muted">Content mix</dt>
                 <dd>{mixSummary}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/60">Schedule</dt>
+                <dt className="w-36 shrink-0 text-muted">Schedule</dt>
                 <dd>{scheduleSummary}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/60">Engagement style</dt>
+                <dt className="w-36 shrink-0 text-muted">Engagement style</dt>
                 <dd>{engagementStyle || "—"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/60">Auto-reply</dt>
+                <dt className="w-36 shrink-0 text-muted">Auto-reply</dt>
                 <dd>{autoReplyEnabled ? "On" : "Off"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/60">Hashtags strategy</dt>
+                <dt className="w-36 shrink-0 text-muted">Hashtags strategy</dt>
                 <dd>{hashtagsStrategy || "—"}</dd>
               </div>
             </dl>
@@ -1037,7 +1037,7 @@ export default function NewAgentPage() {
         ) : null}
 
         {step === 0 && !pageInternalId && !loadingPages ? (
-          <p className="text-sm text-white/60">
+          <p className="text-sm text-muted">
             {pages.length
               ? "Select a connected page above to continue."
               : "Connect a Page above to continue — there is nothing to select yet."}

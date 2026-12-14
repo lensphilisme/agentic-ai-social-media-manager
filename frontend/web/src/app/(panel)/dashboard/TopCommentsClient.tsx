@@ -67,23 +67,23 @@ export function TopCommentsClient(props: { userId: number }) {
   }
 
   return (
-    <div className="rounded-2xl border border-white/10 bg-white/5">
-      <div className="flex items-center justify-between gap-4 border-b border-white/10 px-5 py-4">
-        <div className="min-w-0 text-sm text-white/70">Top Comments (pin from dashboard)</div>
+    <div className="rounded-2xl border border-stroke bg-surface">
+      <div className="flex items-center justify-between gap-4 border-b border-stroke px-5 py-4">
+        <div className="min-w-0 text-sm text-foreground/70">Top Comments (pin from dashboard)</div>
         <button
           type="button"
           onClick={() => void refresh()}
           disabled={loading}
-          className="min-h-11 shrink-0 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/75 hover:bg-white/10 disabled:opacity-60"
+          className="min-h-11 shrink-0 rounded-xl border border-stroke bg-surface px-3 py-2 text-xs text-foreground/75 hover:bg-surface-2 disabled:opacity-60"
         >
           {loading ? "Refreshing..." : "Refresh"}
         </button>
       </div>
-      {err ? <div className="px-5 py-3 text-xs text-rose-200">{err}</div> : null}
+      {err ? <div className="px-5 py-3 text-xs text-danger">{err}</div> : null}
 
       <div className="overflow-x-auto">
         <table className="w-full table-fixed text-left text-sm">
-          <thead className="text-xs text-white/55">
+          <thead className="text-xs text-muted-2">
             <tr>
               <th className="px-5 py-3 font-medium">Comment</th>
               <th className="px-5 py-3 font-medium">Likes</th>
@@ -91,27 +91,27 @@ export function TopCommentsClient(props: { userId: number }) {
               <th className="px-5 py-3 font-medium">Action</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-white/10">
+          <tbody className="divide-y divide-stroke">
             {rows.map((r) => (
-              <tr key={r.comment_internal_id} className="text-white/80 align-top">
+              <tr key={r.comment_internal_id} className="text-foreground/80 align-top">
                 <td className="px-5 py-4">
-                  <div className="text-xs text-white/55">
+                  <div className="text-xs text-muted-2">
                     {r.agent_name} | Post {r.post_id} | {r.author || "-"}
                   </div>
-                  <div className="mt-1 max-w-[660px] text-sm text-white/85">
+                  <div className="mt-1 max-w-[660px] text-sm text-foreground/85">
                     {r.content.length > 220 ? `${r.content.slice(0, 220)}...` : r.content}
                   </div>
                 </td>
-                <td className="px-5 py-4 text-xs text-white/65">{r.like_count}</td>
-                <td className="px-5 py-4 text-xs text-white/65">{r.pinned ? "yes" : "no"}</td>
+                <td className="px-5 py-4 text-xs text-muted">{r.like_count}</td>
+                <td className="px-5 py-4 text-xs text-muted">{r.pinned ? "yes" : "no"}</td>
                 <td className="px-5 py-4">
                   <button
                     type="button"
                     onClick={() => pin(r.comment_internal_id, r.pinned)}
                     className={[
                       "rounded-xl px-3 py-2 text-xs font-medium transition",
-                      "border border-white/10",
-                      r.pinned ? "bg-amber-300/10 text-amber-50 hover:bg-amber-300/15" : "bg-white/5 text-white/80 hover:bg-white/10",
+                      "border border-stroke",
+                      r.pinned ? "bg-amber-300/10 text-warning hover:bg-amber-300/15" : "bg-surface text-foreground/80 hover:bg-surface-2",
                     ].join(" ")}
                   >
                     {r.pinned ? "Unpin" : "Pin"}
@@ -121,7 +121,7 @@ export function TopCommentsClient(props: { userId: number }) {
             ))}
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={4} className="px-5 py-10 text-center text-sm text-white/60">
+                <td colSpan={4} className="px-5 py-10 text-center text-sm text-muted">
                   No comments yet. Once your Pages receive comments, the most-liked ones will
                   appear here so you can pin the best of them.
                 </td>

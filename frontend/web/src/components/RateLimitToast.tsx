@@ -31,7 +31,7 @@ export function RateLimitToast() {
   return (
     <div
       role="status"
-      className="fixed inset-x-4 bottom-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+0.75rem)] z-50 mx-auto max-w-sm rounded-xl border border-amber-400/40 bg-[#1a1608]/95 px-4 py-3 text-center text-sm text-amber-100 shadow-lg md:bottom-6"
+      className="fixed inset-x-4 bottom-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+0.75rem)] z-50 mx-auto max-w-sm rounded-xl border border-amber-400/40 bg-toast px-4 py-3 text-center text-sm text-warning shadow-lg md:bottom-6"
     >
       Too many requests — retrying…
     </div>

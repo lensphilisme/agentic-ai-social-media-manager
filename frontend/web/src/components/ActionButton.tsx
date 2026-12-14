@@ -45,13 +45,13 @@ export function ActionButton({
       >
         {busy ? "Submitting…" : label}
       </button>
-      {disabled && disabledReason ? <p className="max-w-xs text-xs text-white/60">{disabledReason}</p> : null}
+      {disabled && disabledReason ? <p className="max-w-xs text-xs text-muted">{disabledReason}</p> : null}
       {message ? (
-        <p role="status" className="max-w-xs text-xs text-emerald-100">
+        <p role="status" className="max-w-xs text-xs text-success">
           {message} <Link href="/activity" className="underline">Activity</Link>
         </p>
       ) : null}
-      {error ? <p role="alert" className="max-w-xs break-words text-xs text-rose-200">{error}</p> : null}
+      {error ? <p role="alert" className="max-w-xs break-words text-xs text-danger">{error}</p> : null}
     </div>
   );
 }

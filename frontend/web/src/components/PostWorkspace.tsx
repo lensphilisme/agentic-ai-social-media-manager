@@ -262,12 +262,12 @@ export function PostWorkspace({
           }} /></label>
         </div>
       ) : null}
-      <p className="text-xs text-white/60">Times shown in {zone}.</p>
-      {error ? <p role="alert" className="rounded-xl bg-rose-300/10 p-3 text-sm text-rose-100">{error}</p> : null}
-      {notice ? <p role="status" className="text-sm text-emerald-100">{notice}</p> : null}
-      {loading ? <p role="status" className="text-sm text-white/65">Loading posts…</p> : null}
+      <p className="text-xs text-muted">Times shown in {zone}.</p>
+      {error ? <p role="alert" className="rounded-xl bg-rose-300/10 p-3 text-sm text-danger">{error}</p> : null}
+      {notice ? <p role="status" className="text-sm text-success">{notice}</p> : null}
+      {loading ? <p role="status" className="text-sm text-muted">Loading posts…</p> : null}
       {!loading && !rows.length && !error ? (
-        <div className="panel text-sm text-white/65">No posts in this view. <Link className="inline-flex min-h-11 items-center px-1 align-middle underline" href="/studio?tab=ai">Create content in Studio</Link>.</div>
+        <div className="panel text-sm text-muted">No posts in this view. <Link className="inline-flex min-h-11 items-center px-1 align-middle underline" href="/studio?tab=ai">Create content in Studio</Link>.</div>
       ) : null}
       {rows.length ? <div className="grid gap-3 sm:grid-cols-2">
         {rows.map((post) => (
@@ -276,15 +276,15 @@ export function PostWorkspace({
           }} key={post.id} aria-label={"Open post " + post.id}>
             <span className="status-pill">{post.post_status}{!post.approved && !immutable.has(post.post_status) ? " · approval needed" : ""}</span>
             <p className="mt-3 line-clamp-3 whitespace-pre-wrap break-words text-sm">{post.content || "Content unavailable"}</p>
-            <p className="mt-3 text-xs text-white/60">{context(post)}</p>
-            <p className="mt-1 text-xs text-white/60">{formatWhen(post.published_time || post.scheduled_time, zone)}</p>
-            {post.error_message ? <p className="mt-2 line-clamp-2 text-xs text-rose-200">{post.error_message}</p> : null}
+            <p className="mt-3 text-xs text-muted">{context(post)}</p>
+            <p className="mt-1 text-xs text-muted">{formatWhen(post.published_time || post.scheduled_time, zone)}</p>
+            {post.error_message ? <p className="mt-2 line-clamp-2 text-xs text-danger">{post.error_message}</p> : null}
           </button>
         ))}
       </div> : null}
       <div className="flex justify-between gap-3">
         <button className="action" disabled={!offset || loading} onClick={() => setOffset(Math.max(0, offset - pageSize))}>Previous</button>
-        <span className="self-center text-xs text-white/60">Page {offset / pageSize + 1}</span>
+        <span className="self-center text-xs text-muted">Page {offset / pageSize + 1}</span>
         <button className="action" disabled={rows.length < pageSize || loading} onClick={() => setOffset(offset + pageSize)}>Next</button>
       </div>
       {selected ? (
@@ -295,7 +295,7 @@ export function PostWorkspace({
               if (canLeave()) setSelected(null);
             }}>Close editor</button>
           </div>
-          <p className="text-sm text-white/70">{context(selected)} · {formatWhen(selected.published_time || selected.scheduled_time, zone)}</p>
+          <p className="text-sm text-foreground/70">{context(selected)} · {formatWhen(selected.published_time || selected.scheduled_time, zone)}</p>
           <MediaPreview urls={selected.media_urls?.length ? selected.media_urls : [selected.media_url]} caption="Content preview" />
           {immutable.has(selected.post_status) ? (
             <p className="whitespace-pre-wrap break-words text-sm">{text}</p>

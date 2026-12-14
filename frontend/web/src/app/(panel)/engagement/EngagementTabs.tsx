@@ -52,8 +52,8 @@ export function EngagementTabs({ queue, create, bulk, initialTab }: Props) {
             onClick={() => selectTab(t.id)}
             className={`shrink-0 rounded-full border px-4 py-2 text-sm font-medium ${
               t.id === active
-                ? "border-emerald-400/60 bg-emerald-400/15 text-emerald-100"
-                : "border-white/10 bg-white/[0.03] text-white/65 hover:bg-white/10"
+                ? "border-emerald-400/60 bg-emerald-400/15 text-success"
+                : "border-stroke bg-white/[0.03] text-muted hover:bg-surface-2"
             }`}
           >
             {t.label}

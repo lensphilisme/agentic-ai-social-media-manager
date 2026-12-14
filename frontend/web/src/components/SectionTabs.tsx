@@ -32,12 +32,12 @@ export function SectionTabs({ tabs, defaultTab, keepMounted }: { tabs: SectionTa
             onClick={() => setActive(t.id)}
             className={`shrink-0 rounded-full border px-4 py-2 text-sm font-medium ${
               t.id === current?.id
-                ? "border-emerald-400/60 bg-emerald-400/15 text-emerald-100"
-                : "border-white/10 bg-white/[0.03] text-white/65 hover:bg-white/10"
+                ? "border-emerald-400/60 bg-emerald-400/15 text-success"
+                : "border-stroke bg-white/[0.03] text-muted hover:bg-surface-2"
             }`}
           >
             {t.label}
-            {t.count ? <span className="ml-1.5 text-xs text-white/60">({t.count})</span> : null}
+            {t.count ? <span className="ml-1.5 text-xs text-muted">({t.count})</span> : null}
           </button>
         ))}
       </TabScroller>
@@ -62,7 +62,7 @@ export function SectionNav({ links }: { links: { id: string; label: string }[] }
         <a
           key={l.id}
           href={`#${l.id}`}
-          className="shrink-0 rounded-full border border-white/10 bg-white/[0.03] px-4 py-2 text-sm text-white/70 hover:bg-white/10 hover:text-white"
+          className="shrink-0 rounded-full border border-stroke bg-white/[0.03] px-4 py-2 text-sm text-foreground/70 hover:bg-surface-2 hover:text-foreground"
         >
           {l.label}
         </a>

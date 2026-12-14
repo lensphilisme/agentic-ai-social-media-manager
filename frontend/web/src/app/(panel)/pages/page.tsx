@@ -33,15 +33,15 @@ export default async function PagesPage() {
         }
       />
 
-      <p className="text-sm text-white/65">{pages.length} Facebook {pages.length === 1 ? "Page" : "Pages"} connected</p>
-      {retired > 0 ? <p className="panel text-sm text-amber-200">{retired} earlier {retired === 1 ? "connection is" : "connections are"} unavailable because Meta retired the Groups API.</p> : null}
+      <p className="text-sm text-muted">{pages.length} Facebook {pages.length === 1 ? "Page" : "Pages"} connected</p>
+      {retired > 0 ? <p className="panel text-sm text-warning">{retired} earlier {retired === 1 ? "connection is" : "connections are"} unavailable because Meta retired the Groups API.</p> : null}
       {pages.length ? (
         <ul className="grid gap-4 md:grid-cols-2">
           {pages.map((page) => (
             <li key={page.id} className="panel min-w-0">
               <h2 className="break-words text-base font-medium">{page.page_name || "Unnamed Page"}</h2>
-              <p className="mt-2 break-all text-sm text-white/65">Facebook Page ID {page.page_id}</p>
-              {page.instagram_username ? <p className="mt-1 break-all text-sm text-white/65">Instagram @{page.instagram_username}</p> : null}
+              <p className="mt-2 break-all text-sm text-muted">Facebook Page ID {page.page_id}</p>
+              {page.instagram_username ? <p className="mt-1 break-all text-sm text-muted">Instagram @{page.instagram_username}</p> : null}
             </li>
           ))}
         </ul>

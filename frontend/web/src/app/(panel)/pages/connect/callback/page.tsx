@@ -171,16 +171,16 @@ export default function FacebookConnectCallbackPage() {
       {phase === "loading" ? (
         <div className="panel max-w-2xl space-y-4" aria-busy="true">
           <h2 className="break-words text-base font-medium">Finishing Facebook sign-in…</h2>
-          <p role="status" className="text-sm text-white/65">Fetching your Facebook Pages and their linked Instagram accounts.</p>
-          <div aria-hidden="true" className="skeleton h-11 rounded-lg bg-white/10" />
-          <div aria-hidden="true" className="skeleton h-11 rounded-lg bg-white/10" />
+          <p role="status" className="text-sm text-muted">Fetching your Facebook Pages and their linked Instagram accounts.</p>
+          <div aria-hidden="true" className="skeleton h-11 rounded-lg bg-surface-2" />
+          <div aria-hidden="true" className="skeleton h-11 rounded-lg bg-surface-2" />
         </div>
       ) : null}
 
       {phase === "failed" && failure ? (
         <div className="panel max-w-2xl space-y-4">
           <h2 className="break-words text-base font-medium">{failure.title}</h2>
-          <p role="alert" className="break-words text-sm text-white/65">{failure.message}</p>
+          <p role="alert" className="break-words text-sm text-muted">{failure.message}</p>
           <Link href="/pages/connect" className="action action-primary w-full sm:w-auto">Start again</Link>
         </div>
       ) : null}
@@ -188,9 +188,9 @@ export default function FacebookConnectCallbackPage() {
       {phase === "select" && pages.length === 0 ? (
         <div className="panel max-w-2xl space-y-4">
           <h2 className="break-words text-base font-medium">No Pages found</h2>
-          <p className="text-sm text-white/65">Facebook didn&apos;t return any Pages for this account. To connect a Page:</p>
-          <ul className="list-disc space-y-1.5 pl-5 text-sm text-white/65">
-            <li className="break-words">Sign in with the Facebook account that is an <strong className="text-white/85">admin</strong> of the Page.</li>
+          <p className="text-sm text-muted">Facebook didn&apos;t return any Pages for this account. To connect a Page:</p>
+          <ul className="list-disc space-y-1.5 pl-5 text-sm text-muted">
+            <li className="break-words">Sign in with the Facebook account that is an <strong className="text-foreground/85">admin</strong> of the Page.</li>
             <li className="break-words">Approve all the requested permissions, including access to your Page list — skipping any of them hides your Pages.</li>
             <li className="break-words">For Instagram, the account must be a professional (business or creator) account linked to the Facebook Page.</li>
           </ul>
@@ -202,7 +202,7 @@ export default function FacebookConnectCallbackPage() {
         <div className="panel max-w-2xl space-y-5" aria-busy={connecting}>
           <div className="space-y-2">
             <h2 className="break-words text-base font-medium">Choose Pages to connect</h2>
-            <p className="text-sm text-white/65">
+            <p className="text-sm text-muted">
               Found {pages.length} Facebook {pages.length === 1 ? "Page" : "Pages"}. A linked Instagram account connects together with its Page.
             </p>
           </div>
@@ -224,7 +224,7 @@ export default function FacebookConnectCallbackPage() {
             >
               Clear
             </button>
-            <span role="status" className="text-sm text-white/65">{selected.size} of {pages.length} selected</span>
+            <span role="status" className="text-sm text-muted">{selected.size} of {pages.length} selected</span>
           </div>
 
           <fieldset className="space-y-2" disabled={connecting}>
@@ -235,7 +235,7 @@ export default function FacebookConnectCallbackPage() {
                 <label
                   key={page.page_id}
                   className={`flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg border px-3 py-3 text-sm ${
-                    checked ? "border-emerald-400/50 bg-emerald-400/10" : "border-white/10"
+                    checked ? "border-emerald-400/50 bg-emerald-400/10" : "border-stroke"
                   }`}
                 >
                   <input
@@ -256,16 +256,16 @@ export default function FacebookConnectCallbackPage() {
                     <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="min-w-0 break-words font-medium">{page.page_name || "Unnamed Page"}</span>
                       {page.already_connected ? (
-                        <span className="shrink-0 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2 py-0.5 text-xs font-medium text-emerald-100">
+                        <span className="shrink-0 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2 py-0.5 text-xs font-medium text-success">
                           Already connected
                         </span>
                       ) : null}
                     </span>
-                    <span className="block break-all text-xs text-white/55">Page ID {page.page_id}</span>
+                    <span className="block break-all text-xs text-muted-2">Page ID {page.page_id}</span>
                     {page.instagram_username ? (
-                      <span className="block break-all text-sm text-white/75">Instagram @{page.instagram_username}</span>
+                      <span className="block break-all text-sm text-foreground/75">Instagram @{page.instagram_username}</span>
                     ) : (
-                      <span className="block text-sm text-white/60">No Instagram linked</span>
+                      <span className="block text-sm text-muted">No Instagram linked</span>
                     )}
                   </span>
                 </label>
@@ -273,7 +273,7 @@ export default function FacebookConnectCallbackPage() {
             })}
           </fieldset>
 
-          {connectError ? <p role="alert" className="break-words text-sm text-rose-200">{connectError}</p> : null}
+          {connectError ? <p role="alert" className="break-words text-sm text-danger">{connectError}</p> : null}
 
           <button
             type="button"
@@ -287,7 +287,7 @@ export default function FacebookConnectCallbackPage() {
                 ? `Connect all ${pages.length} Pages`
                 : `Connect ${selected.size} ${selected.size === 1 ? "Page" : "Pages"}`}
           </button>
-          {selected.size === 0 ? <p className="text-xs text-white/55">Select at least one Page to connect.</p> : null}
+          {selected.size === 0 ? <p className="text-xs text-muted-2">Select at least one Page to connect.</p> : null}
         </div>
       ) : null}
 
@@ -297,7 +297,7 @@ export default function FacebookConnectCallbackPage() {
             <h2 className="break-words text-base font-medium">
               {connected.length ? `Connected ${connected.length} ${connected.length === 1 ? "Page" : "Pages"}` : "You're connected"}
             </h2>
-            <p role="status" className="text-sm text-white/65">
+            <p role="status" className="text-sm text-muted">
               {connected.length
                 ? "These Facebook Pages — and their linked Instagram accounts — are ready to use."
                 : "Your Pages are connected and ready to use."}
@@ -308,11 +308,11 @@ export default function FacebookConnectCallbackPage() {
               {connected.map((page) => (
                 <li key={page.id} className="min-w-0 rounded-lg border border-emerald-400/30 bg-emerald-400/5 px-3 py-3 text-sm">
                   <p className="break-words font-medium">{page.page_name || "Unnamed Page"}</p>
-                  <p className="break-all text-xs text-white/55">Page ID {page.page_id}</p>
+                  <p className="break-all text-xs text-muted-2">Page ID {page.page_id}</p>
                   {page.instagram_username ? (
-                    <p className="break-all text-sm text-white/75">Instagram @{page.instagram_username}</p>
+                    <p className="break-all text-sm text-foreground/75">Instagram @{page.instagram_username}</p>
                   ) : (
-                    <p className="text-sm text-white/60">No Instagram linked</p>
+                    <p className="text-sm text-muted">No Instagram linked</p>
                   )}
                 </li>
               ))}

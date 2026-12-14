@@ -46,8 +46,8 @@ export function EditorTabBar({
           onClick={() => onChange(t.id)}
           className={`shrink-0 rounded-full border px-4 py-2 text-sm font-medium ${
             t.id === active
-              ? "border-emerald-400/60 bg-emerald-400/15 text-emerald-100"
-              : "border-white/10 bg-white/[0.03] text-white/65 hover:bg-white/10"
+              ? "border-emerald-400/60 bg-emerald-400/15 text-success"
+              : "border-stroke bg-white/[0.03] text-muted hover:bg-surface-2"
           }`}
         >
           {t.label}
@@ -136,12 +136,12 @@ export function InfluencerEditor({
   return (
     <div className="space-y-5">
       {error ? (
-        <p role="alert" className="panel text-sm text-rose-200">
+        <p role="alert" className="panel text-sm text-danger">
           {error}
         </p>
       ) : null}
       {notice ? (
-        <p role="status" className="panel text-sm text-emerald-100">
+        <p role="status" className="panel text-sm text-success">
           {notice}
         </p>
       ) : null}
@@ -191,7 +191,7 @@ export function InfluencerEditor({
       </section>
       <section className={`panel space-y-4 ${activeTab === "captions" ? "" : "hidden"}`}>
         <h2 className="font-semibold">Caption styles</h2>
-        <p className="text-sm text-white/60">
+        <p className="text-sm text-muted">
           The AI picks each video template&apos;s caption font, colours and stroke by default. Change
           any of them per template — your choice wins for this influencer.
         </p>
@@ -222,7 +222,7 @@ export function InfluencerEditor({
       </section>
       <section className={`panel space-y-4 ${activeTab === "screenshot" ? "" : "hidden"}`}>
         <h2 className="font-semibold">Screenshot post</h2>
-        <p className="text-sm text-white/60">
+        <p className="text-sm text-muted">
           Snapshot a post or a comment from a public URL and repost it with your own caption. The
           caption is judge-scored first — a failing caption is held and nothing is captured. The
           snapshot goes only to channels that accept image posts or stories.

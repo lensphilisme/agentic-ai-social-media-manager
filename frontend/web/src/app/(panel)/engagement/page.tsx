@@ -121,18 +121,18 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
   const queuePanel = (
     <div className="space-y-4">
       {nextDue ? (
-        <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
+        <div className="rounded-2xl border border-stroke bg-surface p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm text-white/65">Next Due</div>
-            <div className="text-xs text-white/60">
+            <div className="text-sm text-muted">Next Due</div>
+            <div className="text-xs text-muted">
               #{nextDue.id} · Agent #{nextDue.agent_id} · {nextDue.action_type.toUpperCase()}
             </div>
           </div>
-          <div className="mt-2 truncate text-sm text-white/80">
+          <div className="mt-2 truncate text-sm text-foreground/80">
             {nextDue.target_label || nextDue.target_url}
           </div>
           {nextDue.suggested_text ? (
-            <div className="mt-3 rounded-xl border border-white/10 bg-black/20 p-3 text-sm text-white/85">
+            <div className="mt-3 rounded-xl border border-stroke bg-inset p-3 text-sm text-foreground/85">
               {nextDue.suggested_text}
             </div>
           ) : null}
@@ -141,7 +141,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
               href={nextDue.target_url}
               target="_blank"
               rel="noreferrer"
-              className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/80 transition hover:bg-white/10"
+              className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
             >
               Open
             </a>
@@ -149,7 +149,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
               <input type="hidden" name="task_id" value={nextDue.id} />
               <button
                 type="submit"
-                className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/80 transition hover:bg-white/10"
+                className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
               >
                 Regenerate Text
               </button>
@@ -159,7 +159,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
               <input type="hidden" name="status" value="done" />
               <button
                 type="submit"
-                className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/80 transition hover:bg-white/10"
+                className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
               >
                 Done
               </button>
@@ -169,7 +169,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
               <input type="hidden" name="status" value="skipped" />
               <button
                 type="submit"
-                className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/60 transition hover:bg-white/10"
+                className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-muted transition hover:bg-surface-2"
               >
                 Skip
               </button>
@@ -178,25 +178,25 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
         </div>
       ) : null}
 
-      <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
-        <div className="text-sm text-white/65">Tasks (latest 200)</div>
+      <div className="rounded-2xl border border-stroke bg-surface p-5">
+        <div className="text-sm text-muted">Tasks (latest 200)</div>
         <div className="mt-4 space-y-3">
           {tasks.length ? (
             tasks.map((t) => (
-              <div key={t.id} className="rounded-xl border border-white/10 bg-black/20 p-4">
+              <div key={t.id} className="rounded-xl border border-stroke bg-inset p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-sm font-medium text-white/90">
+                  <div className="text-sm font-medium text-foreground/90">
                     {t.action_type.toUpperCase()} {t.target_label ? `· ${t.target_label}` : ""}
                   </div>
-                  <div className="text-xs text-white/60">
+                  <div className="text-xs text-muted">
                     #{t.id} · {t.status}
                   </div>
                 </div>
 
-                <div className="mt-2 truncate text-xs text-white/60">{t.target_url}</div>
+                <div className="mt-2 truncate text-xs text-muted">{t.target_url}</div>
 
                 {t.suggested_text ? (
-                  <div className="mt-3 rounded-lg border border-white/10 bg-black/30 p-3 text-sm text-white/85">
+                  <div className="mt-3 rounded-lg border border-stroke bg-inset-2 p-3 text-sm text-foreground/85">
                     {t.suggested_text}
                   </div>
                 ) : null}
@@ -206,7 +206,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
                     <input type="hidden" name="task_id" value={t.id} />
                     <button
                       type="submit"
-                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/80 transition hover:bg-white/10"
+                      className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
                     >
                       Generate Comment
                     </button>
@@ -215,7 +215,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
                     href={t.target_url}
                     target="_blank"
                     rel="noreferrer"
-                    className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/80 transition hover:bg-white/10"
+                    className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
                   >
                     Open
                   </a>
@@ -223,7 +223,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
                     <input type="hidden" name="task_id" value={t.id} />
                     <button
                       type="submit"
-                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/80 transition hover:bg-white/10"
+                      className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
                     >
                       Approve
                     </button>
@@ -233,7 +233,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
                     <input type="hidden" name="status" value="done" />
                     <button
                       type="submit"
-                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/80 transition hover:bg-white/10"
+                      className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
                     >
                       Done
                     </button>
@@ -243,7 +243,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
                     <input type="hidden" name="status" value="skipped" />
                     <button
                       type="submit"
-                      className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-white/60 transition hover:bg-white/10"
+                      className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-muted transition hover:bg-surface-2"
                     >
                       Skip
                     </button>
@@ -261,21 +261,21 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
 
   const createPanel = (
     <div className="max-w-xl">
-      <form action={createTask} className="rounded-2xl border border-white/10 bg-white/5 p-5">
-        <div className="text-sm text-white/65">Create Task</div>
+      <form action={createTask} className="rounded-2xl border border-stroke bg-surface p-5">
+        <div className="text-sm text-muted">Create Task</div>
         <div className="mt-4 space-y-3">
           {agents.length === 0 ? (
-            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-200/90">
+            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-warning">
               No agent exists yet, so there is nothing to queue outreach for.{" "}
               <a href="/agents/new" className="underline">Create an agent</a> first (it needs a connected Page).
             </div>
           ) : null}
-          <label className="block text-xs text-white/60">
+          <label className="block text-xs text-muted">
             Agent
             <select
               name="agent_id"
               disabled={agents.length === 0}
-              className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+              className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               defaultValue={agents[0]?.id || ""}
             >
               {agents.length ? (
@@ -290,11 +290,11 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
             </select>
           </label>
 
-          <label className="block text-xs text-white/60">
+          <label className="block text-xs text-muted">
             Action
             <select
               name="action_type"
-              className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+              className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               defaultValue="comment"
             >
               <option value="comment">Comment</option>
@@ -304,20 +304,20 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
             </select>
           </label>
 
-          <label className="block text-xs text-white/60">
+          <label className="block text-xs text-muted">
             Target URL
             <input
               name="target_url"
-              className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+              className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               placeholder="https://www.facebook.com/..."
             />
           </label>
 
-          <label className="block text-xs text-white/60">
+          <label className="block text-xs text-muted">
             Label (optional)
             <input
               name="target_label"
-              className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+              className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               placeholder="Creator name or post topic"
             />
           </label>
@@ -326,7 +326,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
             type="submit"
             disabled={agents.length === 0}
             title={agents.length === 0 ? "Create an agent first" : undefined}
-            className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium transition hover:bg-white/10"
+            className="w-full rounded-xl border border-stroke bg-surface px-4 py-2 text-sm font-medium transition hover:bg-surface-2"
           >
             Add to Queue
           </button>
@@ -337,24 +337,24 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
 
   const bulkPanel = (
     <div className="max-w-xl">
-      <form action={bulkSchedule} className="rounded-2xl border border-white/10 bg-white/5 p-5">
-        <div className="text-sm text-white/65">Bulk Schedule Follows</div>
-        <div className="mt-2 text-xs text-white/60">
+      <form action={bulkSchedule} className="rounded-2xl border border-stroke bg-surface p-5">
+        <div className="text-sm text-muted">Bulk Schedule Follows</div>
+        <div className="mt-2 text-xs text-muted">
           Schedules 1 follow per hour (or your interval) as approved tasks. You still execute them manually in Facebook.
         </div>
         <div className="mt-4 space-y-3">
           {agents.length === 0 ? (
-            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-200/90">
+            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-warning">
               No agent exists yet, so there is nothing to queue outreach for.{" "}
               <a href="/agents/new" className="underline">Create an agent</a> first (it needs a connected Page).
             </div>
           ) : null}
-          <label className="block text-xs text-white/60">
+          <label className="block text-xs text-muted">
             Agent
             <select
               name="bulk_agent_id"
               disabled={agents.length === 0}
-              className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+              className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               defaultValue={agents[0]?.id || ""}
             >
               {agents.length ? (
@@ -369,21 +369,21 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
             </select>
           </label>
 
-          <label className="block text-xs text-white/60">
+          <label className="block text-xs text-muted">
             Interval Minutes
             <input
               name="interval_minutes"
               defaultValue={60}
-              className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+              className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
             />
           </label>
 
-          <label className="block text-xs text-white/60">
+          <label className="block text-xs text-muted">
             Target URLs (one per line)
             <textarea
               name="target_urls"
               rows={8}
-              className="mt-1 w-full resize-none rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+              className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               placeholder={"https://www.facebook.com/somepage\nhttps://www.facebook.com/profile.php?id=..."}
             />
           </label>
@@ -392,7 +392,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
             type="submit"
             disabled={agents.length === 0}
             title={agents.length === 0 ? "Create an agent first" : undefined}
-            className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium transition hover:bg-white/10"
+            className="w-full rounded-xl border border-stroke bg-surface px-4 py-2 text-sm font-medium transition hover:bg-surface-2"
           >
             Schedule
           </button>
@@ -405,13 +405,13 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
     <div className="space-y-7">
       <TopBar title="Engagement Queue" />
 
-      <div className="rounded-2xl border border-amber-300/20 bg-amber-200/10 p-4 text-sm text-amber-100/90">
+      <div className="rounded-2xl border border-amber-300/20 bg-amber-200/10 p-4 text-sm text-warning">
         This queue prepares outreach for you to review and execute in Facebook. Group posting is not supported.
       </div>
 
       <EngagementTabs queue={queuePanel} create={createPanel} bulk={bulkPanel} initialTab={initialTab} />
 
-      <div className="rounded-2xl border border-white/10 bg-white/5 p-5 text-sm text-white/70">
+      <div className="rounded-2xl border border-stroke bg-surface p-5 text-sm text-foreground/70">
         This queue is designed for human-in-the-loop engagement: the agent drafts comments and schedules tasks, and you
         execute them in Facebook. This avoids brittle automation and keeps engagement safer.
       </div>

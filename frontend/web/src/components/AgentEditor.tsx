@@ -106,14 +106,14 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
         void save();
       }}
     >
-      <p className="text-sm text-white/65">Editing configuration does not start the agent. Pause an active agent before changing a live strategy.</p>
+      <p className="text-sm text-muted">Editing configuration does not start the agent. Pause an active agent before changing a live strategy.</p>
       {error ? (
-        <p role="alert" className="panel text-sm text-rose-200">
+        <p role="alert" className="panel text-sm text-danger">
           {error}
         </p>
       ) : null}
       {notice ? (
-        <p role="status" className="panel text-sm text-emerald-100">
+        <p role="status" className="panel text-sm text-success">
           {notice}
         </p>
       ) : null}
@@ -153,11 +153,11 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
             </label>
           ) : null}
         </div>
-        <p className="text-xs text-white/60">Leave the timezone blank to follow your account timezone. Recurring schedules account for daylight-saving changes.</p>
+        <p className="text-xs text-muted">Leave the timezone blank to follow your account timezone. Recurring schedules account for daylight-saving changes.</p>
       </section>
       <section className={`panel space-y-4 ${hidden("mix")}`}>
         <h2 className="font-semibold">Content mix</h2>
-        <p className="text-sm text-white/60">Relative weights control the format mix. They do not need to total 100.</p>
+        <p className="text-sm text-muted">Relative weights control the format mix. They do not need to total 100.</p>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
           {Object.entries(draft.content_mix).map(([key, value]) => (
             <label key={key} className="text-sm capitalize">
@@ -184,7 +184,7 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           />
           Require approval before publishing
         </label>
-        {!draft.guardrails.preview_mode ? <p className="text-sm text-amber-100">Automatic publishing is enabled. The agent can publish generated content after it starts.</p> : null}
+        {!draft.guardrails.preview_mode ? <p className="text-sm text-warning">Automatic publishing is enabled. The agent can publish generated content after it starts.</p> : null}
         <div className="grid gap-3 sm:grid-cols-2">
           {toggles([
             ["auto_reply_enabled", "Automatically reply to comments"],
@@ -243,13 +243,13 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
       </section>
       <section className={`panel space-y-4 ${hidden("advanced")}`}>
         <h2 className="font-semibold">Advanced template weights</h2>
-        <p className="text-sm text-white/60">Existing template choices are preserved. Edit these weights only when you need precise template selection.</p>
+        <p className="text-sm text-muted">Existing template choices are preserved. Edit these weights only when you need precise template selection.</p>
         <label className="block text-sm">
           Template configuration
           <textarea className="field mt-1 font-mono text-xs" rows={10} value={advanced} onChange={(e) => setAdvanced(e.target.value)} />
         </label>
       </section>
-      <div className="sticky bottom-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+0.5rem)] z-10 flex gap-2 rounded-xl border border-white/10 bg-[#101924]/95 p-2 backdrop-blur md:bottom-3 md:flex-wrap md:gap-3 md:p-3">
+      <div className="sticky bottom-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+0.5rem)] z-10 flex gap-2 rounded-xl border border-stroke bg-bar p-2 backdrop-blur md:bottom-3 md:flex-wrap md:gap-3 md:p-3">
         <button className="action action-primary flex-1 px-2 md:flex-none md:px-4" disabled={busy}>
           {busy ? "Saving…" : "Save configuration"}
         </button>

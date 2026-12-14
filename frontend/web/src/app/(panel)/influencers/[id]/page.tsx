@@ -50,7 +50,7 @@ export default async function InfluencerDetailPage({ params }: { params: Promise
           </Link>
         }
       />
-      <p className="text-sm text-white/65">
+      <p className="text-sm text-muted">
         {influencer.niche ? `Niche: ${influencer.niche}` : "No niche set yet"} · {influencer.status} ·{" "}
         {influencer.description || "No description."}
       </p>
@@ -69,7 +69,7 @@ export default async function InfluencerDetailPage({ params }: { params: Promise
           <section className="panel space-y-4">
             <h2 className="font-semibold">Recent runs</h2>
             {!runs.items.length ? (
-              <p className="text-sm text-white/60">No orchestrator runs yet. Run a cycle from the Agents page or the API.</p>
+              <p className="text-sm text-muted">No orchestrator runs yet. Run a cycle from the Agents page or the API.</p>
             ) : (
               <ul className="space-y-2 text-sm">
                 {runs.items.map((r) => (
@@ -89,11 +89,11 @@ export default async function InfluencerDetailPage({ params }: { params: Promise
           <section className="panel space-y-4">
             <h2 className="font-semibold">Adapted assets</h2>
             {!assets.items.length ? (
-              <p className="text-sm text-white/60">No per-channel assets yet — they appear after a run adapts a draft.</p>
+              <p className="text-sm text-muted">No per-channel assets yet — they appear after a run adapts a draft.</p>
             ) : (
               <ul className="space-y-3 text-sm">
                 {assets.items.map((a) => (
-                  <li key={a.id} className="space-y-1 border-b border-white/10 pb-3 last:border-0">
+                  <li key={a.id} className="space-y-1 border-b border-stroke pb-3 last:border-0">
                     <div className="flex flex-wrap justify-between gap-2">
                       <span>
                         {a.platform} · {a.form}
@@ -101,8 +101,8 @@ export default async function InfluencerDetailPage({ params }: { params: Promise
                       </span>
                       <span>{a.status}</span>
                     </div>
-                    <p className="break-words text-white/70">{a.text.slice(0, 280)}</p>
-                    <p className="text-xs text-white/60">
+                    <p className="break-words text-foreground/70">{a.text.slice(0, 280)}</p>
+                    <p className="text-xs text-muted">
                       Source: {a.source}
                       {a.series_id ? ` · series ${a.series_id.slice(0, 8)}… part ${a.series_part} of ${a.series_total}` : ""}
                     </p>

@@ -36,14 +36,14 @@ export default async function InfluencersPage() {
               <span aria-disabled="true" title="Connect a Facebook Page first" className="action action-primary cursor-not-allowed opacity-50">
                 Create influencer
               </span>
-              <span className="text-xs text-white/60">
+              <span className="text-xs text-muted">
                 Connect a Page first — <Link href="/pages/connect" className="underline">connect now</Link>
               </span>
             </span>
           )
         }
       />
-      <p className="text-sm text-white/65">
+      <p className="text-sm text-muted">
         An influencer is a persona with its own niche. Pick the pages it feeds — the same
         brand can run on Facebook, Instagram and TikTok at once — and the AI adapts every
         post to each channel&apos;s own form. New influencers begin paused.
@@ -54,16 +54,16 @@ export default async function InfluencersPage() {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0">
                 <h2 className="break-words text-lg font-semibold">{inf.name}</h2>
-                <p className="mt-1 text-sm text-white/60">
+                <p className="mt-1 text-sm text-muted">
                   {inf.niche ? `Niche: ${inf.niche}` : "No niche set yet"}
                 </p>
               </div>
               <span className="status-pill">{inf.status}</span>
             </div>
-            <p className="break-words text-sm text-white/70">{inf.description}</p>
+            <p className="break-words text-sm text-foreground/70">{inf.description}</p>
             <dl className="grid grid-cols-2 gap-3 text-sm">
               <div>
-                <dt className="text-xs text-white/60">Feeds</dt>
+                <dt className="text-xs text-muted">Feeds</dt>
                 <dd>
                   {inf.pages.length
                     ? inf.pages.map((p) => names.get(p.id) || `${p.platform} #${p.id}`).join(", ")
@@ -71,11 +71,11 @@ export default async function InfluencersPage() {
                 </dd>
               </div>
               <div>
-                <dt className="text-xs text-white/60">Posting</dt>
+                <dt className="text-xs text-muted">Posting</dt>
                 <dd>{inf.posting_frequency} per day</dd>
               </div>
               <div>
-                <dt className="text-xs text-white/60">Templates</dt>
+                <dt className="text-xs text-muted">Templates</dt>
                 <dd>{inf.preferred_templates.length ? inf.preferred_templates.join(", ") : "Defaults"}</dd>
               </div>
             </dl>

@@ -170,13 +170,13 @@ export function CaptionStylesPanel({ influencerId }: { influencerId: number | nu
   const loading = loadedFor !== (influencerId ?? "preview") || templates === null;
 
   if (loading) {
-    return <p className="text-sm text-white/60">Loading caption styles…</p>;
+    return <p className="text-sm text-muted">Loading caption styles…</p>;
   }
 
   if (!templates || !templates.length) {
     return (
       <div className="panel space-y-3">
-        <p className="text-sm text-white/65">
+        <p className="text-sm text-muted">
           {error || "No video templates found — caption styles need at least one video template."}
         </p>
         <button
@@ -207,23 +207,23 @@ export function CaptionStylesPanel({ influencerId }: { influencerId: number | nu
   return (
     <div className="space-y-4">
       {error ? (
-        <p role="alert" className="panel text-sm text-rose-200">
+        <p role="alert" className="panel text-sm text-danger">
           {error}
         </p>
       ) : null}
       {notice ? (
-        <p role="status" className="panel text-sm text-emerald-100">
+        <p role="status" className="panel text-sm text-success">
           {notice}
         </p>
       ) : null}
       {influencerId === null ? (
-        <p className="panel text-sm text-white/65">
+        <p className="panel text-sm text-muted">
           Preview only — pick an influencer above to save caption styles for them.
         </p>
       ) : null}
 
       <label className="block text-sm">
-        <span className="text-white/80">Video template</span>
+        <span className="text-foreground/80">Video template</span>
         <select className="field mt-1" value={selectedKey} onChange={(e) => setSelectedKey(e.target.value)}>
           {influencerId !== null ? <option value="default">All templates — shared default</option> : null}
           {templates.map((t) => (
@@ -236,13 +236,13 @@ export function CaptionStylesPanel({ influencerId }: { influencerId: number | nu
       </label>
 
       {isSharedDefault ? (
-        <p className="text-sm text-white/60">
+        <p className="text-sm text-muted">
           This shared style applies to every template unless that template has its own style. Shown
           against the {templates[0].name} template&apos;s defaults.
         </p>
       ) : null}
       {inheritedFromDefault ? (
-        <p className="text-sm text-amber-200/80">
+        <p className="text-sm text-warning">
           This template still uses the shared “All templates” style — reset that to restore this
           template&apos;s own style.
         </p>

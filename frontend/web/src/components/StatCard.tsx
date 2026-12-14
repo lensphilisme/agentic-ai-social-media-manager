@@ -12,7 +12,7 @@ export function StatCard(props: {
         : "from-amber-300/15 to-amber-300/0";
 
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-white/5 p-5">
+    <div className="relative overflow-hidden rounded-2xl border border-stroke bg-surface p-5">
       <div
         className={[
           "pointer-events-none absolute inset-0 opacity-80",
@@ -21,12 +21,12 @@ export function StatCard(props: {
         ].join(" ")}
       />
       <div className="relative">
-        <div className="text-sm text-white/65">{props.label}</div>
+        <div className="text-sm text-muted">{props.label}</div>
         <div className="mt-2 text-3xl font-semibold tracking-tight">
           {props.value}
         </div>
         {props.note ? (
-          <div className="mt-1 text-xs text-white/55">{props.note}</div>
+          <div className="mt-1 text-xs text-muted-2">{props.note}</div>
         ) : null}
       </div>
     </div>

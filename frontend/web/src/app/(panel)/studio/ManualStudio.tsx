@@ -556,11 +556,11 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
   const pageCheckboxes = (
     <fieldset className="space-y-1">
-      <legend className="text-xs text-white/60">Pages (this influencer&apos;s selected pages)</legend>
+      <legend className="text-xs text-muted">Pages (this influencer&apos;s selected pages)</legend>
       {selectedPages.length === 0 ? (
-        <p className="text-xs text-white/55">No pages selected for this influencer — pick pages on the Influencers page first.</p>
+        <p className="text-xs text-muted-2">No pages selected for this influencer — pick pages on the Influencers page first.</p>
       ) : selectedPages.map((p) => (
-        <label key={p.id} className="flex items-center gap-2 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-xs text-white/70">
+        <label key={p.id} className="flex items-center gap-2 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-xs text-foreground/70">
           <input
             type="checkbox"
             checked={checkedPageIds.includes(p.id)}
@@ -573,24 +573,24 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   );
 
   const scheduleField = (
-    <label className="block text-xs text-white/60">
+    <label className="block text-xs text-muted">
       Schedule time (optional — applies to every manual flow)
       <input
         type="datetime-local"
         value={scheduledLocal}
         onChange={(e) => setScheduledLocal(e.target.value)}
-        className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+        className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
       />
     </label>
   );
 
   const templateField = (
-    <label className="block text-xs text-white/60">
+    <label className="block text-xs text-muted">
       Quote template (optional — renders the text as an image)
       <select
         value={templateId}
         onChange={(e) => setTemplateId(e.target.value)}
-        className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+        className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
       >
         <option value="">No template (text only)</option>
         {templates.map((t) => (
@@ -613,7 +613,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
   const carouselJudgeBox = carousel ? (
     carousel.judge ? (
-      <div className={`mt-3 rounded-xl border p-3 text-sm ${carousel.judge.passed ? "border-emerald-300/20 bg-emerald-300/10 text-emerald-50" : "border-amber-300/20 bg-amber-300/10 text-amber-50"}`}>
+      <div className={`mt-3 rounded-xl border p-3 text-sm ${carousel.judge.passed ? "border-emerald-300/20 bg-emerald-300/10 text-success" : "border-amber-300/20 bg-amber-300/10 text-warning"}`}>
         <div className="font-medium">Judge score: {carousel.judge.score}/100 — {carousel.judge.passed ? "passed" : "failed"}</div>
         <ul className="mt-1 list-disc pl-5 text-xs">
           {carousel.judge.reasons.map((r, i) => <li key={i}>{r}</li>)}
@@ -621,14 +621,14 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
         {subscoreLine(carousel.judge)}
       </div>
     ) : (
-      <div className="mt-3 rounded-xl border border-white/10 bg-black/20 p-3 text-sm text-white/70">
+      <div className="mt-3 rounded-xl border border-stroke bg-inset p-3 text-sm text-foreground/70">
         Your own words — no judge score (typed carousel).
       </div>
     )
   ) : null;
 
   const repostJudgeBox = repost ? (
-    <div className={`mt-3 rounded-xl border p-3 text-sm ${repost.judge.passed ? "border-emerald-300/20 bg-emerald-300/10 text-emerald-50" : "border-amber-300/20 bg-amber-300/10 text-amber-50"}`}>
+    <div className={`mt-3 rounded-xl border p-3 text-sm ${repost.judge.passed ? "border-emerald-300/20 bg-emerald-300/10 text-success" : "border-amber-300/20 bg-amber-300/10 text-warning"}`}>
       <div className="font-medium">Judge score: {repost.judge.score}/100 — {repost.judge.passed ? "passed" : "failed"}</div>
       <ul className="mt-1 list-disc pl-5 text-xs">
         {repost.judge.reasons.map((r, i) => <li key={i}>{r}</li>)}
@@ -638,7 +638,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   ) : null;
 
   const judgeBox = draft ? (
-    <div className={`mt-3 rounded-xl border p-3 text-sm ${draft.judge.passed ? "border-emerald-300/20 bg-emerald-300/10 text-emerald-50" : "border-amber-300/20 bg-amber-300/10 text-amber-50"}`}>
+    <div className={`mt-3 rounded-xl border p-3 text-sm ${draft.judge.passed ? "border-emerald-300/20 bg-emerald-300/10 text-success" : "border-amber-300/20 bg-amber-300/10 text-warning"}`}>
       <div className="font-medium">Judge score: {draft.judge.score}/100 — {draft.judge.passed ? "passed" : "failed"}</div>
       <ul className="mt-1 list-disc pl-5 text-xs">
         {draft.judge.reasons.map((r, i) => <li key={i}>{r}</li>)}
@@ -773,8 +773,8 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   const summarySchedule = scheduledLocal || "Not set";
 
   const reviewSummary = (text: string) => (
-    <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs text-white/70">
-      <div className="font-medium text-white/85">Summary</div>
+    <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
+      <div className="font-medium text-foreground/85">Summary</div>
       <p className="mt-1 whitespace-pre-wrap break-words">{text || "(empty)"}</p>
       <p className="mt-2">Pages: {summaryPages}</p>
       <p>Schedule: {summarySchedule}</p>
@@ -784,27 +784,27 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   return (
     <section id="manual" className="scroll-mt-12 space-y-4">
       <h2 className="text-lg font-semibold">Manual Studio — do it by hand</h2>
-      <p className="text-sm text-white/60">
+      <p className="text-sm text-muted">
         Whatever the AI can do, you can do by hand here. Typed posts are your own words (no judge gate);
         AI-assisted drafts are judge-scored and held until you approve them. Scheduled posts appear on the Scheduler page.
       </p>
 
-      <div className="mx-auto w-full max-w-3xl rounded-2xl border border-white/10 bg-white/5 p-5">
+      <div className="mx-auto w-full max-w-3xl rounded-2xl border border-stroke bg-surface p-5">
         <WizardProgress steps={steps} current={step} furthest={furthest} onStep={goTo} />
-        {err ? <div className="mt-3 rounded-xl border border-rose-300/20 bg-rose-300/10 p-3 text-xs text-rose-100">{err}</div> : null}
-        {done ? <div className="mt-3 rounded-xl border border-emerald-300/20 bg-emerald-300/10 p-3 text-xs text-emerald-50">{done}</div> : null}
+        {err ? <div className="mt-3 rounded-xl border border-rose-300/20 bg-rose-300/10 p-3 text-xs text-danger">{err}</div> : null}
+        {done ? <div className="mt-3 rounded-xl border border-emerald-300/20 bg-emerald-300/10 p-3 text-xs text-success">{done}</div> : null}
 
         <div className="mt-4 space-y-3">
           {step === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Setup — influencer, pages &amp; schedule</div>
-              <label className="block text-xs text-white/60">
+              <div className="text-sm text-muted">Setup — influencer, pages &amp; schedule</div>
+              <label className="block text-xs text-muted">
                 Influencer
                 <select
                   value={agentId}
                   onChange={(e) => setAgentId(e.target.value)}
                   disabled={busy}
-                  className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                  className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                 >
                   {agents.map((a) => (
                     <option key={a.id} value={String(a.id)}>{a.name} (#{a.id})</option>
@@ -819,18 +819,18 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
           {step === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">What to make</div>
-              <p className="text-xs text-white/55">Pick one to start. The setup above (influencer, pages, schedule) is shared across all of them.</p>
+              <div className="text-sm text-muted">What to make</div>
+              <p className="text-xs text-muted-2">Pick one to start. The setup above (influencer, pages, schedule) is shared across all of them.</p>
               <div className="grid gap-2 sm:grid-cols-2">
                 {MODES.map((m) => (
                   <button
                     key={m.id}
                     type="button"
                     onClick={() => chooseMode(m.id)}
-                    className="min-h-11 rounded-xl border border-white/10 bg-black/20 px-4 py-3 text-left hover:bg-black/30"
+                    className="min-h-11 rounded-xl border border-stroke bg-inset px-4 py-3 text-left hover:bg-inset-2"
                   >
                     <span className="block text-sm font-medium">{m.label}</span>
-                    <span className="block text-xs text-white/55">{m.hint}</span>
+                    <span className="block text-xs text-muted-2">{m.hint}</span>
                   </button>
                 ))}
               </div>
@@ -846,48 +846,48 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
           {step >= 2 && !showCompletion && mode === "type" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Type a post</div>
+              <div className="text-sm text-muted">Type a post</div>
               <textarea
                 value={typedText}
                 onChange={(e) => setTypedText(e.target.value)}
                 rows={8}
                 placeholder="Type your post by hand…"
-                className="w-full resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                className="w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               />
-              <label className="block text-xs text-white/60">
+              <label className="block text-xs text-muted">
                 Attach media (image / video)
                 <input
                   type="file"
                   accept="image/*,video/*"
                   disabled={busy}
                   onChange={(e) => { const f = e.target.files?.[0]; if (f) void uploadFile(f); }}
-                  className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white"
+                  className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground"
                 />
               </label>
               {uploadedUrl ? (
-                <div className="text-xs text-white/70">
+                <div className="text-xs text-foreground/70">
                   Attached: <span className="break-all">{uploadedUrl}</span>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  {uploadedUrl.match(/\.(png|jpe?g|gif|webp)$/i) ? <img src={mediaPreviewUrl(uploadedUrl)} alt="Uploaded media" className="mt-2 max-h-48 rounded-xl border border-white/10" /> : null}
+                  {uploadedUrl.match(/\.(png|jpe?g|gif|webp)$/i) ? <img src={mediaPreviewUrl(uploadedUrl)} alt="Uploaded media" className="mt-2 max-h-48 rounded-xl border border-stroke" /> : null}
                   <button type="button" onClick={() => setUploadedUrl(null)} className="ml-2 underline">Remove</button>
                 </div>
               ) : null}
-              <p className="text-xs text-white/60">Typed posts skip the judge — they are your words. Guardrails (banned phrases, hashtag spam) still apply.</p>
+              <p className="text-xs text-muted">Typed posts skip the judge — they are your words. Guardrails (banned phrases, hashtag spam) still apply.</p>
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "type" && modeStep === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Style — quote template</div>
+              <div className="text-sm text-muted">Style — quote template</div>
               {templateField}
-              <p className="text-xs text-white/55">
+              <p className="text-xs text-muted-2">
                 {scheduledLocal
                   ? `Schedule time set: ${scheduledLocal} (${timezone}).`
                   : "No schedule time set — saving creates an unscheduled draft. Add one in Setup if you want to schedule."}
               </p>
               {typedText ? (
-                <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs text-white/70">
-                  <div className="font-medium text-white/85">Your text</div>
+                <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
+                  <div className="font-medium text-foreground/85">Your text</div>
                   <p className="mt-1 whitespace-pre-wrap break-words">{typedText}</p>
                 </div>
               ) : null}
@@ -896,106 +896,106 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
           {step >= 2 && !showCompletion && mode === "type" && modeStep === 2 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Review &amp; publish</div>
+              <div className="text-sm text-muted">Review &amp; publish</div>
               {reviewSummary(typedText)}
               <div className="flex flex-col gap-2 sm:flex-row">
-                <button type="button" onClick={() => void createTyped("draft")} disabled={busy || !typedText.trim()} className="min-h-11 flex-1 rounded-xl border border-white/10 bg-black/20 px-4 py-2 text-sm hover:bg-black/30 disabled:opacity-50">Save draft</button>
-                <button type="button" onClick={() => void createTyped("schedule")} disabled={busy || !typedText.trim() || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">Schedule</button>
-                <button type="button" onClick={() => { if (window.confirm("Publish this post to Facebook now?")) void createTyped("publish"); }} disabled={busy || !typedText.trim()} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-emerald-50 hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
+                <button type="button" onClick={() => void createTyped("draft")} disabled={busy || !typedText.trim()} className="min-h-11 flex-1 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">Save draft</button>
+                <button type="button" onClick={() => void createTyped("schedule")} disabled={busy || !typedText.trim() || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Schedule</button>
+                <button type="button" onClick={() => { if (window.confirm("Publish this post to Facebook now?")) void createTyped("publish"); }} disabled={busy || !typedText.trim()} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
               </div>
-              <p className="text-xs text-white/60">Typed posts skip the judge — they are your words. Guardrails (banned phrases, hashtag spam) still apply.</p>
+              <p className="text-xs text-muted">Typed posts skip the judge — they are your words. Guardrails (banned phrases, hashtag spam) still apply.</p>
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "prompt" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Prompt → draft</div>
-              <label className="block text-xs text-white/60">
+              <div className="text-sm text-muted">Prompt → draft</div>
+              <label className="block text-xs text-muted">
                 Topic / prompt
-                <textarea value={topic} onChange={(e) => setTopic(e.target.value)} rows={4} placeholder="e.g. Why the Moon is drifting away from Earth" className="mt-1 w-full resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                <textarea value={topic} onChange={(e) => setTopic(e.target.value)} rows={4} placeholder="e.g. Why the Moon is drifting away from Earth" className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
-              <button type="button" onClick={() => void generatePromptDraft()} disabled={busy || !topic.trim()} className="min-h-11 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">{busy ? "Generating…" : "Generate draft"}</button>
-              {draft ? <p className="text-xs text-emerald-200/80">Draft ready — continue to review it.</p> : null}
+              <button type="button" onClick={() => void generatePromptDraft()} disabled={busy || !topic.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Generating…" : "Generate draft"}</button>
+              {draft ? <p className="text-xs text-success">Draft ready — continue to review it.</p> : null}
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "link" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Link → post</div>
-              <label className="block text-xs text-white/60">
+              <div className="text-sm text-muted">Link → post</div>
+              <label className="block text-xs text-muted">
                 Article URL
-                <input value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="https://example.com/article" className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                <input value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="https://example.com/article" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
-              <button type="button" onClick={() => void generateLinkDraft()} disabled={busy || !linkUrl.trim()} className="min-h-11 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">{busy ? "Fetching…" : "Fetch & draft"}</button>
-              {draft ? <p className="text-xs text-emerald-200/80">Draft ready — continue to review it.</p> : null}
+              <button type="button" onClick={() => void generateLinkDraft()} disabled={busy || !linkUrl.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Fetching…" : "Fetch & draft"}</button>
+              {draft ? <p className="text-xs text-success">Draft ready — continue to review it.</p> : null}
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && (mode === "prompt" || mode === "link") && modeStep === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Review draft</div>
+              <div className="text-sm text-muted">Review draft</div>
               {judgeBox}
-              <textarea value={draftText} onChange={(e) => setDraftText(e.target.value)} rows={8} className="w-full resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+              <textarea value={draftText} onChange={(e) => setDraftText(e.target.value)} rows={8} className="w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               {templateField}
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && (mode === "prompt" || mode === "link") && modeStep === 2 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Decide — approve this draft</div>
+              <div className="text-sm text-muted">Decide — approve this draft</div>
               {reviewSummary(draftText)}
               <div className="flex flex-col gap-2 sm:flex-row">
-                <button type="button" onClick={() => void approveDraft(false)} disabled={busy || !draftText.trim()} className="min-h-11 flex-1 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">Approve — save draft</button>
-                <button type="button" onClick={() => void approveDraft(false)} disabled={busy || !draftText.trim() || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">Approve — schedule</button>
-                <button type="button" onClick={() => { if (window.confirm("Publish this approved draft now?")) void approveDraft(true); }} disabled={busy || !draftText.trim()} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-emerald-50 hover:bg-emerald-300/15 disabled:opacity-50">Approve — publish now</button>
+                <button type="button" onClick={() => void approveDraft(false)} disabled={busy || !draftText.trim()} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Approve — save draft</button>
+                <button type="button" onClick={() => void approveDraft(false)} disabled={busy || !draftText.trim() || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Approve — schedule</button>
+                <button type="button" onClick={() => { if (window.confirm("Publish this approved draft now?")) void approveDraft(true); }} disabled={busy || !draftText.trim()} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Approve — publish now</button>
               </div>
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "video" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Prompt / link → AI video</div>
-              <p className="text-xs text-white/55">Script → voice → edit (9:16, captions burned in). Needs an LLM key for the script and a running Kokoro TTS service for the voice — without them you get a clear error, never a fake video.</p>
-              <label className="block text-xs text-white/60">
+              <div className="text-sm text-muted">Prompt / link → AI video</div>
+              <p className="text-xs text-muted-2">Script → voice → edit (9:16, captions burned in). Needs an LLM key for the script and a running Kokoro TTS service for the voice — without them you get a clear error, never a fake video.</p>
+              <label className="block text-xs text-muted">
                 Prompt / topic
-                <textarea value={videoPrompt} onChange={(e) => setVideoPrompt(e.target.value)} rows={3} placeholder="e.g. Why the Moon is drifting away" className="mt-1 w-full resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                <textarea value={videoPrompt} onChange={(e) => setVideoPrompt(e.target.value)} rows={3} placeholder="e.g. Why the Moon is drifting away" className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
-              <label className="block text-xs text-white/60">
+              <label className="block text-xs text-muted">
                 …or an article URL to turn into a video
-                <input value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="https://example.com/article" className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                <input value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="https://example.com/article" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "video" && modeStep === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Video template — pick by looking, not by name</div>
-              <p className="text-xs text-white/60">Each template is a visual system — framing, captions, cut rhythm, colour. Pick by looking.</p>
+              <div className="text-sm text-muted">Video template — pick by looking, not by name</div>
+              <p className="text-xs text-muted">Each template is a visual system — framing, captions, cut rhythm, colour. Pick by looking.</p>
               {videoTemplates.length ? (
                 <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
                   {videoTemplates.map((t) => (
-                    <button key={t.key} type="button" onClick={() => setVideoTemplate(t.key)} className={`overflow-hidden rounded-xl border text-left ${videoTemplate === t.key ? "border-white/60 ring-1 ring-white/40" : "border-white/10 hover:border-white/25"}`}>
+                    <button key={t.key} type="button" onClick={() => setVideoTemplate(t.key)} className={`overflow-hidden rounded-xl border text-left ${videoTemplate === t.key ? "border-foreground/60 ring-1 ring-foreground/40" : "border-stroke hover:border-stroke-2"}`}>
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img src={`/api/backend${t.thumbnail_url}`} alt={`${t.name} — real frame from a test render`} className="aspect-[9/16] w-full object-cover" />
-                      <span className="block px-2 py-1.5 text-xs font-semibold text-white/90">{t.name}{t.default ? " · default" : ""}</span>
-                      <span className="block px-2 pb-2 text-xs leading-tight text-white/55">{t.description}</span>
+                      <span className="block px-2 py-1.5 text-xs font-semibold text-foreground/90">{t.name}{t.default ? " · default" : ""}</span>
+                      <span className="block px-2 pb-2 text-xs leading-tight text-muted-2">{t.description}</span>
                     </button>
                   ))}
                 </div>
               ) : (
-                <p className="mt-2 text-xs text-white/60">Video templates could not be loaded — the render will use the default.</p>
+                <p className="mt-2 text-xs text-muted">Video templates could not be loaded — the render will use the default.</p>
               )}
-              <label className="block text-xs text-white/60">
+              <label className="block text-xs text-muted">
                 Render
-                <select value={videoRenderStyle} onChange={(e) => setVideoRenderStyle(e.target.value)} className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20">
+                <select value={videoRenderStyle} onChange={(e) => setVideoRenderStyle(e.target.value)} className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2">
                   <option value="local">Local render (colour-base / MoneyPrinter pipeline)</option>
                   <option value="ai">AI video — hosted engine (default: fal.ai, paid per second)</option>
                 </select>
               </label>
               {videoRenderStyle === "ai" ? (
                 <>
-                  <p className="text-xs text-white/55">Hosted generation: default engine fal.ai (Wan 2.5), ~$0.05/s at 480p — one ~5 s clip per beat, chained for longer scripts. The engine is configurable server-side (AI_VIDEO_PROVIDER). The judge gate runs first — a failing script never starts a paid generation. Without the engine&apos;s API key you get a clear error and nothing is charged.</p>
-                  <label className="flex items-center gap-2 text-xs text-white/70">
+                  <p className="text-xs text-muted-2">Hosted generation: default engine fal.ai (Wan 2.5), ~$0.05/s at 480p — one ~5 s clip per beat, chained for longer scripts. The engine is configurable server-side (AI_VIDEO_PROVIDER). The judge gate runs first — a failing script never starts a paid generation. Without the engine&apos;s API key you get a clear error and nothing is charged.</p>
+                  <label className="flex items-center gap-2 text-xs text-foreground/70">
                     <input type="checkbox" checked={videoBackground} onChange={(e) => setVideoBackground(e.target.checked)} />
                     Generate in background (recommended — a long video takes 15–30 min on the hosted queue; the Studio polls for it instead of holding one request open)
                   </label>
@@ -1006,26 +1006,26 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
           {step >= 2 && !showCompletion && mode === "video" && modeStep === 2 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Generate &amp; result</div>
-              <p className="text-xs text-white/55">Prompt: {videoPrompt.trim() || "(from link)"} · Template: {videoTemplate} · Render: {videoRenderStyle === "ai" ? "AI video (hosted engine)" : "Local render"}{videoRenderStyle === "ai" && videoBackground ? " · Background job" : ""}</p>
+              <div className="text-sm text-muted">Generate &amp; result</div>
+              <p className="text-xs text-muted-2">Prompt: {videoPrompt.trim() || "(from link)"} · Template: {videoTemplate} · Render: {videoRenderStyle === "ai" ? "AI video (hosted engine)" : "Local render"}{videoRenderStyle === "ai" && videoBackground ? " · Background job" : ""}</p>
               {videoRenderStyle === "ai" && videoBackground ? (
-                <button type="button" onClick={() => void enqueueAiVideo()} disabled={busy || (!videoPrompt.trim() && !linkUrl.trim())} className="min-h-11 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">{busy ? "Starting background job…" : "Generate video in background"}</button>
+                <button type="button" onClick={() => void enqueueAiVideo()} disabled={busy || (!videoPrompt.trim() && !linkUrl.trim())} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Starting background job…" : "Generate video in background"}</button>
               ) : (
-                <button type="button" onClick={() => void generateVideo()} disabled={busy || (!videoPrompt.trim() && !linkUrl.trim())} className="min-h-11 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">{busy ? "Rendering video… (this takes a while)" : "Generate video"}</button>
+                <button type="button" onClick={() => void generateVideo()} disabled={busy || (!videoPrompt.trim() && !linkUrl.trim())} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Rendering video… (this takes a while)" : "Generate video"}</button>
               )}
               {aiVideoJob ? (
-                <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs text-white/70">
+                <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
                   <div>Background job #{aiVideoJob.job_id}: <span className="font-mono">{aiVideoJob.status}</span> ({aiVideoJob.progress}%) · engine: <span className="font-mono">{aiVideoJob.provider}</span></div>
-                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-white/10">
-                    <div className="h-full rounded-full bg-white/60" style={{ width: `${aiVideoJob.progress}%` }} />
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-2">
+                    <div className="h-full rounded-full bg-foreground/60" style={{ width: `${aiVideoJob.progress}%` }} />
                   </div>
                   {aiVideoJob.status === "running" || aiVideoJob.status === "pending" ? <div className="mt-2">Rendering in the background — you can leave this page; the finished video will be here when you come back.</div> : null}
-                  {aiVideoJob.status === "failed" ? <div className="mt-2 text-red-200/90">Failed: {aiVideoJob.error || "unknown error"}</div> : null}
+                  {aiVideoJob.status === "failed" ? <div className="mt-2 text-danger">Failed: {aiVideoJob.error || "unknown error"}</div> : null}
                   {aiVideoJob.status === "done" && aiVideoJob.estimated_cost_usd != null ? <div className="mt-2">Estimated cost: ${aiVideoJob.estimated_cost_usd}</div> : null}
                 </div>
               ) : null}
               {videoResult ? (
-                <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs text-white/70">
+                <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
                   <div>Video: <span className="break-all">{videoResult.video_path}</span> ({videoResult.duration_seconds}s)</div>
                   {videoResult.video_template ? <div className="mt-1">Template: <span className="font-mono">{videoResult.video_template}</span>{videoResult.template_key ? <> · captions: <span className="font-mono">{videoResult.template_key}</span></> : null}</div> : null}
                   {videoResult.estimated_cost_usd != null ? <div className="mt-1">Estimated cost: ${videoResult.estimated_cost_usd} ({videoResult.clip_count} clips, {videoResult.provider ?? "fal.ai"})</div> : null}
@@ -1038,17 +1038,17 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
           {step >= 2 && !showCompletion && mode === "shorts" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Long video → shorts</div>
-              <p className="text-xs text-white/55">Runs the existing pipeline: transcribe, score moments, cut 9:16 captioned clips. Clips land in the media dir for review — nothing here publishes.</p>
-              <label className="flex items-center gap-2 text-xs text-white/70">
+              <div className="text-sm text-muted">Long video → shorts</div>
+              <p className="text-xs text-muted-2">Runs the existing pipeline: transcribe, score moments, cut 9:16 captioned clips. Clips land in the media dir for review — nothing here publishes.</p>
+              <label className="flex items-center gap-2 text-xs text-foreground/70">
                 <input type="checkbox" checked={shortsIsUrl} onChange={(e) => setShortsIsUrl(e.target.checked)} />
                 Source is a URL (otherwise a path on the server)
               </label>
-              <label className="block text-xs text-white/60">
+              <label className="block text-xs text-muted">
                 {shortsIsUrl ? "Video URL" : "Server path to the video"}
-                <input value={shortsSource} onChange={(e) => setShortsSource(e.target.value)} placeholder={shortsIsUrl ? "https://example.com/video.mp4" : "media/video_pipeline/input.mp4"} className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                <input value={shortsSource} onChange={(e) => setShortsSource(e.target.value)} placeholder={shortsIsUrl ? "https://example.com/video.mp4" : "media/video_pipeline/input.mp4"} className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
-              <label className="flex items-center gap-2 text-xs text-white/70">
+              <label className="flex items-center gap-2 text-xs text-foreground/70">
                 <input type="checkbox" checked={shortsOwn} onChange={(e) => setShortsOwn(e.target.checked)} />
                 This is my own / licensed / public-domain video (required for URL ingest)
               </label>
@@ -1057,16 +1057,16 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
           {step >= 2 && !showCompletion && mode === "shorts" && modeStep === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Run &amp; clips</div>
-              <p className="text-xs text-white/55">Source: <span className="break-all">{shortsSource}</span> ({shortsIsUrl ? "URL" : "server path"})</p>
-              <button type="button" onClick={() => void runShorts()} disabled={busy || !shortsSource.trim()} className="min-h-11 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">{busy ? "Starting…" : "Run pipeline"}</button>
+              <div className="text-sm text-muted">Run &amp; clips</div>
+              <p className="text-xs text-muted-2">Source: <span className="break-all">{shortsSource}</span> ({shortsIsUrl ? "URL" : "server path"})</p>
+              <button type="button" onClick={() => void runShorts()} disabled={busy || !shortsSource.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Starting…" : "Run pipeline"}</button>
               {shortsStatus ? (
-                <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs text-white/70">
+                <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
                   <div>Task state: {shortsStatus.state}</div>
                   {shortsStatus.result?.note ? <div className="mt-1">{shortsStatus.result.note}</div> : null}
-                  {shortsStatus.result?.error ? <div className="mt-1 text-rose-200">{shortsStatus.result.error}</div> : null}
+                  {shortsStatus.result?.error ? <div className="mt-1 text-danger">{shortsStatus.result.error}</div> : null}
                   {(shortsStatus.result?.clips || []).map((c) => (
-                    <div key={c.index} className="mt-1">Clip {c.index}: {c.path ? <span className="break-all">{c.path}</span> : <span className="text-rose-200">{c.error || "failed"}</span>}</div>
+                    <div key={c.index} className="mt-1">Clip {c.index}: {c.path ? <span className="break-all">{c.path}</span> : <span className="text-danger">{c.error || "failed"}</span>}</div>
                   ))}
                 </div>
               ) : null}
@@ -1075,36 +1075,36 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
           {step >= 2 && !showCompletion && mode === "carousel" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Create carousel</div>
-              <p className="text-xs text-white/55">
+              <div className="text-sm text-muted">Create carousel</div>
+              <p className="text-xs text-muted-2">
                 Topic + one idea per body slide → a 7-role set (cover, second hook, stake, body per
                 idea, proof, summary, keyword-CTA end). The cover hook is built from the formula
                 you pick and validated to 5–10 words. AI-assisted carousels are judge-scored and
                 held on failure; tick “my own words” to skip the judge, like a typed post.
               </p>
-              <label className="block text-xs text-white/60">
+              <label className="block text-xs text-muted">
                 Topic
-                <input value={carouselTopic} onChange={(e) => setCarouselTopic(e.target.value)} placeholder="e.g. Weekly meal prep" className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                <input value={carouselTopic} onChange={(e) => setCarouselTopic(e.target.value)} placeholder="e.g. Weekly meal prep" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
               <div className="grid gap-3 sm:grid-cols-2">
-                <label className="block text-xs text-white/60">
+                <label className="block text-xs text-muted">
                   Style
-                  <select value={carouselStyle} onChange={(e) => { setCarouselStyle(e.target.value); }} className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20">
+                  <select value={carouselStyle} onChange={(e) => { setCarouselStyle(e.target.value); }} className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2">
                     {CAROUSEL_STYLES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
                   </select>
                 </label>
-                <label className="block text-xs text-white/60">
+                <label className="block text-xs text-muted">
                   Comment keyword (one word, 2–12 letters/digits)
-                  <input value={carouselKeyword} onChange={(e) => setCarouselKeyword(e.target.value.toUpperCase())} placeholder="GUIDE" className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-sm text-white outline-none focus:border-white/20" />
+                  <input value={carouselKeyword} onChange={(e) => setCarouselKeyword(e.target.value.toUpperCase())} placeholder="GUIDE" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 font-mono text-sm text-foreground outline-none focus:border-stroke-2" />
                 </label>
               </div>
-              <label className="block text-xs text-white/60">
+              <label className="block text-xs text-muted">
                 Cover-hook formula
-                <select value={carouselHook} onChange={(e) => setCarouselHook(e.target.value)} className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20">
+                <select value={carouselHook} onChange={(e) => setCarouselHook(e.target.value)} className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2">
                   {HOOK_FORMULAS.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
                 </select>
               </label>
-              <label className="flex items-center gap-2 text-xs text-white/70">
+              <label className="flex items-center gap-2 text-xs text-foreground/70">
                 <input type="checkbox" checked={carouselTyped} onChange={(e) => setCarouselTyped(e.target.checked)} />
                 These slides are my own words — skip the judge (typed flow)
               </label>
@@ -1113,29 +1113,29 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
           {step >= 2 && !showCompletion && mode === "carousel" && modeStep === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Ideas — one per body slide (heading ≤ 8 words, body ≤ 140 chars)</div>
+              <div className="text-sm text-muted">Ideas — one per body slide (heading ≤ 8 words, body ≤ 140 chars)</div>
               {carouselIdeas.map((idea, i) => (
                 <div key={i} className="flex gap-2">
                   <input
                     value={idea.heading}
                     onChange={(e) => setCarouselIdeas((cur) => cur.map((row, k) => k === i ? { ...row, heading: e.target.value } : row))}
                     placeholder={`Idea ${i + 1} heading`}
-                    className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                    className="min-w-0 flex-1 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                   />
                   <input
                     value={idea.body}
                     onChange={(e) => setCarouselIdeas((cur) => cur.map((row, k) => k === i ? { ...row, body: e.target.value } : row))}
                     placeholder="Body (optional)"
-                    className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                    className="min-w-0 flex-1 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                   />
-                  <button type="button" onClick={() => setCarouselIdeas((cur) => cur.filter((_, k) => k !== i))} disabled={carouselIdeas.length <= 1} className="min-h-11 rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm hover:bg-black/30 disabled:opacity-50">Remove</button>
+                  <button type="button" onClick={() => setCarouselIdeas((cur) => cur.filter((_, k) => k !== i))} disabled={carouselIdeas.length <= 1} className="min-h-11 rounded-xl border border-stroke bg-inset px-3 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">Remove</button>
                 </div>
               ))}
               <button
                 type="button"
                 onClick={() => setCarouselIdeas((cur) => [...cur, { heading: "", body: "" }])}
                 disabled={carouselIdeas.length >= (CAROUSEL_STYLES.find((s) => s.key === carouselStyle)?.maxIdeas ?? 4)}
-                className="min-h-11 rounded-xl border border-white/10 bg-black/20 px-4 py-2 text-sm hover:bg-black/30 disabled:opacity-50"
+                className="min-h-11 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50"
               >
                 Add idea
               </button>
@@ -1144,8 +1144,8 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
           {step >= 2 && !showCompletion && mode === "carousel" && modeStep === 2 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Draft &amp; review</div>
-              <button type="button" onClick={() => void draftCarousel()} disabled={busy || !carouselTopic.trim()} className="min-h-11 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">{busy ? "Drafting slides…" : "Draft slides"}</button>
+              <div className="text-sm text-muted">Draft &amp; review</div>
+              <button type="button" onClick={() => void draftCarousel()} disabled={busy || !carouselTopic.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Drafting slides…" : "Draft slides"}</button>
               {carousel ? (
                 <>
                   {carouselJudgeBox}
@@ -1154,20 +1154,20 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                       <figure key={s.index} className="space-y-1">
                         {s.media_url ? (
                           // eslint-disable-next-line @next/next/no-img-element
-                          <img src={mediaPreviewUrl(s.media_url)} alt={`${s.role} slide`} className="w-full rounded-xl border border-white/10" />
+                          <img src={mediaPreviewUrl(s.media_url)} alt={`${s.role} slide`} className="w-full rounded-xl border border-stroke" />
                         ) : (
-                          <div className="rounded-xl border border-white/10 p-4 text-xs text-white/55">No preview</div>
+                          <div className="rounded-xl border border-stroke p-4 text-xs text-muted-2">No preview</div>
                         )}
-                        <figcaption className="text-xs text-white/60">
+                        <figcaption className="text-xs text-muted">
                           Slide {s.index} · <span className="font-mono">{s.role}</span> — {s.heading}
-                          {s.body ? <span className="block text-white/60">{s.body}</span> : null}
+                          {s.body ? <span className="block text-muted">{s.body}</span> : null}
                         </figcaption>
                       </figure>
                     ))}
                   </div>
-                  <label className="block text-xs text-white/60">
+                  <label className="block text-xs text-muted">
                     Caption (posted with the carousel)
-                    <textarea value={carousel.caption} readOnly rows={4} className="mt-1 w-full resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white/80 outline-none" />
+                    <textarea value={carousel.caption} readOnly rows={4} className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground/80 outline-none" />
                   </label>
                 </>
               ) : null}
@@ -1176,63 +1176,63 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
           {step >= 2 && !showCompletion && mode === "carousel" && modeStep === 3 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Publish</div>
-              <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs text-white/70">
-                <div className="font-medium text-white/85">Summary</div>
+              <div className="text-sm text-muted">Publish</div>
+              <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
+                <div className="font-medium text-foreground/85">Summary</div>
                 <p className="mt-1">Topic: {carouselTopic}</p>
                 <p>Style: {carouselStyle} · Slides: {carousel ? carousel.slides.length : 0} · {carousel?.publishable ? "Passed the judge" : "Not yet drafted / held by the judge"}</p>
                 <p>Pages: {summaryPages}</p>
                 <p>Schedule: {summarySchedule}</p>
               </div>
               <div className="flex flex-col gap-2 sm:flex-row">
-                <button type="button" onClick={() => void publishCarousel(false)} disabled={busy || !carousel?.publishable || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">Schedule carousel</button>
-                <button type="button" onClick={() => { if (window.confirm("Publish this carousel now?")) void publishCarousel(true); }} disabled={busy || !carousel?.publishable} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-emerald-50 hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
+                <button type="button" onClick={() => void publishCarousel(false)} disabled={busy || !carousel?.publishable || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Schedule carousel</button>
+                <button type="button" onClick={() => { if (window.confirm("Publish this carousel now?")) void publishCarousel(true); }} disabled={busy || !carousel?.publishable} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
               </div>
-              {carousel && !carousel.publishable ? <p className="text-xs text-amber-200/80">Held by the judge — fix the topic or ideas and draft again. Nothing was posted.</p> : null}
+              {carousel && !carousel.publishable ? <p className="text-xs text-warning">Held by the judge — fix the topic or ideas and draft again. Nothing was posted.</p> : null}
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "screenshot" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Screenshot repost</div>
-              <p className="text-xs text-white/55">
+              <div className="text-sm text-muted">Screenshot repost</div>
+              <p className="text-xs text-muted-2">
                 Snapshot a public post, add your own caption (1–2 sentences — the caption is
                 judge-scored with the credit line), and post it as an image/story. Max about 1
                 screenshot-repost in 5 posts: the guard refuses and tells you how many original
                 posts to write first. The URL must be public — private or login-required links
                 are rejected with a clear error, and nothing is captured.
               </p>
-              <label className="block text-xs text-white/60">
+              <label className="block text-xs text-muted">
                 Public post URL
-                <input value={shotUrl} onChange={(e) => setShotUrl(e.target.value)} placeholder="https://www.instagram.com/p/…" className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                <input value={shotUrl} onChange={(e) => setShotUrl(e.target.value)} placeholder="https://www.instagram.com/p/…" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
-              <label className="block text-xs text-white/60">
+              <label className="block text-xs text-muted">
                 Your caption (1–2 sentences)
-                <textarea value={shotCaption} onChange={(e) => setShotCaption(e.target.value)} rows={3} placeholder="Your own take on this post…" className="mt-1 w-full resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                <textarea value={shotCaption} onChange={(e) => setShotCaption(e.target.value)} rows={3} placeholder="Your own take on this post…" className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
-              <label className="block text-xs text-white/60">
+              <label className="block text-xs text-muted">
                 Author handle (only if it cannot be read from the URL)
-                <input value={shotHandle} onChange={(e) => setShotHandle(e.target.value)} placeholder="@someone" className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                <input value={shotHandle} onChange={(e) => setShotHandle(e.target.value)} placeholder="@someone" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "screenshot" && modeStep === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Capture &amp; review</div>
-              <button type="button" onClick={() => void captureRepost()} disabled={busy || !shotUrl.trim() || !shotCaption.trim()} className="min-h-11 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">{busy ? "Capturing…" : "Capture draft"}</button>
+              <div className="text-sm text-muted">Capture &amp; review</div>
+              <button type="button" onClick={() => void captureRepost()} disabled={busy || !shotUrl.trim() || !shotCaption.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Capturing…" : "Capture draft"}</button>
               {repost ? (
                 <>
                   <div className="space-y-2">
-                    <p className="text-xs font-medium text-white/80">
+                    <p className="text-xs font-medium text-foreground/80">
                       Check this capture before posting: the original author&apos;s handle and the
                       post timestamp must be visible in the image.
                     </p>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={mediaPreviewUrl(repost.preview_url)} alt="Captured post screenshot" className="w-full max-w-md rounded-xl border border-white/10" />
-                    <p className="break-all text-xs text-white/55">Source: {repost.source_url}</p>
-                    <p className="text-xs text-white/70">Caption: {repost.caption}</p>
-                    <p className="text-xs text-white/70">Credit line: {repost.credit_line}</p>
+                    <img src={mediaPreviewUrl(repost.preview_url)} alt="Captured post screenshot" className="w-full max-w-md rounded-xl border border-stroke" />
+                    <p className="break-all text-xs text-muted-2">Source: {repost.source_url}</p>
+                    <p className="text-xs text-foreground/70">Caption: {repost.caption}</p>
+                    <p className="text-xs text-foreground/70">Credit line: {repost.credit_line}</p>
                   </div>
                   {repostJudgeBox}
                 </>
@@ -1242,10 +1242,10 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
           {step >= 2 && !showCompletion && mode === "screenshot" && modeStep === 2 ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Publish</div>
+              <div className="text-sm text-muted">Publish</div>
               {repost ? (
-                <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs text-white/70">
-                  <div className="font-medium text-white/85">Summary</div>
+                <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
+                  <div className="font-medium text-foreground/85">Summary</div>
                   <p className="mt-1">Caption: {repost.caption}</p>
                   <p>Credit line: {repost.credit_line}</p>
                   <p>Source: <span className="break-all">{repost.source_url}</span></p>
@@ -1254,22 +1254,22 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                 </div>
               ) : null}
               <div className="flex flex-col gap-2 sm:flex-row">
-                <button type="button" onClick={() => void publishRepost(false)} disabled={busy || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">Schedule repost</button>
-                <button type="button" onClick={() => { if (window.confirm("Publish this screenshot repost now?")) void publishRepost(true); }} disabled={busy} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-emerald-50 hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
+                <button type="button" onClick={() => void publishRepost(false)} disabled={busy || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Schedule repost</button>
+                <button type="button" onClick={() => { if (window.confirm("Publish this screenshot repost now?")) void publishRepost(true); }} disabled={busy} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
               </div>
-              <p className="text-xs text-white/60">The draft call saves a draft post; publishing creates the live post from a fresh capture.</p>
+              <p className="text-xs text-muted">The draft call saves a draft post; publishing creates the live post from a fresh capture.</p>
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "keywords" ? (
             <div className="space-y-3">
-              <div className="text-sm text-white/65">Comment keywords — {selectedAgent?.name || "no influencer selected"}</div>
-              <p className="text-xs text-white/55">
+              <div className="text-sm text-muted">Comment keywords — {selectedAgent?.name || "no influencer selected"}</div>
+              <p className="text-xs text-muted-2">
                 When someone comments a keyword on a post, the influencer replies in public and
                 DMs the guide. Keywords are live for every post unless scoped to one post id.
               </p>
               {keywordLive ? (
-                <div className={`rounded-xl border p-3 text-sm ${keywordLive.ready_to_reply ? "border-amber-300/20 bg-amber-300/10 text-amber-50" : "border-white/10 bg-black/20 text-white/70"}`}>
+                <div className={`rounded-xl border p-3 text-sm ${keywordLive.ready_to_reply ? "border-amber-300/20 bg-amber-300/10 text-warning" : "border-stroke bg-inset text-foreground/70"}`}>
                   <div className="font-medium">
                     {keywordLive.ready_to_reply
                       ? "Not yet sending — no live DM sender is wired in this build, so no reply goes out automatically."
@@ -1282,11 +1282,11 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                 </div>
               ) : null}
               <div className="space-y-2">
-                {keywords.length === 0 ? <p className="text-xs text-white/55">No keywords configured for this influencer yet.</p> : null}
+                {keywords.length === 0 ? <p className="text-xs text-muted-2">No keywords configured for this influencer yet.</p> : null}
                 {keywords.map((k) => (
-                  <div key={k.id} className="rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-xs text-white/70">
+                  <div key={k.id} className="rounded-xl border border-stroke bg-inset px-3 py-2 text-xs text-foreground/70">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span><span className="font-mono text-sm text-white">{k.keyword}</span> · {k.action} · {k.active ? "active" : "paused"}{k.post_id ? ` · post #${k.post_id}` : " · all posts"}</span>
+                      <span><span className="font-mono text-sm text-foreground">{k.keyword}</span> · {k.action} · {k.active ? "active" : "paused"}{k.post_id ? ` · post #${k.post_id}` : " · all posts"}</span>
                       <span className="flex gap-2">
                         <button
                           type="button"
@@ -1306,16 +1306,16 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                       <div className="mt-2 space-y-2">
                         <label className="block">
                           Public reply
-                          <input value={editReply} onChange={(e) => setEditReply(e.target.value)} className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                          <input value={editReply} onChange={(e) => setEditReply(e.target.value)} className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
                         </label>
                         <label className="block">
                           DM text
-                          <input value={editDm} onChange={(e) => setEditDm(e.target.value)} className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                          <input value={editDm} onChange={(e) => setEditDm(e.target.value)} className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
                         </label>
                         <div className="flex gap-2">
                           <label className="block flex-1">
                             Action
-                            <input value={editAction} onChange={(e) => setEditAction(e.target.value)} className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                            <input value={editAction} onChange={(e) => setEditAction(e.target.value)} className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
                           </label>
                           <label className="flex items-end gap-2 pb-2">
                             <input type="checkbox" checked={editActive} onChange={(e) => setEditActive(e.target.checked)} />
@@ -1323,39 +1323,39 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                           </label>
                         </div>
                         <div className="flex gap-2">
-                          <button type="button" onClick={() => void saveKeywordEdit()} disabled={busy} className="min-h-11 rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-sm hover:bg-white/10 disabled:opacity-50">Save</button>
-                          <button type="button" onClick={() => setEditingKw(null)} className="min-h-11 rounded-xl border border-white/10 bg-black/20 px-3 py-1.5 text-sm hover:bg-black/30">Cancel</button>
+                          <button type="button" onClick={() => void saveKeywordEdit()} disabled={busy} className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-1.5 text-sm hover:bg-surface-2 disabled:opacity-50">Save</button>
+                          <button type="button" onClick={() => setEditingKw(null)} className="min-h-11 rounded-xl border border-stroke bg-inset px-3 py-1.5 text-sm hover:bg-inset-2">Cancel</button>
                         </div>
                       </div>
                     ) : null}
                   </div>
                 ))}
               </div>
-              <div className="space-y-2 rounded-xl border border-white/10 bg-black/20 p-3">
-                <div className="text-xs text-white/60">Add a keyword</div>
+              <div className="space-y-2 rounded-xl border border-stroke bg-inset p-3">
+                <div className="text-xs text-muted">Add a keyword</div>
                 <div className="grid gap-2 sm:grid-cols-2">
-                  <label className="block text-xs text-white/60">
+                  <label className="block text-xs text-muted">
                     Keyword (one word, 2–12 letters/digits)
-                    <input value={kwKeyword} onChange={(e) => setKwKeyword(e.target.value.toUpperCase())} placeholder="GUIDE" className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-sm text-white outline-none focus:border-white/20" />
+                    <input value={kwKeyword} onChange={(e) => setKwKeyword(e.target.value.toUpperCase())} placeholder="GUIDE" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 font-mono text-sm text-foreground outline-none focus:border-stroke-2" />
                   </label>
-                  <label className="block text-xs text-white/60">
+                  <label className="block text-xs text-muted">
                     Action
-                    <input value={kwAction} onChange={(e) => setKwAction(e.target.value)} placeholder="dm_guide" className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-sm text-white outline-none focus:border-white/20" />
+                    <input value={kwAction} onChange={(e) => setKwAction(e.target.value)} placeholder="dm_guide" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 font-mono text-sm text-foreground outline-none focus:border-stroke-2" />
                   </label>
                 </div>
-                <label className="block text-xs text-white/60">
+                <label className="block text-xs text-muted">
                   Public reply
-                  <input value={kwReply} onChange={(e) => setKwReply(e.target.value)} className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                  <input value={kwReply} onChange={(e) => setKwReply(e.target.value)} className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
                 </label>
-                <label className="block text-xs text-white/60">
+                <label className="block text-xs text-muted">
                   DM text (sent with the guide)
-                  <input value={kwDm} onChange={(e) => setKwDm(e.target.value)} placeholder="Here is the guide you asked for: …" className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 font-mono text-sm text-white outline-none focus:border-white/20" />
+                  <input value={kwDm} onChange={(e) => setKwDm(e.target.value)} placeholder="Here is the guide you asked for: …" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 font-mono text-sm text-foreground outline-none focus:border-stroke-2" />
                 </label>
-                <label className="block text-xs text-white/60">
+                <label className="block text-xs text-muted">
                   Scope to one post (optional post id — blank means every post)
-                  <input value={kwPostId} onChange={(e) => setKwPostId(e.target.value)} placeholder="e.g. 42" inputMode="numeric" className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20" />
+                  <input value={kwPostId} onChange={(e) => setKwPostId(e.target.value)} placeholder="e.g. 42" inputMode="numeric" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
                 </label>
-                <button type="button" onClick={() => void addKeyword()} disabled={busy || !kwKeyword.trim()} className="min-h-11 rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm hover:bg-white/10 disabled:opacity-50">Add keyword</button>
+                <button type="button" onClick={() => void addKeyword()} disabled={busy || !kwKeyword.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Add keyword</button>
               </div>
             </div>
           ) : null}

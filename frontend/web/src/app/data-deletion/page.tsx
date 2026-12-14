@@ -36,12 +36,12 @@ export default function DataDeletionPage() {
         <LegalSteps
           items={[
             <>
-              Sign in to {APP_NAME} and open the <strong className="text-white">Pages</strong>{" "}
+              Sign in to {APP_NAME} and open the <strong className="text-foreground">Pages</strong>{" "}
               section.
             </>,
             "Find the Facebook Page (or linked Instagram account) you want to remove.",
             <>
-              Choose <strong className="text-white">Disconnect</strong> for that Page and confirm.
+              Choose <strong className="text-foreground">Disconnect</strong> for that Page and confirm.
             </>,
             "The Page’s stored access token is deleted, and the app stops accessing that Page or Instagram account.",
           ]}
@@ -97,13 +97,13 @@ export default function DataDeletionPage() {
         <LegalSteps
           items={[
             <>
-              <strong className="text-white">Facebook:</strong> open Facebook Settings, go to{" "}
-              <strong className="text-white">Apps and Websites</strong>, find {APP_NAME}, and
-              choose <strong className="text-white">Remove</strong>.
+              <strong className="text-foreground">Facebook:</strong> open Facebook Settings, go to{" "}
+              <strong className="text-foreground">Apps and Websites</strong>, find {APP_NAME}, and
+              choose <strong className="text-foreground">Remove</strong>.
             </>,
             <>
-              <strong className="text-white">Instagram:</strong> open Instagram Settings, go to{" "}
-              <strong className="text-white">Apps and websites</strong> (under website
+              <strong className="text-foreground">Instagram:</strong> open Instagram Settings, go to{" "}
+              <strong className="text-foreground">Apps and websites</strong> (under website
               permissions / connected apps), find {APP_NAME}, and remove its access.
             </>,
             "Meta then revokes the access tokens it issued to the app for your account.",

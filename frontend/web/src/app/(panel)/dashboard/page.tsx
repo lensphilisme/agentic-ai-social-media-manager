@@ -52,70 +52,70 @@ export default async function DashboardPage() {
         }
       />
 
-      {!data ? <div role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-4 text-sm text-rose-100">Dashboard data could not be loaded. Check the API connection and refresh; the displayed zeros are not confirmed totals.</div> : null}
+      {!data ? <div role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-4 text-sm text-danger">Dashboard data could not be loaded. Check the API connection and refresh; the displayed zeros are not confirmed totals.</div> : null}
 
-      <section className="rounded-2xl border border-white/10 bg-white/5 p-4 sm:p-5">
-        <div className="text-sm text-white/70">Get Started</div>
+      <section className="rounded-2xl border border-stroke bg-surface p-4 sm:p-5">
+        <div className="text-sm text-foreground/70">Get Started</div>
         <div className="mt-3 grid grid-cols-1 gap-2 min-[480px]:grid-cols-2 sm:gap-3 md:grid-cols-4">
-          <div className="rounded-xl border border-white/10 bg-black/20 p-3 sm:p-4">
-            <div className="text-xs text-white/55">1. Connect a page</div>
-            <div className="mt-2 text-sm text-white/80">
+          <div className="rounded-xl border border-stroke bg-inset p-3 sm:p-4">
+            <div className="text-xs text-muted-2">1. Connect a page</div>
+            <div className="mt-2 text-sm text-foreground/80">
               {pagesConnected > 0 ? "Done" : "Connect with Facebook and pick your Pages."}
             </div>
             <div className="mt-3">
               <Link
                 href="/pages/connect"
-                className="inline-flex min-h-11 items-center rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
+                className="inline-flex min-h-11 items-center rounded-xl border border-stroke bg-surface px-3 py-2 text-xs text-foreground/80 hover:bg-surface-2"
               >
                 Connect Page
               </Link>
             </div>
           </div>
 
-          <div className="rounded-xl border border-white/10 bg-black/20 p-3 sm:p-4">
-            <div className="text-xs text-white/55">2. Create an agent</div>
-            <div className="mt-2 text-sm text-white/80">
+          <div className="rounded-xl border border-stroke bg-inset p-3 sm:p-4">
+            <div className="text-xs text-muted-2">2. Create an agent</div>
+            <div className="mt-2 text-sm text-foreground/80">
               {activeAgents > 0 ? "Done" : "Create a personality and posting strategy."}
             </div>
             <div className="mt-3">
               <Link
                 href="/agents/new"
-                className="inline-flex min-h-11 items-center rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
+                className="inline-flex min-h-11 items-center rounded-xl border border-stroke bg-surface px-3 py-2 text-xs text-foreground/80 hover:bg-surface-2"
               >
                 Create Agent
               </Link>
             </div>
           </div>
 
-          <div className="rounded-xl border border-white/10 bg-black/20 p-3 sm:p-4">
-            <div className="text-xs text-white/55">3. Add topics</div>
-            <div className="mt-2 text-sm text-white/80">
+          <div className="rounded-xl border border-stroke bg-inset p-3 sm:p-4">
+            <div className="text-xs text-muted-2">3. Add topics</div>
+            <div className="mt-2 text-sm text-foreground/80">
               Agents need topic sources (seed topics or RSS) to generate unique posts.
             </div>
             <div className="mt-3">
               <Link
                 href="/topics"
-                className="inline-flex min-h-11 items-center rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
+                className="inline-flex min-h-11 items-center rounded-xl border border-stroke bg-surface px-3 py-2 text-xs text-foreground/80 hover:bg-surface-2"
               >
                 Manage Topics
               </Link>
             </div>
           </div>
 
-          <div className="rounded-xl border border-white/10 bg-black/20 p-3 sm:p-4">
-            <div className="text-xs text-white/55">4. Start the agent</div>
-            <div className="mt-2 text-sm text-white/80">
+          <div className="rounded-xl border border-stroke bg-inset p-3 sm:p-4">
+            <div className="text-xs text-muted-2">4. Start the agent</div>
+            <div className="mt-2 text-sm text-foreground/80">
               Use Run All Agents for an immediate cycle, then let workers run continuously.
             </div>
             <div className="mt-3">
               <Link
                 href="/scheduler"
-                className="inline-flex min-h-11 items-center rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
+                className="inline-flex min-h-11 items-center rounded-xl border border-stroke bg-surface px-3 py-2 text-xs text-foreground/80 hover:bg-surface-2"
               >
                 Review scheduler
               </Link>
             </div>
-            <div className="mt-2 text-xs text-white/55">
+            <div className="mt-2 text-xs text-muted-2">
               Tip: review approvals in Scheduler before anything posts.
             </div>
           </div>
@@ -153,20 +153,20 @@ export default async function DashboardPage() {
         <div className="lg:col-span-2">
           <MetricLineChart title={data?.followers_series?.length ? "Page followers" : "Page likes"} points={data?.followers_series?.length ? data.followers_series.map(point => ({ x: point.day, y: point.followers_count })) : followerPoints} emptyText={pagesConnected === 0 ? "Connect a Facebook Page to start tracking follower growth here." : undefined} emptyHref={pagesConnected === 0 ? "/pages/connect" : undefined} emptyLabel={pagesConnected === 0 ? "Connect a Page" : undefined} />
         </div>
-        <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
-          <div className="text-sm text-white/65">System Pulse</div>
-          <div className="mt-3 space-y-3 text-sm text-white/70">
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+        <div className="rounded-2xl border border-stroke bg-surface p-5">
+          <div className="text-sm text-muted">System Pulse</div>
+          <div className="mt-3 space-y-3 text-sm text-foreground/70">
+            <div className="rounded-xl border border-stroke bg-inset p-3">
               Scheduler: creates scheduled posts and publishes due ones.
             </div>
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="rounded-xl border border-stroke bg-inset p-3">
               Comment Intelligence: fetch, classify, reply (every 2 minutes).
             </div>
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="rounded-xl border border-stroke bg-inset p-3">
               Engagement Engine: autolike, like comments, internal pin.
             </div>
           </div>
-          <div className="mt-4 text-xs text-white/60">
+          <div className="mt-4 text-xs text-muted">
             If follower growth is empty, refresh analytics and make sure a Facebook Page is connected.
           </div>
         </div>

@@ -43,10 +43,10 @@ export function AgentWorkflow() {
   return (
     <details className="panel" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="flex cursor-pointer items-center font-medium">How agents work</summary>
-      <ol ref={list} className="mt-3 grid list-decimal gap-3 pl-5 text-sm text-white/75 sm:grid-cols-2 xl:grid-cols-3">
-        {steps.map((step) => <li key={step} className="rounded-lg border border-white/10 px-3 py-2">{step}</li>)}
+      <ol ref={list} className="mt-3 grid list-decimal gap-3 pl-5 text-sm text-foreground/75 sm:grid-cols-2 xl:grid-cols-3">
+        {steps.map((step) => <li key={step} className="rounded-lg border border-stroke px-3 py-2">{step}</li>)}
       </ol>
-      <p className="mt-4 text-sm text-white/60">The publishing mode controls whether scheduled posts need your approval.</p>
+      <p className="mt-4 text-sm text-muted">The publishing mode controls whether scheduled posts need your approval.</p>
     </details>
   );
 }

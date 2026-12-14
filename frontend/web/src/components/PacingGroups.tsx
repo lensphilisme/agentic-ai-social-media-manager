@@ -21,7 +21,7 @@ export function PacingGroups({ groups }: { groups: PacingGroup[] }) {
 
   if (groups.length === 0) {
     return (
-      <div className="p-5 text-sm text-white/55">
+      <div className="p-5 text-sm text-muted-2">
         No measured data yet. Pacing parameters appear here once the pacing API returns them.
       </div>
     );
@@ -40,21 +40,21 @@ export function PacingGroups({ groups }: { groups: PacingGroup[] }) {
   return (
     <div className="p-5">
       <div className="mb-3 flex items-center justify-between gap-2">
-        <span className="text-xs text-white/55">
+        <span className="text-xs text-muted-2">
           {groups.length} {groups.length === 1 ? "group" : "groups"} · {open.size} expanded
         </span>
         <span className="flex gap-3">
           <button
             type="button"
             onClick={expandAll}
-            className="text-xs text-white/60 underline underline-offset-2 hover:text-white/85"
+            className="text-xs text-muted underline underline-offset-2 hover:text-foreground/85"
           >
             Expand all
           </button>
           <button
             type="button"
             onClick={collapseAll}
-            className="text-xs text-white/60 underline underline-offset-2 hover:text-white/85"
+            className="text-xs text-muted underline underline-offset-2 hover:text-foreground/85"
           >
             Collapse all
           </button>
@@ -67,35 +67,35 @@ export function PacingGroups({ groups }: { groups: PacingGroup[] }) {
           return (
             <div
               key={group.label}
-              className="overflow-hidden rounded-xl border border-white/10 bg-black/20"
+              className="overflow-hidden rounded-xl border border-stroke bg-inset"
             >
               <button
                 type="button"
                 aria-expanded={isOpen}
                 onClick={() => toggle(group.label)}
-                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-white/75 hover:bg-white/5"
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-foreground/75 hover:bg-surface"
               >
                 <span className="min-w-0">
-                  <span className="font-medium text-white/85">{group.label}</span>
-                  <span className="ml-2 text-xs text-white/55">
+                  <span className="font-medium text-foreground/85">{group.label}</span>
+                  <span className="ml-2 text-xs text-muted-2">
                     {count} {count === 1 ? "key" : "keys"}
                   </span>
                 </span>
-                <span aria-hidden="true" className="shrink-0 text-xs text-white/55">
+                <span aria-hidden="true" className="shrink-0 text-xs text-muted-2">
                   {isOpen ? "▾" : "▸"}
                 </span>
               </button>
               {isOpen ? (
-                <div className="space-y-1 border-t border-white/10 px-3 py-2">
+                <div className="space-y-1 border-t border-stroke px-3 py-2">
                   {group.entries.map((entry) => (
                     <div
                       key={entry.key}
                       className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm"
                     >
-                      <span className="shrink-0 font-mono text-xs text-white/85">
+                      <span className="shrink-0 font-mono text-xs text-foreground/85">
                         {entry.key}
                       </span>
-                      <span className="min-w-0 flex-1 break-words text-xs text-white/55">
+                      <span className="min-w-0 flex-1 break-words text-xs text-muted-2">
                         {entry.value}
                       </span>
                     </div>

@@ -156,13 +156,13 @@ export default function ConnectPage() {
       <div className="panel max-w-2xl space-y-4" aria-busy={oauth === "loading" || oauthBusy}>
         <div className="space-y-2">
           <h2 className="break-words text-base font-medium">Connect with Facebook</h2>
-          <p className="text-sm text-white/65">
+          <p className="text-sm text-muted">
             Sign in with Facebook to connect all your Facebook Pages and their linked Instagram accounts at once.
             You choose which Pages to connect — nothing is connected until you confirm.
           </p>
         </div>
         {oauth === "unavailable" ? (
-          <p role="status" className="text-sm text-white/55">
+          <p role="status" className="text-sm text-muted-2">
             Facebook Login isn&apos;t set up on this server yet. Use one of the options below instead.
           </p>
         ) : (
@@ -178,7 +178,7 @@ export default function ConnectPage() {
             {oauth === "loading" ? "Checking Facebook Login…" : oauthBusy ? "Opening Facebook…" : "Connect with Facebook"}
           </button>
         )}
-        {oauthError ? <p role="alert" className="break-words text-sm text-rose-200">{oauthError}</p> : null}
+        {oauthError ? <p role="alert" className="break-words text-sm text-danger">{oauthError}</p> : null}
       </div>
       <div className="panel max-w-2xl space-y-5" aria-busy={busy !== null}>
         <h2 className="break-words text-base font-medium">{oauth === "unavailable" ? "Connect with an access token" : "Other ways to connect"}</h2>
@@ -193,18 +193,18 @@ export default function ConnectPage() {
               const state = i < current ? "done" : i === current ? "current" : "todo";
               return (
                 <li key={label} className="flex items-center gap-1.5">
-                  {i > 0 ? <span className="h-px w-3 bg-white/15" aria-hidden="true" /> : null}
+                  {i > 0 ? <span className="h-px w-3 bg-surface-3" aria-hidden="true" /> : null}
                   <span
                     aria-current={state === "current" ? "step" : undefined}
                     className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${
                       state === "current"
-                        ? "border-emerald-400/60 bg-emerald-400/15 font-semibold text-emerald-100"
+                        ? "border-emerald-400/60 bg-emerald-400/15 font-semibold text-success"
                         : state === "done"
-                          ? "border-white/15 bg-white/5 text-white/70"
-                          : "border-white/10 text-white/60"
+                          ? "border-stroke-2 bg-surface text-foreground/70"
+                          : "border-stroke text-muted"
                     }`}
                   >
-                    <span aria-hidden="true" className={`flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold ${state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-white/20 text-white" : "bg-white/10 text-white/60"}`}>
+                    <span aria-hidden="true" className={`flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold ${state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-surface-3 text-foreground" : "bg-surface-2 text-muted"}`}>
                       {state === "done" ? "✓" : i + 1}
                     </span>
                     {label}
@@ -234,7 +234,7 @@ export default function ConnectPage() {
                 <fieldset className="space-y-2" disabled={!!busy}>
                   <legend className="mb-2 text-sm font-medium">Managed Pages</legend>
                   {discovered.map((page) => (
-                    <label key={page.page_id} className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg border border-white/10 px-3 py-2 text-sm">
+                    <label key={page.page_id} className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg border border-stroke px-3 py-2 text-sm">
                       <input type="checkbox" className="h-5 w-5 shrink-0" checked={selected.has(page.page_id)} onChange={(event) => {
                         const checked = event.target.checked;
                         setSelected((current) => {
@@ -260,9 +260,9 @@ export default function ConnectPage() {
             <button className="action action-primary" disabled={!!busy || !pageId.trim() || !pageToken.trim()}>{busy === "connect" ? "Connecting…" : "Connect Page"}</button>
           </form>
         )}
-        {status ? <p role="status" className="text-sm text-white/65">{status}</p> : null}
-        {error ? <p role="alert" className="break-words text-sm text-rose-200">{error}</p> : null}
-        <p className="text-xs text-white/55">Reconnect a Page with a replacement access token to update its saved credentials.</p>
+        {status ? <p role="status" className="text-sm text-muted">{status}</p> : null}
+        {error ? <p role="alert" className="break-words text-sm text-danger">{error}</p> : null}
+        <p className="text-xs text-muted-2">Reconnect a Page with a replacement access token to update its saved credentials.</p>
       </div>
     </div>
   );

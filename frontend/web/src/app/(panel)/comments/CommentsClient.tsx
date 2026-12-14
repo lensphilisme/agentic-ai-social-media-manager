@@ -96,15 +96,15 @@ function CommentCard({ comment, zone, onChange }: { comment: Comment; zone: stri
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 className="break-words font-medium">{comment.author || "Facebook user"}</h3>
-          <p className="mt-1 text-xs text-white/60">Post #{comment.post_id} · {formatWhen(comment.created_at, zone)}</p>
+          <p className="mt-1 text-xs text-muted">Post #{comment.post_id} · {formatWhen(comment.created_at, zone)}</p>
         </div>
         <span className="status-pill">{comment.reply_status} · {comment.sentiment || "unclassified"}</span>
       </div>
       <p className="whitespace-pre-wrap break-words text-sm">{comment.content}</p>
-      <p className="text-xs text-white/60">{comment.like_count} likes{comment.pinned ? " · pinned" : ""}</p>
-      {comment.reply_error ? <p className="break-words text-sm text-rose-200">{comment.reply_error}</p> : null}
+      <p className="text-xs text-muted">{comment.like_count} likes{comment.pinned ? " · pinned" : ""}</p>
+      {comment.reply_error ? <p className="break-words text-sm text-danger">{comment.reply_error}</p> : null}
       {comment.reply_status === "replying" && comment.reply_started_at ? (
-        <p role="status" className="text-xs text-white/60">Sending since {formatWhen(comment.reply_started_at, zone)}.</p>
+        <p role="status" className="text-xs text-muted">Sending since {formatWhen(comment.reply_started_at, zone)}.</p>
       ) : null}
       {editable.has(comment.reply_status) ? (
         <>
@@ -136,11 +136,11 @@ function CommentCard({ comment, zone, onChange }: { comment: Comment; zone: stri
           </div>
         </div>
       ) : null}
-      {comment.reply_status === "replied" ? <p className="whitespace-pre-wrap break-words text-sm text-white/65">Sent: {comment.approved_reply || comment.suggested_reply || "Reply delivered"}</p> : null}
-      {comment.reply_status === "skipped" ? <p className="text-sm text-white/65">This comment is ignored.</p> : null}
-      {busy ? <p role="status" className="text-sm text-white/65">{working}</p> : null}
-      {notice ? <p role="status" className="text-sm text-emerald-100">{notice}</p> : null}
-      {error ? <p role="alert" className="text-sm text-rose-200">{error}</p> : null}
+      {comment.reply_status === "replied" ? <p className="whitespace-pre-wrap break-words text-sm text-muted">Sent: {comment.approved_reply || comment.suggested_reply || "Reply delivered"}</p> : null}
+      {comment.reply_status === "skipped" ? <p className="text-sm text-muted">This comment is ignored.</p> : null}
+      {busy ? <p role="status" className="text-sm text-muted">{working}</p> : null}
+      {notice ? <p role="status" className="text-sm text-success">{notice}</p> : null}
+      {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
     </article>
   );
 }
@@ -201,14 +201,14 @@ export function CommentsClient({ zone, initialStatus }: { zone: string; initialS
         </select>
         <button className="action">Search</button>
       </form>
-      <p className="text-xs text-white/60">Times shown in {zone}.</p>
-      {error ? <p role="alert" className="panel text-sm text-rose-200">{error}</p> : null}
+      <p className="text-xs text-muted">Times shown in {zone}.</p>
+      {error ? <p role="alert" className="panel text-sm text-danger">{error}</p> : null}
       {loading ? <p role="status" className="panel text-sm">Loading comments…</p> : null}
       {!loading && !error && !rows.length ? <EmptyState icon="comment" title="No comments here" message="Comments on your published posts land in this inbox for review and replies. Try clearing the search or status filter." /> : null}
       {rows.map((comment) => <CommentCard comment={comment} zone={zone} key={comment.id} onChange={refresh} />)}
       <div className="flex items-center justify-between gap-3">
         <button className="action" disabled={!offset || loading} onClick={() => setOffset(Math.max(0, offset - pageSize))}>Previous</button>
-        <span className="text-xs text-white/60">Page {offset / pageSize + 1}</span>
+        <span className="text-xs text-muted">Page {offset / pageSize + 1}</span>
         <button className="action" disabled={rows.length < pageSize || loading} onClick={() => setOffset(offset + pageSize)}>Next</button>
       </div>
     </section>

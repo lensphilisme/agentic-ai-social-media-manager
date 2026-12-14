@@ -77,7 +77,7 @@ export function JobResult({ id }: { id: string }) {
 
   return (
     <section className="panel space-y-4" aria-label="Job result">
-      {error || job?.error ? <p role="alert" className="text-sm text-rose-200">{error || job?.error}</p> : null}
+      {error || job?.error ? <p role="alert" className="text-sm text-danger">{error || job?.error}</p> : null}
       {!job && !error ? <p role="status" className="text-sm">Loading job…</p> : null}
       {job ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -86,11 +86,11 @@ export function JobResult({ id }: { id: string }) {
         </div>
       ) : null}
       {job?.status === "queued" ? <button className="action" onClick={() => void cancel()} disabled={busy}>Cancel queued job</button> : null}
-      {job?.status === "running" ? <p className="text-sm text-white/70">The provider has started processing this job.</p> : null}
+      {job?.status === "running" ? <p className="text-sm text-foreground/70">The provider has started processing this job.</p> : null}
       {job?.result ? (
         <>
           <MediaPreview urls={mediaUrls(job.result)} caption="Generation result" />
-          <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-black/30 p-3 text-sm">{resultText(job.result)}</pre>
+          <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all rounded-xl bg-inset-2 p-3 text-sm">{resultText(job.result)}</pre>
           <button className="action" onClick={download}>Download result</button>
         </>
       ) : null}

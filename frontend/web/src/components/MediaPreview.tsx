@@ -9,7 +9,7 @@ export function MediaPreview({ urls, caption = "Post preview" }: { urls: (string
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       {images.map((url, index) => (
-        <figure key={index + ":" + url} className="min-w-0 overflow-hidden rounded-xl border border-white/10 bg-black/20">
+        <figure key={index + ":" + url} className="min-w-0 overflow-hidden rounded-xl border border-stroke bg-inset">
           <div className="aspect-[4/3]">
             <Image
               src={mediaPreviewUrl(url)}
@@ -20,7 +20,7 @@ export function MediaPreview({ urls, caption = "Post preview" }: { urls: (string
               alt={images.length > 1 ? caption + " · slide " + (index + 1) : caption}
             />
           </div>
-          {images.length > 1 ? <figcaption className="p-2 text-xs text-white/60">Slide {index + 1} of {images.length}</figcaption> : null}
+          {images.length > 1 ? <figcaption className="p-2 text-xs text-muted">Slide {index + 1} of {images.length}</figcaption> : null}
         </figure>
       ))}
     </div>

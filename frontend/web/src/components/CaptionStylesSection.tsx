@@ -36,18 +36,18 @@ export function CaptionStylesSection() {
   return (
     <section className="space-y-4">
       <h2 className="text-lg font-semibold">Caption styles</h2>
-      <p className="text-sm text-white/65">
+      <p className="text-sm text-muted">
         Captions on a video template have their own stroke colour, highlight colour and font. The AI
         picks them by default — change any of them here and your choice wins for that influencer.
         Gradients work for the fill and the stroke.
       </p>
       {error ? (
-        <p role="alert" className="panel text-sm text-rose-200">
+        <p role="alert" className="panel text-sm text-danger">
           {error}
         </p>
       ) : null}
       <label className="block max-w-md text-sm">
-        <span className="text-white/80">Influencer</span>
+        <span className="text-foreground/80">Influencer</span>
         <select
           className="field mt-1"
           value={selectedId ?? ""}
@@ -62,8 +62,8 @@ export function CaptionStylesSection() {
         </select>
       </label>
       {selected ? (
-        <p className="text-sm text-white/60">
-          Editing caption styles for <strong className="text-white/85">{selected.name}</strong>.
+        <p className="text-sm text-muted">
+          Editing caption styles for <strong className="text-foreground/85">{selected.name}</strong>.
         </p>
       ) : null}
       <CaptionStylesPanel influencerId={selectedId} />

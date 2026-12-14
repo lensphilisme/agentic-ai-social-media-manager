@@ -39,36 +39,36 @@ export default function PrivacyPage() {
         <LegalList
           items={[
             <>
-              <strong className="text-white">Account information:</strong> the email address you
+              <strong className="text-foreground">Account information:</strong> the email address you
               register with and a securely hashed version of your password. We never store your
               password in plain text. If you enable two-step verification, we also store the
               related authenticator secret and hashed recovery codes.
             </>,
             <>
-              <strong className="text-white">Connected Page and Instagram information:</strong>{" "}
+              <strong className="text-foreground">Connected Page and Instagram information:</strong>{" "}
               the identifiers and names of the Facebook Pages you connect, and of any Instagram
               professional accounts linked to those Pages, so the app can show you which accounts
               it manages.
             </>,
             <>
-              <strong className="text-white">Meta access tokens:</strong> the access tokens Meta
+              <strong className="text-foreground">Meta access tokens:</strong> the access tokens Meta
               issues when you connect a Page or Instagram account. These tokens let the app
               publish and read data on your behalf, as you direct. They are stored encrypted (see
               “Storage and security” below).
             </>,
             <>
-              <strong className="text-white">Content you create:</strong> posts, captions,
+              <strong className="text-foreground">Content you create:</strong> posts, captions,
               images, videos, schedules, agent/influencer settings, templates, and other content
               you create, upload, generate, or schedule in the app.
             </>,
             <>
-              <strong className="text-white">Engagement and analytics data:</strong> comments,
+              <strong className="text-foreground">Engagement and analytics data:</strong> comments,
               reactions, impressions, reach, follower counts, and similar performance data that
               we fetch from Meta’s APIs for the Pages and Instagram accounts you connect, so we
               can display analytics and help you manage comments.
             </>,
             <>
-              <strong className="text-white">Session and technical data:</strong> session
+              <strong className="text-foreground">Session and technical data:</strong> session
               identifiers, sign-in and security events, and basic technical information (such as
               browser type and IP address) needed to operate the app securely and diagnose
               problems.
@@ -112,18 +112,18 @@ export default function PrivacyPage() {
         <LegalList
           items={[
             <>
-              <strong className="text-white">Meta Platforms:</strong> Facebook and Instagram.
+              <strong className="text-foreground">Meta Platforms:</strong> Facebook and Instagram.
               When you connect an account, data flows between the app and Meta’s APIs as needed
               to publish content, read comments, and fetch analytics. Meta’s handling of your
               data is governed by Meta’s own privacy policy and terms.
             </>,
             <>
-              <strong className="text-white">Hosting and database providers:</strong> the
+              <strong className="text-foreground">Hosting and database providers:</strong> the
               providers that host the app, its database, and any stored media. They process data
               only to provide that infrastructure to us.
             </>,
             <>
-              <strong className="text-white">AI providers:</strong> where AI features are used to
+              <strong className="text-foreground">AI providers:</strong> where AI features are used to
               help draft or generate content at your request, the prompts and content you submit
               for generation may be processed by the AI provider that powers that feature.
             </>,

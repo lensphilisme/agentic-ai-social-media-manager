@@ -30,10 +30,10 @@ export function MotionTemplateCard({
           <img
             src={thumbnail}
             alt={`${title} — real frame from a render`}
-            className={`mx-auto aspect-[9/16] rounded-xl border border-white/10 object-cover transition-all ${open ? "w-64" : "w-48"}`}
+            className={`mx-auto aspect-[9/16] rounded-xl border border-stroke object-cover transition-all ${open ? "w-64" : "w-48"}`}
           />
         ) : (
-          <div className="rounded-xl border border-white/10 p-6 text-sm text-white/60">
+          <div className="rounded-xl border border-stroke p-6 text-sm text-muted">
             Thumbnail unavailable — no render yet for this template
           </div>
         )}
@@ -43,13 +43,13 @@ export function MotionTemplateCard({
             <span className="status-pill">{kind === "film" ? "Film" : "Motifs"}</span>
           ) : null}
         </span>
-        <span className={`mt-1 block text-sm text-white/65 ${open ? "" : "line-clamp-3"}`}>{clean}</span>
-        <span className="mt-2 block text-xs font-medium text-emerald-200/90">
+        <span className={`mt-1 block text-sm text-muted ${open ? "" : "line-clamp-3"}`}>{clean}</span>
+        <span className="mt-2 block text-xs font-medium text-success">
           {open ? "Hide details ▴" : "View details ▾"}
         </span>
       </button>
       {open ? (
-        <div className="space-y-2 border-t border-white/10 pt-3 text-sm text-white/65">
+        <div className="space-y-2 border-t border-stroke pt-3 text-sm text-muted">
           <p>
             Rendered locally from a script — no AI video model involved. The frame above is from
             this template&apos;s own render.

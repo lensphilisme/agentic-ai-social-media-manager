@@ -42,19 +42,19 @@ export function EmptyState({
       className={
         compact
           ? "flex flex-col items-center gap-2 px-4 py-8 text-center"
-          : "flex flex-col items-center gap-2 rounded-2xl border border-dashed border-white/15 bg-white/[0.03] px-6 py-10 text-center"
+          : "flex flex-col items-center gap-2 rounded-2xl border border-dashed border-stroke-2 bg-white/[0.03] px-6 py-10 text-center"
       }
     >
       <span
         aria-hidden="true"
-        className="flex h-11 w-11 items-center justify-center rounded-full border border-white/10 bg-white/5 text-emerald-300"
+        className="flex h-11 w-11 items-center justify-center rounded-full border border-stroke bg-surface text-success"
       >
         <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
           {ICONS[icon] ?? ICONS.inbox}
         </svg>
       </span>
-      <p className="font-medium text-white/85">{title}</p>
-      {message ? <p className="max-w-md text-sm text-white/65">{message}</p> : null}
+      <p className="font-medium text-foreground/85">{title}</p>
+      {message ? <p className="max-w-md text-sm text-muted">{message}</p> : null}
       {ctaHref && ctaLabel ? (
         <Link href={ctaHref} className="action action-primary mt-2">
           {ctaLabel}

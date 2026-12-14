@@ -52,8 +52,8 @@ function EventCard({ entry, zone, action }: { entry: Entry; zone: string; action
         <h3 className="break-words font-medium">{entry.label.replaceAll("_", " ")}</h3>
         <span className="status-pill">{entry.status}</span>
       </div>
-      {entry.detail ? <p className="break-words text-sm text-white/65">{entry.detail}</p> : null}
-      {context ? <p className="text-xs text-white/60">{context}</p> : null}
+      {entry.detail ? <p className="break-words text-sm text-muted">{entry.detail}</p> : null}
+      {context ? <p className="text-xs text-muted">{context}</p> : null}
       {link || action ? (
         <div className="flex flex-wrap gap-2">
           {link ? <Link className="action" href={link.href}>{link.label}</Link> : null}
@@ -200,11 +200,11 @@ export function ActivityClient({ zone }: { zone: string }) {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-xs text-white/60">Times shown in {zone}.</p>
+        <p className="text-xs text-muted">Times shown in {zone}.</p>
         <button className="action" disabled={loading} onClick={() => void load()}>Refresh</button>
       </div>
-      {error ? <p role="alert" className="panel text-sm text-rose-200">{error}</p> : null}
-      {notice ? <p role="status" className="text-sm text-emerald-100">{notice}</p> : null}
+      {error ? <p role="alert" className="panel text-sm text-danger">{error}</p> : null}
+      {notice ? <p role="status" className="text-sm text-success">{notice}</p> : null}
       <form className="panel space-y-3" aria-labelledby="activity-filters-heading" onSubmit={(event) => {
         event.preventDefault();
         applyFilters();
@@ -248,7 +248,7 @@ export function ActivityClient({ zone }: { zone: string }) {
             setError("");
           }}>Clear filters</button>
         </div>
-        <p className="text-xs text-white/60">Recommendations and exports use the selected Page and agent.</p>
+        <p className="text-xs text-muted">Recommendations and exports use the selected Page and agent.</p>
       </form>
       <section aria-labelledby="alerts-heading" className="space-y-3">
         <h2 id="alerts-heading" className="text-lg font-semibold">Needs attention</h2>
@@ -256,16 +256,16 @@ export function ActivityClient({ zone }: { zone: string }) {
           <EventCard key={entry.id} entry={entry} zone={zone} action={
             <button className="action" disabled={acknowledging !== null} onClick={() => void acknowledge(entry.id)}>Acknowledge alert</button>
           } />
-        )) : loading ? <p role="status" className="panel text-sm text-white/65">Loading alerts…</p> : <EmptyState compact icon="check" title="All clear" message="No unacknowledged alerts. Failures and delivery problems will show up here." />}
+        )) : loading ? <p role="status" className="panel text-sm text-muted">Loading alerts…</p> : <EmptyState compact icon="check" title="All clear" message="No unacknowledged alerts. Failures and delivery problems will show up here." />}
       </section>
       <section aria-labelledby="activity-heading" className="space-y-3">
         <h2 id="activity-heading" className="text-lg font-semibold">Recent activity</h2>
         {items.length ? <ol className="space-y-3">
           {items.map((entry) => <li key={entry.id}><EventCard entry={entry} zone={zone} /></li>)}
-        </ol> : loading ? <p role="status" className="panel text-sm text-white/65">Loading activity…</p> : <EmptyState icon="activity" title="No activity yet" message="Posts, replies and deliveries will be recorded here once an agent starts running." ctaHref="/agents" ctaLabel="View agents" />}
+        </ol> : loading ? <p role="status" className="panel text-sm text-muted">Loading activity…</p> : <EmptyState icon="activity" title="No activity yet" message="Posts, replies and deliveries will be recorded here once an agent starts running." ctaHref="/agents" ctaLabel="View agents" />}
         <div className="flex justify-between gap-3">
           <button className="action" disabled={!offset || loading} onClick={() => setOffset(Math.max(0, offset - pageSize))}>Previous</button>
-          <span className="self-center text-xs text-white/60">Page {offset / pageSize + 1}</span>
+          <span className="self-center text-xs text-muted">Page {offset / pageSize + 1}</span>
           <button className="action" disabled={items.length < pageSize || loading} onClick={() => setOffset(offset + pageSize)}>Next</button>
         </div>
       </section>
@@ -275,8 +275,8 @@ export function ActivityClient({ zone }: { zone: string }) {
           {recommendations.map((item) => (
             <article className="panel" key={item.content_type}>
               <h3 className="font-medium">{item.content_type.replaceAll("_", " ")}</h3>
-              <p className="mt-2 text-sm text-white/65">{item.recommendation}</p>
-              <p className="mt-2 text-xs text-white/55">{item.sample_size} measured posts in the past {recommendationDays} days · {(item.avg_engagement_rate * 100).toFixed(2)}% average engagement</p>
+              <p className="mt-2 text-sm text-muted">{item.recommendation}</p>
+              <p className="mt-2 text-xs text-muted-2">{item.sample_size} measured posts in the past {recommendationDays} days · {(item.avg_engagement_rate * 100).toFixed(2)}% average engagement</p>
             </article>
           ))}
         </div> : <EmptyState compact icon="chart" title="Not enough data yet" message={`Recommendations need three measured posts per format in the past ${recommendationDays} days.`} />}
@@ -286,7 +286,7 @@ export function ActivityClient({ zone }: { zone: string }) {
         void exportCsv();
       }}>
         <h2 id="export-heading" className="font-semibold">Export performance</h2>
-        <p className="text-xs text-white/60">The CSV includes filters, times in {zone}, and definitions for the latest stored metrics. Engagement rate is stored as a ratio.</p>
+        <p className="text-xs text-muted">The CSV includes filters, times in {zone}, and definitions for the latest stored metrics. Engagement rate is stored as a ratio.</p>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-sm">From date<input className="field mt-1" type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
           <label className="text-sm">Through date<input className="field mt-1" type="date" value={through} onChange={(event) => setThrough(event.target.value)} /></label>

@@ -191,7 +191,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
       <WizardProgress steps={STEPS} current={step} furthest={furthest} onStep={goTo} />
       {!pages.length ? (
         <div className="panel flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-amber-200/90">
+          <p className="text-sm text-warning">
             No Facebook Page is connected yet. An influencer needs at least one Page to feed,
             so connect a Page before you can finish this wizard.
           </p>
@@ -199,7 +199,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
         </div>
       ) : null}
       {error ? (
-        <p ref={errorRef} role="alert" className="panel scroll-mt-24 border-rose-400/40 bg-rose-400/10 text-sm text-rose-100">
+        <p ref={errorRef} role="alert" className="panel scroll-mt-24 border-rose-400/40 bg-rose-400/10 text-sm text-danger">
           {error}
         </p>
       ) : null}
@@ -207,7 +207,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
       {step === 0 ? (
         <section className="panel space-y-4">
           <h2 className="font-semibold">Identity</h2>
-          <p className="text-sm text-white/65">
+          <p className="text-sm text-muted">
             The influencer runs itself once it has pages: it picks topics in its niche, drafts,
             passes the judge, and adapts each post to every selected channel.
           </p>
@@ -249,13 +249,13 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
           <h2 className="font-semibold">Niche</h2>
           <div>
             <span className="text-sm font-medium">Niche — pick one from the bank</span>
-            <p className="mt-1 text-sm text-white/60">
+            <p className="mt-1 text-sm text-muted">
               You choose the niche; the system never picks one for you. Picking a niche sets the
               influencer&apos;s pacing and caption style. Leave it blank for no niche (global defaults).
             </p>
             {nichesError ? (
               <div className="mt-2 flex flex-wrap items-center gap-3">
-                <p role="alert" className="text-sm text-rose-200">{nichesError}</p>
+                <p role="alert" className="text-sm text-danger">{nichesError}</p>
                 <button type="button" className="action" onClick={loadNiches} disabled={nichesLoading}>
                   {nichesLoading ? "Retrying…" : "Retry"}
                 </button>
@@ -277,11 +277,11 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
                     aria-selected={selectedNiche === ""}
                     onClick={() => setSelectedNiche("")}
                     className={`block w-full rounded-lg border p-3 text-left text-sm ${
-                      selectedNiche === "" ? "border-emerald-400/70 bg-emerald-400/10" : "border-white/10 bg-white/[0.03]"
+                      selectedNiche === "" ? "border-emerald-400/70 bg-emerald-400/10" : "border-stroke bg-white/[0.03]"
                     }`}
                   >
                     <span className="font-medium">No niche</span>
-                    <span className="mt-0.5 block text-white/60">Global defaults: payoff every 5s, chapter every 120s, bold captions.</span>
+                    <span className="mt-0.5 block text-muted">Global defaults: payoff every 5s, chapter every 120s, bold captions.</span>
                   </button>
                   {filteredNiches.map((n) => (
                     <button
@@ -291,33 +291,33 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
                       aria-selected={selectedNiche === n.id}
                       onClick={() => setSelectedNiche(n.id)}
                       className={`block w-full rounded-lg border p-3 text-left text-sm ${
-                        selectedNiche === n.id ? "border-emerald-400/70 bg-emerald-400/10" : "border-white/10 bg-white/[0.03]"
+                        selectedNiche === n.id ? "border-emerald-400/70 bg-emerald-400/10" : "border-stroke bg-white/[0.03]"
                       }`}
                     >
                       <span className="flex flex-wrap items-baseline justify-between gap-2">
                         <span className="font-medium">{n.name}</span>
-                        <span className="text-xs text-white/60">
+                        <span className="text-xs text-muted">
                           payoff {n.payoff_interval_s}s · chapter {n.chapter_rhythm_s}s · {n.caption_label}
                         </span>
                       </span>
-                      <span className="mt-0.5 block text-white/60">{n.description}</span>
-                      <span className="mt-1 block text-xs text-white/60">
+                      <span className="mt-0.5 block text-muted">{n.description}</span>
+                      <span className="mt-1 block text-xs text-muted">
                         Formats: {n.formats.join(", ")} · Hook: {n.hook_style} · {n.difficulty}
                         {n.example_creators.length ? ` · e.g. ${n.example_creators.join(", ")}` : ""}
                       </span>
                     </button>
                   ))}
                   {!filteredNiches.length && niches.length ? (
-                    <p className="text-sm text-white/60">No niches match that search.</p>
+                    <p className="text-sm text-muted">No niches match that search.</p>
                   ) : null}
-                  {nichesLoading && !niches.length ? <p className="text-sm text-white/60">Loading niches…</p> : null}
+                  {nichesLoading && !niches.length ? <p className="text-sm text-muted">Loading niches…</p> : null}
                 </div>
                 {chosenNiche ? (
-                  <p className="text-sm text-white/60">
-                    Selected: <strong className="text-white/85">{chosenNiche.name}</strong> — {chosenNiche.difficulty_note}
+                  <p className="text-sm text-muted">
+                    Selected: <strong className="text-foreground/85">{chosenNiche.name}</strong> — {chosenNiche.difficulty_note}
                   </p>
                 ) : null}
-                <button type="button" className="text-sm text-emerald-300 underline" onClick={() => setCustomMode(true)}>
+                <button type="button" className="text-sm text-success underline" onClick={() => setCustomMode(true)}>
                   Use a custom niche instead
                 </button>
               </div>
@@ -332,13 +332,13 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
                     placeholder="space news"
                   />
                 </label>
-                <p className="text-sm text-amber-200/80">
+                <p className="text-sm text-warning">
                   Unresearched custom niche — uses the global defaults (payoff 5s, chapter 120s,
                   bold captions) because no research backs its pacing.
                 </p>
                 <button
                   type="button"
-                  className="text-sm text-emerald-300 underline"
+                  className="text-sm text-success underline"
                   onClick={() => {
                     setCustomMode(false);
                     setCustomNiche("");
@@ -355,7 +355,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
       {step === 2 ? (
         <section className="panel space-y-4">
           <h2 className="font-semibold">Pages it feeds</h2>
-          <p className="text-sm text-white/60">The first selected page is the primary page. The same brand can appear on several channels.</p>
+          <p className="text-sm text-muted">The first selected page is the primary page. The same brand can appear on several channels.</p>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {pages.map((p) => (
               <label key={p.id} className="flex min-h-11 items-center gap-3 text-sm">
@@ -370,7 +370,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
           </div>
           {!pages.length ? (
             <div className="space-y-3">
-              <p className="text-sm text-white/65">
+              <p className="text-sm text-muted">
                 No Facebook Page is connected yet — connect one first, then come back and pick it here.
               </p>
               <a href="/pages/connect" className="action action-primary inline-flex">Connect a Page</a>
@@ -382,7 +382,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
       {step === 3 ? (
         <section className="panel space-y-4">
           <h2 className="font-semibold">Preferred templates</h2>
-          <p className="text-sm text-white/60">The AI picks the first preferred template that fits the channel form. Leave all unchecked for the defaults.</p>
+          <p className="text-sm text-muted">The AI picks the first preferred template that fits the channel form. Leave all unchecked for the defaults.</p>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {templates.map((t) => (
               <label key={t.id} className="flex min-h-11 items-center gap-3 text-sm">
@@ -401,38 +401,38 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
       {step === 4 ? (
         <section className="panel space-y-4">
           <h2 className="font-semibold">Review &amp; create</h2>
-          <p className="text-sm text-white/60">Check everything below. Go back to any step to change it — nothing is lost.</p>
+          <p className="text-sm text-muted">Check everything below. Go back to any step to change it — nothing is lost.</p>
           <dl className="grid gap-x-8 gap-y-3 text-sm lg:grid-cols-2">
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/60">Name</dt>
+              <dt className="w-32 shrink-0 text-muted">Name</dt>
               <dd>{name.trim() || "—"}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/60">Handle</dt>
+              <dt className="w-32 shrink-0 text-muted">Handle</dt>
               <dd>{username.trim() || "—"}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/60">Adjectives</dt>
+              <dt className="w-32 shrink-0 text-muted">Adjectives</dt>
               <dd>{adjectives.trim() || "—"}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/60">Description</dt>
+              <dt className="w-32 shrink-0 text-muted">Description</dt>
               <dd>{description.trim() || "—"}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/60">Posts per day</dt>
+              <dt className="w-32 shrink-0 text-muted">Posts per day</dt>
               <dd>{frequency}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/60">Niche</dt>
+              <dt className="w-32 shrink-0 text-muted">Niche</dt>
               <dd>{nicheSummary}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/60">Pages</dt>
+              <dt className="w-32 shrink-0 text-muted">Pages</dt>
               <dd>{pageSummary}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/60">Templates</dt>
+              <dt className="w-32 shrink-0 text-muted">Templates</dt>
               <dd>{templateSummary}</dd>
             </div>
           </dl>
@@ -440,7 +440,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
       ) : null}
 
       {step === 2 && !selectedPages.length ? (
-        <p className="text-sm text-white/60">
+        <p className="text-sm text-muted">
           {pages.length
             ? "Select at least one page above to continue."
             : "Connect a Page above to continue — there is nothing to select yet."}

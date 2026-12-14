@@ -109,12 +109,12 @@ function ColourField({
   const swatchValue = valid ? normaliseHex(value) : "#FFFFFF";
   return (
     <label className="block min-w-0 text-sm">
-      <span className="text-white/70">{label}</span>
+      <span className="text-foreground/70">{label}</span>
       <span className="mt-1 flex items-center gap-2">
         <input
           type="color"
           aria-label={`${label} colour picker`}
-          className="h-11 w-12 shrink-0 cursor-pointer rounded-lg border border-white/15 bg-transparent p-1"
+          className="h-11 w-12 shrink-0 cursor-pointer rounded-lg border border-stroke-2 bg-transparent p-1"
           value={swatchValue}
           disabled={disabled}
           onChange={(e) => onChange(e.target.value.toUpperCase())}
@@ -132,7 +132,7 @@ function ColourField({
           }}
         />
       </span>
-      {!valid ? <span className="mt-1 block text-xs text-amber-200/80">Use a #RRGGBB colour.</span> : null}
+      {!valid ? <span className="mt-1 block text-xs text-warning">Use a #RRGGBB colour.</span> : null}
     </label>
   );
 }
@@ -149,7 +149,7 @@ function GradientFields({
   disabled?: boolean;
 }) {
   return (
-    <div className="space-y-3 rounded-xl border border-white/10 bg-black/20 p-3">
+    <div className="space-y-3 rounded-xl border border-stroke bg-inset p-3">
       <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm">
         <input
           type="checkbox"
@@ -166,7 +166,7 @@ function GradientFields({
             <ColourField label="To" value={value.color2} onChange={(color2) => onChange({ ...value, color2 })} disabled={disabled} />
           </div>
           <label className="block text-sm">
-            <span className="text-white/70">Direction</span>
+            <span className="text-foreground/70">Direction</span>
             <select
               className="field mt-1"
               value={value.direction}
@@ -403,7 +403,7 @@ export function CaptionStyleEditor({
           <span className="status-pill font-mono">{captionTemplate}</span>
         </span>
       </div>
-      <p className="text-sm text-white/65">
+      <p className="text-sm text-muted">
         Template default: {defaultStyle.font}
         {defaultStyle.all_caps ? ", all caps" : ""} · fill {defaultStyle.fill ?? "—"} · stroke{" "}
         {defaultStyle.stroke ?? "—"} {defaultStyle.stroke_width}px · highlight{" "}
@@ -412,39 +412,39 @@ export function CaptionStyleEditor({
 
       <div className="grid gap-5 md:grid-cols-[300px_minmax(0,1fr)]">
         <section className="space-y-2">
-          <h4 className="text-sm font-medium text-white/80">Live preview</h4>
-          <div className="relative mx-auto aspect-[9/16] w-full max-w-[280px] overflow-hidden rounded-xl border border-white/10 bg-black/40">
+          <h4 className="text-sm font-medium text-foreground/80">Live preview</h4>
+          <div className="relative mx-auto aspect-[9/16] w-full max-w-[280px] overflow-hidden rounded-xl border border-stroke bg-[#111318]">
             {previewUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={previewUrl} alt={`Caption preview for ${templateName}`} className="h-full w-full object-cover" />
             ) : (
-              <div className="flex h-full items-center justify-center p-4 text-center text-sm text-white/60">
+              <div className="flex h-full items-center justify-center p-4 text-center text-sm text-white/70">
                 {previewError ? "Preview unavailable." : "Loading preview…"}
               </div>
             )}
             {previewLoading && previewUrl ? (
-              <span className="absolute right-2 top-2 rounded-full bg-black/70 px-2 py-1 text-xs text-white/80">
+              <span className="absolute right-2 top-2 rounded-full bg-black/70 px-2 py-1 text-xs text-white/85">
                 Updating…
               </span>
             ) : null}
           </div>
           {previewError ? (
-            <p role="alert" className="text-sm text-rose-200">
+            <p role="alert" className="text-sm text-danger">
               {previewError}
             </p>
           ) : null}
-          <p className="text-xs text-white/60">Real caption text, rendered in the style being edited.</p>
+          <p className="text-xs text-muted">Real caption text, rendered in the style being edited.</p>
         </section>
 
         <section className={`min-w-0 space-y-5 ${disabled ? "opacity-60" : ""}`} aria-disabled={disabled || undefined}>
           {disabled ? (
-            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-200/90">
+            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-warning">
               Preview only — these controls are locked. Select an influencer above to edit and
               save caption styles for them.
             </div>
           ) : null}
           <div className="space-y-2">
-            <span className="text-sm font-medium text-white/80">Font</span>
+            <span className="text-sm font-medium text-foreground/80">Font</span>
             <div className="relative">
               <button
                 type="button"
@@ -457,7 +457,7 @@ export function CaptionStyleEditor({
                 <span className="min-w-0 truncate" style={{ fontFamily: `'${chosenFontFamily}', sans-serif` }}>
                   {draft.fontFamily ?? `AI default — ${defaultStyle.font}`}
                 </span>
-                <span aria-hidden="true" className="shrink-0 text-white/60">
+                <span aria-hidden="true" className="shrink-0 text-muted">
                   {fontOpen ? "▴" : "▾"}
                 </span>
               </button>
@@ -474,13 +474,13 @@ export function CaptionStyleEditor({
                   <div
                     role="listbox"
                     aria-label="Caption fonts"
-                    className="absolute z-10 mt-1 max-h-64 w-full overflow-y-auto rounded-xl border border-white/15 bg-[#14181d] p-1 shadow-xl"
+                    className="absolute z-10 mt-1 max-h-64 w-full overflow-y-auto rounded-xl border border-stroke-2 bg-popover p-1 shadow-xl"
                   >
                   <button
                     type="button"
                     role="option"
                     aria-selected={draft.fontFamily === null}
-                    className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-white/10"
+                    className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-surface-2"
                     onClick={() => {
                       set("fontFamily", null);
                       setFontOpen(false);
@@ -496,8 +496,8 @@ export function CaptionStyleEditor({
                       type="button"
                       role="option"
                       aria-selected={draft.fontFamily === f.family}
-                      className={`block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-white/10 ${
-                        draft.fontFamily === f.family ? "bg-emerald-400/10 text-emerald-100" : ""
+                      className={`block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-surface-2 ${
+                        draft.fontFamily === f.family ? "bg-emerald-400/10 text-success" : ""
                       }`}
                       onClick={() => {
                         set("fontFamily", f.family);
@@ -513,18 +513,18 @@ export function CaptionStyleEditor({
               ) : null}
             </div>
             {fontsError ? (
-              <p role="alert" className="text-sm text-rose-200">
+              <p role="alert" className="text-sm text-danger">
                 {fontsError}
               </p>
             ) : null}
-            <p className="break-words text-base leading-snug text-white/85" style={sampleStyle}>
+            <p className="break-words text-base leading-snug text-foreground/85" style={sampleStyle}>
               {SAMPLE_CAPTION_TEXT}
             </p>
-            <p className="text-xs text-white/60">Sample line in the chosen font.</p>
+            <p className="text-xs text-muted">Sample line in the chosen font.</p>
 
-            <div className="space-y-2 rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="space-y-2 rounded-xl border border-stroke bg-inset p-3">
               <label className="block text-sm">
-                <span className="text-white/70">Add a Google Font</span>
+                <span className="text-foreground/70">Add a Google Font</span>
                 <span className="mt-1 flex gap-2">
                   <input
                     className="field min-w-0 flex-1"
@@ -544,14 +544,14 @@ export function CaptionStyleEditor({
                   </button>
                 </span>
               </label>
-              <p className="text-xs text-white/60">Only free (OFL-licensed) Google Fonts are accepted.</p>
+              <p className="text-xs text-muted">Only free (OFL-licensed) Google Fonts are accepted.</p>
               {addFontMessage ? (
-                <p role="status" className="text-sm text-emerald-100">
+                <p role="status" className="text-sm text-success">
                   {addFontMessage}
                 </p>
               ) : null}
               {addFontError ? (
-                <p role="alert" className="text-sm text-rose-200">
+                <p role="alert" className="text-sm text-danger">
                   {addFontError}
                 </p>
               ) : null}
@@ -559,7 +559,7 @@ export function CaptionStyleEditor({
           </div>
 
           <label className="block text-sm">
-            <span className="flex justify-between text-white/80">
+            <span className="flex justify-between text-foreground/80">
               <span>Size</span>
               <span className="font-mono">{Math.round(draft.sizeScale * 100)}%</span>
             </span>
@@ -574,7 +574,7 @@ export function CaptionStyleEditor({
               className="mt-2 w-full disabled:cursor-not-allowed disabled:opacity-40"
               onChange={(e) => set("sizeScale", Number(e.target.value))}
             />
-            <span className="mt-0.5 flex justify-between text-xs text-white/60">
+            <span className="mt-0.5 flex justify-between text-xs text-muted">
               <span>50%</span>
               <span>100% (template size)</span>
               <span>200%</span>
@@ -590,7 +590,7 @@ export function CaptionStyleEditor({
               disabled={disabled}
             />
           </div>
-          <p className="text-xs text-white/60">
+          <p className="text-xs text-muted">
             The highlight colour is the keyword word the engine picks each beat — changeable here even though the AI
             picks the word.
           </p>
@@ -598,7 +598,7 @@ export function CaptionStyleEditor({
           <div className="space-y-3">
             <ColourField label="Stroke colour" value={draft.stroke} onChange={(stroke) => set("stroke", stroke)} disabled={disabled} />
             <label className="block text-sm">
-              <span className="flex justify-between text-white/80">
+              <span className="flex justify-between text-foreground/80">
                 <span>Stroke width</span>
                 <span className="font-mono">{draft.strokeWidth}px</span>
               </span>
@@ -613,7 +613,7 @@ export function CaptionStyleEditor({
                 className="mt-2 w-full disabled:cursor-not-allowed disabled:opacity-40"
                 onChange={(e) => set("strokeWidth", Number(e.target.value))}
               />
-              <span className="mt-0.5 flex justify-between text-xs text-white/60">
+              <span className="mt-0.5 flex justify-between text-xs text-muted">
                 <span>0px</span>
                 <span>12px</span>
               </span>
@@ -634,17 +634,17 @@ export function CaptionStyleEditor({
           />
 
           {saveError ? (
-            <p role="alert" className="panel text-sm text-rose-200">
+            <p role="alert" className="panel text-sm text-danger">
               {saveError}
             </p>
           ) : null}
           {savedNote ? (
-            <p role="status" className="panel text-sm text-emerald-100">
+            <p role="status" className="panel text-sm text-success">
               {savedNote}
             </p>
           ) : null}
           {!disabled ? (
-            <div className="sticky bottom-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+0.5rem)] z-10 flex flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-[#101924]/95 p-2 backdrop-blur md:bottom-3 md:gap-3 md:p-3">
+            <div className="sticky bottom-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+0.5rem)] z-10 flex flex-wrap items-center gap-2 rounded-xl border border-stroke bg-bar p-2 backdrop-blur md:bottom-3 md:gap-3 md:p-3">
               <button type="button" className="action action-primary" disabled={!dirty || busy !== ""} onClick={() => void save()}>
                 {busy === "save" ? "Saving…" : "Save style"}
               </button>

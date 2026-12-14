@@ -249,16 +249,16 @@ export function TopicsClient() {
 
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-[420px_1fr]">
-      <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
-        <div className="text-sm text-white/65">Topic Sources</div>
+      <div className="rounded-2xl border border-stroke bg-surface p-5">
+        <div className="text-sm text-muted">Topic Sources</div>
 
         <div className="mt-4 space-y-3">
-          <label className="block text-xs text-white/60">
+          <label className="block text-xs text-muted">
             Agent
             <select
               value={agentId}
               onChange={(e) => setAgentId(e.target.value)}
-              className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+              className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
             >
               {agents.map((a) => (
                 <option key={a.id} value={String(a.id)}>
@@ -270,7 +270,7 @@ export function TopicsClient() {
           </label>
 
           {agents.length === 0 ? (
-            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-200/90">
+            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-warning">
               No agent exists yet — topics belong to an agent.{" "}
               <a href="/agents/new" className="underline">Create an agent</a> first.
             </div>
@@ -284,21 +284,21 @@ export function TopicsClient() {
                 id: "seed",
                 label: "Seed topics",
                 content: (
-          <div className="rounded-xl border border-white/10 bg-black/20 p-3">
-            <div className="text-xs text-white/60">Seed topics (one per line)</div>
+          <div className="rounded-xl border border-stroke bg-inset p-3">
+            <div className="text-xs text-muted">Seed topics (one per line)</div>
             <textarea
               placeholder={"One topic per line, e.g.\nRisk management basics\nPosition sizing 101"}
               value={seedText}
               onChange={(e) => setSeedText(e.target.value)}
               rows={6}
-              className="mt-2 w-full resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+              className="mt-2 w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
             />
             <button
               type="button"
               onClick={seedTopics}
               disabled={loading || !agentId || !seedText.trim()}
               title={!agentId ? "Create an agent first" : !seedText.trim() ? "Type at least one topic" : undefined}
-              className="mt-3 w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium text-white/85 hover:bg-white/10 disabled:opacity-60"
+              className="mt-3 w-full rounded-xl border border-stroke bg-surface px-4 py-2 text-sm font-medium text-foreground/85 hover:bg-surface-2 disabled:opacity-60"
             >
               Seed Topics
             </button>
@@ -309,20 +309,20 @@ export function TopicsClient() {
                 id: "rss",
                 label: "RSS feed",
                 content: (
-          <div className="rounded-xl border border-white/10 bg-black/20 p-3">
-            <div className="text-xs text-white/60">RSS feed URL</div>
+          <div className="rounded-xl border border-stroke bg-inset p-3">
+            <div className="text-xs text-muted">RSS feed URL</div>
             <input
               placeholder="https://example.com/feed.xml"
               value={rssUrl}
               onChange={(e) => setRssUrl(e.target.value)}
-              className="mt-2 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+              className="mt-2 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
             />
             <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
               <button
                 type="button"
                 onClick={addRss}
                 disabled={loading || !agentId}
-                className="rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium text-white/85 hover:bg-white/10 disabled:opacity-60"
+                className="rounded-xl border border-stroke bg-surface px-4 py-2 text-sm font-medium text-foreground/85 hover:bg-surface-2 disabled:opacity-60"
               >
                 Add RSS Source
               </button>
@@ -330,7 +330,7 @@ export function TopicsClient() {
                 type="button"
                 onClick={ingestRss}
                 disabled={loading || !agentId}
-                className="rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm font-medium text-emerald-50 hover:bg-emerald-300/15 disabled:opacity-60"
+                className="rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm font-medium text-success hover:bg-emerald-300/15 disabled:opacity-60"
               >
                 Ingest Now
               </button>
@@ -343,14 +343,14 @@ export function TopicsClient() {
                 label: "Sources",
                 count: String(sources.length),
                 content: (
-          <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+          <div className="rounded-xl border border-stroke bg-inset p-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs text-white/60">Sources ({sources.length})</div>
+              <div className="text-xs text-muted">Sources ({sources.length})</div>
               <button
                 type="button"
                 onClick={() => void refresh()}
                 disabled={loading || !agentId}
-                className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-xs text-white/75 hover:bg-white/10 disabled:opacity-60"
+                className="rounded-lg border border-stroke bg-surface px-2 py-1 text-xs text-foreground/75 hover:bg-surface-2 disabled:opacity-60"
               >
                 Refresh
               </button>
@@ -362,26 +362,26 @@ export function TopicsClient() {
                   return (
                     <div
                       key={s.id}
-                      className="rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-xs text-white/75"
+                      className="rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-xs text-foreground/75"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-xs text-white/55">
+                          <div className="text-xs text-muted-2">
                             #{s.id} · {s.kind} {s.enabled ? "" : "(disabled)"}
                           </div>
                           {url ? (
-                            <div className="mt-1 truncate font-mono text-xs text-white/55">
+                            <div className="mt-1 truncate font-mono text-xs text-muted-2">
                               {url}
                             </div>
                           ) : (
-                            <div className="mt-1 text-xs text-white/60">No URL</div>
+                            <div className="mt-1 text-xs text-muted">No URL</div>
                           )}
                         </div>
                         <button
                           type="button"
                           onClick={() => deleteSource(s.id)}
                           disabled={loading || !agentId}
-                          className="shrink-0 rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-xs text-rose-50 hover:bg-rose-300/15 disabled:opacity-60"
+                          className="shrink-0 rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-xs text-danger hover:bg-rose-300/15 disabled:opacity-60"
                         >
                           Delete
                         </button>
@@ -391,7 +391,7 @@ export function TopicsClient() {
                 })}
               </div>
             ) : (
-              <div className="mt-2 text-xs text-white/60">No sources yet. Add an RSS feed above.</div>
+              <div className="mt-2 text-xs text-muted">No sources yet. Add an RSS feed above.</div>
             )}
           </div>
                 ),
@@ -399,8 +399,8 @@ export function TopicsClient() {
             ]}
           />
 
-          {err ? <div className="text-xs text-rose-200">{err}</div> : null}
-          <div className="text-xs text-white/60">
+          {err ? <div className="text-xs text-danger">{err}</div> : null}
+          <div className="text-xs text-muted">
             Selected: {selectedAgent ? selectedAgent.name : "-"} | Sources: {sources.length} | New topics: {newCount}
           </div>
 
@@ -408,19 +408,19 @@ export function TopicsClient() {
         </div>
       </div>
 
-      <div className="rounded-2xl border border-white/10 bg-white/5">
-        <div className="flex items-center justify-between gap-4 border-b border-white/10 px-5 py-4 text-sm text-white/70">
+      <div className="rounded-2xl border border-stroke bg-surface">
+        <div className="flex items-center justify-between gap-4 border-b border-stroke px-5 py-4 text-sm text-foreground/70">
           <div className="flex items-center gap-3">
             <span>Topics ({topics.length})</span>
-            <span className="text-xs text-white/60">new: {newCount}</span>
-            {selectedCount ? <span className="text-xs text-white/60">selected: {selectedCount}</span> : null}
+            <span className="text-xs text-muted">new: {newCount}</span>
+            {selectedCount ? <span className="text-xs text-muted">selected: {selectedCount}</span> : null}
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={selectAllVisible}
               disabled={loading || !agentId || visibleTopics.length === 0}
-              className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-xs text-white/75 hover:bg-white/10 disabled:opacity-60"
+              className="rounded-lg border border-stroke bg-surface px-2 py-1 text-xs text-foreground/75 hover:bg-surface-2 disabled:opacity-60"
             >
               Select all
             </button>
@@ -428,7 +428,7 @@ export function TopicsClient() {
               type="button"
               onClick={clearSelection}
               disabled={loading || selectedCount === 0}
-              className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-xs text-white/75 hover:bg-white/10 disabled:opacity-60"
+              className="rounded-lg border border-stroke bg-surface px-2 py-1 text-xs text-foreground/75 hover:bg-surface-2 disabled:opacity-60"
             >
               Clear
             </button>
@@ -436,7 +436,7 @@ export function TopicsClient() {
               type="button"
               onClick={deleteSelected}
               disabled={loading || !agentId || selectedCount === 0}
-              className="rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-xs text-rose-50 hover:bg-rose-300/15 disabled:opacity-60"
+              className="rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-xs text-danger hover:bg-rose-300/15 disabled:opacity-60"
             >
               Delete selected
             </button>
@@ -444,7 +444,7 @@ export function TopicsClient() {
         </div>
         <div>
           <table className="w-full table-fixed text-left text-sm">
-            <thead className="text-xs text-white/55">
+            <thead className="text-xs text-muted-2">
               <tr>
                 <th className="w-12 px-3 py-3 font-medium"><span className="sr-only">Select</span></th>
                 <th className="px-3 py-3 font-medium">Title</th>
@@ -453,9 +453,9 @@ export function TopicsClient() {
                 <th className="w-24 px-3 py-3 font-medium">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/10">
+            <tbody className="divide-y divide-stroke">
               {visibleTopics.map((t) => (
-                <tr key={t.id} className="text-white/80">
+                <tr key={t.id} className="text-foreground/80">
                   <td data-label="Selected" className="px-3 py-4">
                     <input
                       type="checkbox"
@@ -464,15 +464,15 @@ export function TopicsClient() {
                     />
                   </td>
                   <td data-label="Title" className="px-3 py-4">
-                    <div className="break-words text-sm text-white/85">{t.title}</div>
+                    <div className="break-words text-sm text-foreground/85">{t.title}</div>
                     {t.url ? (
-                      <div className="mt-1 truncate font-mono text-xs text-white/60">
+                      <div className="mt-1 truncate font-mono text-xs text-muted">
                         {t.url}
                       </div>
                     ) : null}
                   </td>
-                  <td data-label="Status" className="px-3 py-4 text-xs text-white/65">{t.status}</td>
-                  <td data-label="Published" className="hidden px-3 py-4 text-xs text-white/65 xl:table-cell">
+                  <td data-label="Status" className="px-3 py-4 text-xs text-muted">{t.status}</td>
+                  <td data-label="Published" className="hidden px-3 py-4 text-xs text-muted xl:table-cell">
                     {t.published_at ? new Date(t.published_at).toLocaleString() : "-"}
                   </td>
                   <td data-label="Actions" className="px-3 py-4">
@@ -480,7 +480,7 @@ export function TopicsClient() {
                       type="button"
                       onClick={() => deleteOne(t.id)}
                       disabled={loading || !agentId}
-                      className="rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-xs text-rose-50 hover:bg-rose-300/15 disabled:opacity-60"
+                      className="rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-xs text-danger hover:bg-rose-300/15 disabled:opacity-60"
                     >
                       Delete
                     </button>
@@ -489,7 +489,7 @@ export function TopicsClient() {
               ))}
               {topics.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-5 py-10 text-sm text-white/60">
+                  <td colSpan={5} className="px-5 py-10 text-sm text-muted">
                     No topics yet. Seed topics or add an RSS feed, then ingest.
                   </td>
                 </tr>

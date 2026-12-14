@@ -475,16 +475,16 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
   const nextLabel = step === 0 ? "Review draft" : "Continue to publish";
 
   return (
-    <div className="mx-auto w-full max-w-3xl rounded-2xl border border-white/10 bg-white/5 p-5">
+    <div className="mx-auto w-full max-w-3xl rounded-2xl border border-stroke bg-surface p-5">
       <WizardProgress steps={STEPS} current={step} furthest={furthest} onStep={goTo} />
-      {err ? <div className="mt-3 rounded-xl border border-rose-300/20 bg-rose-300/10 p-3 text-xs text-rose-100">{err}</div> : null}
+      {err ? <div className="mt-3 rounded-xl border border-rose-300/20 bg-rose-300/10 p-3 text-xs text-danger">{err}</div> : null}
 
       <div className="mt-4 space-y-3">
         {step === 0 ? (
           <div className="space-y-3">
-            <div className="text-sm text-white/65">Generate draft</div>
+            <div className="text-sm text-muted">Generate draft</div>
             <div className="mt-3"><JobNotice job={job} /></div>
-            <label className="block text-xs text-white/60">
+            <label className="block text-xs text-muted">
               Agent
               <select
                 value={agentId}
@@ -494,7 +494,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                   setCarouselMedia([]);
                 }}
                 disabled={loading || creating}
-                className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               >
                 {agents.map((a) => (
                   <option key={a.id} value={String(a.id)}>
@@ -505,9 +505,9 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
               </select>
             </label>
 
-            <p className="text-sm text-white/70">Page: {selectedPage?.page_name || selectedPage?.page_id || "No Page selected"}</p>
+            <p className="text-sm text-foreground/70">Page: {selectedPage?.page_name || selectedPage?.page_id || "No Page selected"}</p>
 
-            <label className="block text-xs text-white/60">
+            <label className="block text-xs text-muted">
               Content Type
               <select
                 value={contentType}
@@ -517,7 +517,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                   setCarouselMedia([]);
                 }}
                 disabled={loading || creating}
-                className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               >
                 <option value="text_post">Text Post</option>
                 <option value="story_image">Story (Image)</option>
@@ -529,13 +529,13 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                 <option value="reel_script">Reel Script</option>
               </select>
             </label>
-            <label className="block text-xs text-white/60">
+            <label className="block text-xs text-muted">
               Topic / Prompt
               <textarea
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
                 rows={5}
-                className="mt-1 w-full resize-none rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               />
             </label>
 
@@ -545,7 +545,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
               disabled={loading || creating || !agentId || !topic.trim()}
               className={[
                 "min-h-11 w-full rounded-xl px-4 py-2 text-sm font-medium transition",
-                "border border-white/10 bg-white/5 hover:bg-white/10",
+                "border border-stroke bg-surface hover:bg-surface-2",
                 loading ? "opacity-70" : "",
               ].join(" ")}
             >
@@ -559,7 +559,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                 disabled={loading || !agentId}
                 className={[
                   "min-h-11 w-full rounded-xl px-4 py-2 text-sm font-medium transition",
-                  "border border-white/10 bg-black/20 hover:bg-black/30",
+                  "border border-stroke bg-inset hover:bg-inset-2",
                   loading ? "opacity-70" : "",
                 ].join(" ")}
               >
@@ -567,9 +567,9 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
               </button>
             ) : null}
 
-            {out ? <p className="text-xs text-emerald-200/80">Draft ready — continue to review it.</p> : null}
+            {out ? <p className="text-xs text-success">Draft ready — continue to review it.</p> : null}
             {!agentId ? (
-              <div className="text-xs text-white/55">
+              <div className="text-xs text-muted-2">
                 Create an agent first (Agents page), then come back to generate drafts.
               </div>
             ) : null}
@@ -579,18 +579,18 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
         {step === 1 ? (
           <div className="space-y-4">
             <div>
-              <div className="text-sm text-white/65">Review &amp; media</div>
-              <div className="mt-2 text-xs text-white/55">Post text (editable)</div>
+              <div className="text-sm text-muted">Review &amp; media</div>
+              <div className="mt-2 text-xs text-muted-2">Post text (editable)</div>
               <textarea
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 rows={10}
-                className="mt-2 w-full resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                className="mt-2 w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                 placeholder="Generate a draft to start editing..."
               />
 
               <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <label className="flex items-center gap-2 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-xs text-white/70">
+                <label className="flex items-center gap-2 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-xs text-foreground/70">
                   <input
                     type="checkbox"
                     checked={alsoShareToStory}
@@ -599,42 +599,42 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                   />
                   Also share this post to Stories
                 </label>
-                <label className="block text-xs text-white/60">
+                <label className="block text-xs text-muted">
                   Schedule time (optional)
                   <input
                     type="datetime-local"
                     value={scheduledLocal}
                     onChange={(e) => setScheduledLocal(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                    className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                   />
                 </label>
               </div>
 
               {media?.url && media.url.startsWith("/") ? (
-                <div className="mt-3 text-xs text-amber-100/80">
+                <div className="mt-3 text-xs text-warning">
                   Note: this image URL is local to the backend. For real Facebook image posting, set
                   `PUBLIC_BASE_URL` (or use S3 storage) so Facebook can fetch it.
                 </div>
               ) : null}
 
-              <div className="mt-3 text-xs text-white/60">
+              <div className="mt-3 text-xs text-muted">
                 Selected: {selectedAgent ? `${selectedAgent.name} (#${selectedAgent.id})` : "-"} on{" "}
                 {selectedPage ? selectedPage.page_name || selectedPage.page_id : "-"}
               </div>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-black/20 p-4">
-              <div className="text-xs text-white/55">Media</div>
+            <div className="rounded-xl border border-stroke bg-inset p-4">
+              <div className="text-xs text-muted-2">Media</div>
               {carouselMedia.length > 1 ? <MediaPreview urls={carouselMedia.map((m) => m.url)} caption="Carousel preview" /> : null}
               {media?.url ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={mediaPreviewUrl(media.url)}
                   alt="Generated media"
-                  className="mt-3 aspect-square w-full rounded-xl border border-white/10 object-cover"
+                  className="mt-3 aspect-square w-full rounded-xl border border-stroke object-cover"
                 />
               ) : (
-                <div className="mt-3 rounded-xl border border-white/10 bg-black/30 p-4 text-sm text-white/55">
+                <div className="mt-3 rounded-xl border border-stroke bg-inset-2 p-4 text-sm text-muted-2">
                   {suggestedMediaReq
                     ? "Generate an image to attach to this post."
                     : "Optional: render a template image from your text."}
@@ -642,12 +642,12 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
               )}
 
               <div className="mt-3 space-y-2">
-                <div className="text-xs text-white/55">Template</div>
+                <div className="text-xs text-muted-2">Template</div>
                 <div className="flex gap-2">
                   <select
                     value={quoteTemplate}
                     onChange={(e) => setQuoteTemplate(e.target.value)}
-                    className="min-w-0 flex-1 rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                    className="min-w-0 flex-1 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                   >
                     {quoteTemplates.map((t) => (
                       <option key={t.id} value={t.id}>
@@ -661,46 +661,46 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                     disabled={loading || !agentId || !(quoteText.trim() || draft.trim())}
                     className={[
                       "min-h-11 rounded-xl px-4 py-2 text-sm font-medium transition",
-                      "border border-white/10 bg-white/5 hover:bg-white/10",
+                      "border border-stroke bg-surface hover:bg-surface-2",
                       loading ? "opacity-70" : "",
                     ].join(" ")}
                   >
                     {loading ? "Rendering…" : contentType === "story_image" ? "Render Story preview" : media?.url ? "Regenerate" : "Render"}
                   </button>
                 </div>
-                <div className="text-xs text-white/55">
+                <div className="text-xs text-muted-2">
                   Works for all templates. Auto uses the agent&apos;s allowed quote templates. Twitter Light/Dark renders a twitter-style card.
                 </div>
-                {carouselMedia.length > 0 ? <div className="text-xs text-white/65">{carouselMedia.length} carousel slides ready</div> : null}
+                {carouselMedia.length > 0 ? <div className="text-xs text-muted">{carouselMedia.length} carousel slides ready</div> : null}
               </div>
 
               <div className="mt-3 space-y-2">
-                <label className="block text-xs text-white/55">
+                <label className="block text-xs text-muted-2">
                   Image text (used on the template)
                   <textarea
                     value={quoteText}
                     onChange={(e) => setQuoteText(e.target.value)}
                     rows={4}
-                    className="mt-1 w-full resize-none rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                    className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                     placeholder="Type the text you want on the image..."
                   />
                 </label>
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                  <label className="block text-xs text-white/55">
+                  <label className="block text-xs text-muted-2">
                     Attribution (optional)
                     <input
                       value={quoteAttribution}
                       onChange={(e) => setQuoteAttribution(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                      className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                       placeholder=""
                     />
                   </label>
-                  <label className="block text-xs text-white/55">
+                  <label className="block text-xs text-muted-2">
                     Background prompt (optional)
                     <input
                       value={quoteBackgroundPrompt}
                       onChange={(e) => setQuoteBackgroundPrompt(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                      className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                       placeholder="moody close-up lion face, dramatic shadows..."
                     />
                   </label>
@@ -708,8 +708,8 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
               </div>
               {out ? (
                 <details className="mt-4">
-                  <summary className="cursor-pointer text-xs text-white/55">Raw output JSON</summary>
-                  <pre className="mt-2 max-h-[240px] overflow-auto rounded-xl border border-white/10 bg-black/30 p-3 text-xs text-white/70">
+                  <summary className="cursor-pointer text-xs text-muted-2">Raw output JSON</summary>
+                  <pre className="mt-2 max-h-[240px] overflow-auto rounded-xl border border-stroke bg-inset-2 p-3 text-xs text-foreground/70">
                     {JSON.stringify(out, null, 2)}
                   </pre>
                 </details>
@@ -727,9 +727,9 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
 
         {step === 2 && !created ? (
           <div className="space-y-3">
-            <div className="text-sm text-white/65">Publish &amp; done</div>
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-xs text-white/70">
-              <div className="font-medium text-white/85">Summary</div>
+            <div className="text-sm text-muted">Publish &amp; done</div>
+            <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
+              <div className="font-medium text-foreground/85">Summary</div>
               <p className="mt-1 whitespace-pre-wrap break-words">{draft.trim() || "(empty draft)"}</p>
               <p className="mt-2">Agent: {selectedAgent ? `${selectedAgent.name} (#${selectedAgent.id})` : "-"} · Page: {selectedPage ? selectedPage.page_name || selectedPage.page_id : "-"}</p>
               <p>Content type: {contentType}{media?.url ? " · Media attached" : " · No media"}</p>
@@ -742,7 +742,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                 disabled={creating || Boolean(created) || !draft.trim() || !agentId || !pageId}
                 className={[
                   "min-h-11 flex-1 rounded-xl px-4 py-2 text-sm font-medium transition",
-                  "border border-white/10 bg-black/20 hover:bg-black/30 text-white/80",
+                  "border border-stroke bg-inset hover:bg-inset-2 text-foreground/80",
                   creating ? "opacity-70" : "",
                 ].join(" ")}
               >
@@ -754,7 +754,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                 disabled={creating || Boolean(created) || !draft.trim() || !agentId || !pageId || !scheduledLocal}
                 className={[
                   "min-h-11 flex-1 rounded-xl px-4 py-2 text-sm font-medium transition",
-                  "border border-white/10 bg-white/5 hover:bg-white/10",
+                  "border border-stroke bg-surface hover:bg-surface-2",
                   creating ? "opacity-70" : "",
                 ].join(" ")}
               >
@@ -766,7 +766,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                 disabled={creating || Boolean(created) || !draft.trim() || !agentId || !pageId}
                 className={[
                   "min-h-11 flex-1 rounded-xl px-4 py-2 text-sm font-medium transition",
-                  "border border-emerald-300/20 bg-emerald-300/10 hover:bg-emerald-300/15 text-emerald-50",
+                  "border border-emerald-300/20 bg-emerald-300/10 hover:bg-emerald-300/15 text-success",
                   creating ? "opacity-70" : "",
                 ].join(" ")}
               >

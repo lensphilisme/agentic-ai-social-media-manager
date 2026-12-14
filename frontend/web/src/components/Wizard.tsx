@@ -36,12 +36,12 @@ export function WizardProgress({
   return (
     <div ref={rootRef} className="scroll-mt-4 space-y-3" aria-label="Progress">
       <div className="flex items-center justify-between gap-3 text-sm">
-        <span className="font-medium text-white/85">
+        <span className="font-medium text-foreground/85">
           Step {current + 1} of {steps.length} — {steps[current]?.label}
         </span>
-        <span className="shrink-0 text-xs text-white/60">{pct}% done</span>
+        <span className="shrink-0 text-xs text-muted">{pct}% done</span>
       </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-white/10" aria-hidden="true">
+      <div className="h-1.5 overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
         <div className="h-full rounded-full bg-emerald-400 transition-[width] duration-300" style={{ width: `${pct}%` }} />
       </div>
       {/* Equal-width pills: flex-wrap used to orphan the last step
@@ -62,16 +62,16 @@ export function WizardProgress({
                 title={s.hint || s.label}
                 className={`flex min-h-11 w-full items-center justify-center gap-1.5 rounded-full border px-2.5 py-1 text-xs disabled:cursor-default ${
                   state === "current"
-                    ? "border-emerald-400/60 bg-emerald-400/15 font-semibold text-emerald-100"
+                    ? "border-emerald-400/60 bg-emerald-400/15 font-semibold text-success"
                     : state === "done"
-                      ? "border-white/15 bg-white/5 text-white/70 hover:bg-white/10"
-                      : "border-white/10 bg-transparent text-white/60"
+                      ? "border-stroke-2 bg-surface text-foreground/70 hover:bg-surface-2"
+                      : "border-stroke bg-transparent text-muted"
                 }`}
               >
                 <span
                   aria-hidden="true"
                   className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
-                    state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-white/20 text-white" : "bg-white/10 text-white/60"
+                    state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-surface-3 text-foreground" : "bg-surface-2 text-muted"
                   }`}
                 >
                   {state === "done" ? "✓" : i + 1}
@@ -82,7 +82,7 @@ export function WizardProgress({
           );
         })}
       </ol>
-      {steps[current]?.hint ? <p className="text-sm text-white/60">{steps[current].hint}</p> : null}
+      {steps[current]?.hint ? <p className="text-sm text-muted">{steps[current].hint}</p> : null}
     </div>
   );
 }
@@ -111,7 +111,7 @@ export function WizardNav({
   return (
     /* Anchored to the form: a divider ties Back/Next to the step above
        instead of floating detached at the edges. */
-    <div className="flex flex-col-reverse gap-2 border-t border-white/10 pt-4 sm:flex-row sm:justify-between">
+    <div className="flex flex-col-reverse gap-2 border-t border-stroke pt-4 sm:flex-row sm:justify-between">
       {backHidden ? <span className="hidden sm:block" /> : (
         <button type="button" onClick={onBack} disabled={busy} className="action flex-1 sm:flex-none sm:px-6">
           ← {backLabel}
@@ -143,11 +143,11 @@ export function WizardDone({
 }) {
   return (
     <div className="space-y-4 py-4 text-center">
-      <div aria-hidden="true" className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-emerald-400/50 bg-emerald-400/15 text-2xl text-emerald-200">
+      <div aria-hidden="true" className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-emerald-400/50 bg-emerald-400/15 text-2xl text-success">
         ✓
       </div>
       <h3 className="text-lg font-semibold">{title}</h3>
-      {message ? <p className="mx-auto max-w-md text-sm text-white/65">{message}</p> : null}
+      {message ? <p className="mx-auto max-w-md text-sm text-muted">{message}</p> : null}
       {children ? <div className="flex flex-wrap justify-center gap-2 pt-1">{children}</div> : null}
     </div>
   );

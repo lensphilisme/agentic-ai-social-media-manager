@@ -6,10 +6,10 @@ import { navigation } from "./navigation";
 export function SideNav() {
   const pathname = usePathname();
   return (
-    <aside className="sticky top-0 flex h-dvh flex-col overflow-y-auto border-r border-white/10 bg-white/5">
+    <aside className="sticky top-0 flex h-dvh flex-col overflow-y-auto border-r border-stroke bg-surface">
       <div className="px-5 pt-6 pb-4">
         <div className="font-serif text-lg">Agentic Panel</div>
-        <p className="mt-2 text-sm text-white/65">Content, schedules, comments, and growth.</p>
+        <p className="mt-2 text-sm text-muted">Content, schedules, comments, and growth.</p>
       </div>
       <nav aria-label="Main navigation" className="px-3 pb-6">
         <ul className="space-y-1">
@@ -22,12 +22,12 @@ export function SideNav() {
                   aria-current={active ? "page" : undefined}
                   className={`flex min-h-11 items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm ${
                     active
-                      ? "bg-emerald-400/15 font-semibold text-white shadow-[inset_3px_0_0_#06d6a0]"
-                      : "text-white/75 hover:bg-white/10"
+                      ? "bg-emerald-400/15 font-semibold text-foreground shadow-[inset_3px_0_0_#06d6a0]"
+                      : "text-foreground/75 hover:bg-surface-2"
                   }`}
                 >
                   <span>{item.label}</span>
-                  <span className={`text-xs ${active ? "text-emerald-200/80" : "text-white/60"}`}>{item.hint}</span>
+                  <span className={`text-xs ${active ? "text-success" : "text-muted"}`}>{item.hint}</span>
                 </Link>
               </li>
             );

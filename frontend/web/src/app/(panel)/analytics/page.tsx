@@ -157,7 +157,7 @@ export default async function AnalyticsPage() {
   return (
     <div className="space-y-7">
       <TopBar title="Analytics" />
-      {failed ? <div role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-4 text-sm text-rose-100">Some analytics could not be loaded. Refresh after checking the API connection.</div> : null}
+      {failed ? <div role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-4 text-sm text-danger">Some analytics could not be loaded. Refresh after checking the API connection.</div> : null}
 
       {/* One section at a time: the page used to stack Overview / Engagement /
           Top posts / Learning loop into one long scroll behind a sticky anchor
@@ -175,16 +175,16 @@ export default async function AnalyticsPage() {
         <div className="lg:col-span-2">
           <MetricLineChart title={overview?.followers_series?.length ? "Page followers" : "Page likes"} points={overview?.followers_series?.length ? overview.followers_series.map(point => ({ x: point.day, y: point.followers_count })) : followerSeries} />
         </div>
-        <div className="flex h-full flex-col rounded-2xl border border-white/10 bg-white/5 p-5">
-          <div className="text-sm text-white/65">Best Content Type</div>
+        <div className="flex h-full flex-col rounded-2xl border border-stroke bg-surface p-5">
+          <div className="text-sm text-muted">Best Content Type</div>
           <div className="mt-4 space-y-2">
             {(bestTypes?.buckets || []).slice(0, 6).map((b) => (
               <div
                 key={b.content_type}
-                className="flex items-center justify-between rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white/75"
+                className="flex items-center justify-between rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground/75"
               >
-                <span className="font-medium text-white/85">{b.content_type}</span>
-                <span className="text-xs text-white/55">
+                <span className="font-medium text-foreground/85">{b.content_type}</span>
+                <span className="text-xs text-muted-2">
                   avg {Number(b.avg_engagement_points || 0).toFixed(1)} | {b.posts} posts
                 </span>
               </div>
@@ -220,13 +220,13 @@ export default async function AnalyticsPage() {
             id: "top-posts",
             label: "Top posts",
             content: (
-      <section id="top-posts" className="scroll-mt-20 rounded-2xl border border-white/10 bg-white/5">
-        <div className="border-b border-white/10 px-5 py-4 text-sm text-white/70">
+      <section id="top-posts" className="scroll-mt-20 rounded-2xl border border-stroke bg-surface">
+        <div className="border-b border-stroke px-5 py-4 text-sm text-foreground/70">
           Top performing posts
         </div>
         <div className="overflow-x-auto">
           <table className="min-w-[980px] w-full text-left text-sm">
-            <thead className="text-xs text-white/55">
+            <thead className="text-xs text-muted-2">
               <tr>
                 <th className="px-5 py-3 font-medium">Post</th>
                 <th className="px-5 py-3 font-medium">Type</th>
@@ -234,20 +234,20 @@ export default async function AnalyticsPage() {
                 <th className="px-5 py-3 font-medium">Published</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/10">
+            <tbody className="divide-y divide-stroke">
               {(topPosts?.posts || []).slice(0, 12).map((p) => (
-                <tr key={p.post_id} className="text-white/80">
+                <tr key={p.post_id} className="text-foreground/80">
                   <td data-label="Post" className="px-5 py-4">
-                    <div className="font-medium text-white">Post {p.post_id}</div>
-                    <div className="mt-1 font-mono text-xs text-white/55">
+                    <div className="font-medium text-foreground">Post {p.post_id}</div>
+                    <div className="mt-1 font-mono text-xs text-muted-2">
                       {p.platform_post_id || "-"}
                     </div>
                   </td>
-                  <td data-label="Type" className="px-5 py-4 text-xs text-white/65">{p.content_type}</td>
-                  <td data-label="Engagement" className="px-5 py-4 text-xs text-white/65">
+                  <td data-label="Type" className="px-5 py-4 text-xs text-muted">{p.content_type}</td>
+                  <td data-label="Engagement" className="px-5 py-4 text-xs text-muted">
                     {p.engagement_points} pts | {(Number(p.engagement_rate || 0) * 100).toFixed(2)}%
                   </td>
-                  <td data-label="Published" className="px-5 py-4 text-xs text-white/65">
+                  <td data-label="Published" className="px-5 py-4 text-xs text-muted">
                     {p.published_time ? new Date(p.published_time).toLocaleString() : "-"}
                   </td>
                 </tr>
@@ -276,20 +276,20 @@ export default async function AnalyticsPage() {
          read-only display from GET /pacing (owned by the pacing worker). */
       <section id="learning" className="scroll-mt-20 space-y-4">
         <div className="flex items-baseline justify-between">
-          <h2 className="text-lg font-semibold text-white">Learning loop</h2>
-          <span className="text-xs text-white/55">
+          <h2 className="text-lg font-semibold text-foreground">Learning loop</h2>
+          <span className="text-xs text-muted-2">
             Rank-only — A/B results never publish anything or change approval.
           </span>
         </div>
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div className="rounded-2xl border border-white/10 bg-white/5">
-            <div className="border-b border-white/10 px-5 py-4 text-sm text-white/70">
+          <div className="rounded-2xl border border-stroke bg-surface">
+            <div className="border-b border-stroke px-5 py-4 text-sm text-foreground/70">
               Per-template performance
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
-                <thead className="text-xs text-white/55">
+                <thead className="text-xs text-muted-2">
                   <tr>
                     <th className="px-5 py-3 font-medium">Template</th>
                     <th className="px-5 py-3 font-medium">Kind</th>
@@ -297,13 +297,13 @@ export default async function AnalyticsPage() {
                     <th className="px-5 py-3 font-medium">Mean engagement</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-white/10">
+                <tbody className="divide-y divide-stroke">
                   {(abPerformance?.templates || []).map((t) => (
-                    <tr key={`${t.kind}:${t.template_key}`} className="text-white/80">
-                      <td data-label="Template" className="px-5 py-4 font-mono text-xs text-white">{t.template_key}</td>
-                      <td data-label="Kind" className="px-5 py-4 text-xs text-white/65">{t.kind}</td>
-                      <td data-label="Posts" className="px-5 py-4 text-xs text-white/65">{t.posts}</td>
-                      <td data-label="Mean engagement" className="px-5 py-4 text-xs text-white/65">
+                    <tr key={`${t.kind}:${t.template_key}`} className="text-foreground/80">
+                      <td data-label="Template" className="px-5 py-4 font-mono text-xs text-foreground">{t.template_key}</td>
+                      <td data-label="Kind" className="px-5 py-4 text-xs text-muted">{t.kind}</td>
+                      <td data-label="Posts" className="px-5 py-4 text-xs text-muted">{t.posts}</td>
+                      <td data-label="Mean engagement" className="px-5 py-4 text-xs text-muted">
                         {(Number(t.mean_engagement_rate || 0) * 100).toFixed(2)}%
                       </td>
                     </tr>
@@ -320,26 +320,26 @@ export default async function AnalyticsPage() {
             </div>
           </div>
 
-          <div className="rounded-2xl border border-white/10 bg-white/5">
-            <div className="border-b border-white/10 px-5 py-4 text-sm text-white/70">
+          <div className="rounded-2xl border border-stroke bg-surface">
+            <div className="border-b border-stroke px-5 py-4 text-sm text-foreground/70">
               A/B tests by niche
             </div>
             <div className="space-y-2 p-5">
               {(abTests?.tests || []).map((t) => (
                 <div
                   key={t.id}
-                  className="rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white/75"
+                  className="rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground/75"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-white/85">
+                    <span className="font-medium text-foreground/85">
                       {t.niche} · {t.kind}
                     </span>
-                    <span className="text-xs text-white/55">{t.status}</span>
+                    <span className="text-xs text-muted-2">{t.status}</span>
                   </div>
-                  <div className="mt-1 font-mono text-xs text-white/55">
+                  <div className="mt-1 font-mono text-xs text-muted-2">
                     {t.template_a} ({t.samples_a}) vs {t.template_b} ({t.samples_b})
                   </div>
-                  <div className="mt-1 text-xs text-white/65">
+                  <div className="mt-1 text-xs text-muted">
                     {t.status === "decided" && t.winner
                       ? `Winner: ${t.winner} by ${t.winner_margin_pct != null ? `${Number(t.winner_margin_pct).toFixed(1)}%` : "—"}`
                       : "Awaiting metrics — no winner yet (needs 3+ posts per variant and a 10% margin)."}
@@ -350,7 +350,7 @@ export default async function AnalyticsPage() {
                 <EmptyState compact icon="chart" title="No A/B tests yet" message="Once both templates in a test have published posts with real metrics, the winner shows here." />
               ) : null}
               {(abPerformance?.niches || []).length > 0 ? (
-                <div className="pt-2 text-xs text-white/55">
+                <div className="pt-2 text-xs text-muted-2">
                   {(abPerformance.niches || [])
                     .map((n) => `${n.niche}: ${n.posts} measured posts across ${n.tests} test(s)`)
                     .join(" · ")}
@@ -360,11 +360,11 @@ export default async function AnalyticsPage() {
           </div>
         </div>
 
-        <div className="rounded-2xl border border-white/10 bg-white/5">
-          <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
-            <span className="text-sm text-white/70">Pacing (read-only)</span>
+        <div className="rounded-2xl border border-stroke bg-surface">
+          <div className="flex items-center justify-between border-b border-stroke px-5 py-4">
+            <span className="text-sm text-foreground/70">Pacing (read-only)</span>
             <a
-              className="text-xs text-white/60 underline underline-offset-2 hover:text-white/85"
+              className="text-xs text-muted underline underline-offset-2 hover:text-foreground/85"
               href={`${apiBase}/pacing`}
               target="_blank"
               rel="noreferrer"
