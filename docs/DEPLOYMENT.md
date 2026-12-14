@@ -36,6 +36,49 @@ production upgrade. Restart workers after deploying changed task code. Inspect
 queued/uncertain deliveries before recovery; a timed-out external write must not
 be blindly resent.
 
+## Autonomous agents without a worker (free-cron tick)
+
+The free production deployment is a single web service — no Celery worker,
+no beat — so nothing fires the orchestrator/scheduler by itself. Instead an
+external free cron POSTs to the backend every ~5 minutes:
+
+```
+POST /internal/cron/tick
+X-Cron-Secret: <CRON_SECRET>
+```
+
+Set `CRON_SECRET` (long random value, >= 32 chars) on the backend only.
+Unset means the endpoint returns 503 — it is never open. A wrong secret
+returns 401. This route is exempt from the gateway HMAC (an external cron
+cannot sign it); the secret is its auth, and attempts are rate-limited.
+
+Each tick runs, eagerly in-process, the work beat would: generation-job
+recovery, publish-due scheduled posts, the scheduler (RSS refresh,
+batch-create each active agent's buffered scheduled posts into future
+slots, publish due), and — when `ORCHESTRATOR_ENABLED=true` — per-agent
+cycles, per-agent engagement, and analytics. Overlapping ticks skip
+(`{"skipped": "already_running"}`), and queue filling/publishing are
+idempotent, so a 5-minute cadence is safe. The response is a small JSON
+summary with per-step counts and duration.
+
+Free cron options:
+
+- **GitHub Actions** (repo is public): `.github/workflows/cron-tick.yml`
+  runs on a `*/5 * * * *` schedule and POSTs with the `CRON_SECRET`
+  repository secret. Set the same value in the backend env and in
+  GitHub repo Settings -> Secrets and variables -> Actions. Note GitHub
+  schedules can be delayed several minutes under load and are disabled
+  after 60 days without repo activity on forks; `workflow_dispatch`
+  allows a manual run.
+- **cron-job.org** (free): create a job POSTing to
+  `https://agentic-ai-backend-nffo.onrender.com/internal/cron/tick` every
+  5 minutes with the `X-Cron-Secret` header.
+
+Cold start: the free backend sleeps after ~15 minutes idle, so the first
+tick after a quiet period can take ~40s while it wakes — give the cron
+client a generous timeout (the workflow uses 180s and retries once). The
+5-minute ping also keeps the service mostly awake during the day.
+
 ## Facebook Login (Meta app)
 
 Facebook Login lets a signed-in user connect every Page they manage (plus

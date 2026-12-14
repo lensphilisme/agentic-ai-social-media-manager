@@ -145,8 +145,15 @@ def render_caption_block(
     for line in lines:
         w = sum(font.getlength(wd) for wd in line) + space_w * max(0, len(line) - 1)
         line_widths.append(round(w))
-    block_w = max(line_widths) if line_widths else 1
-    block_h = line_h * len(lines)
+    inner_w = max(line_widths) if line_widths else 1
+    # Some fonts (Anton: ascent+descent = 1.51x size) overflow the 1.2x
+    # line height — without bottom padding the last line's descenders
+    # clip, turning "$40,000" into "$40.000" (comma tail cut off).
+    ascent, descent = font.getmetrics()
+    pad_bottom = max(0, ascent + descent - line_h) + stroke_px
+    pad_x = stroke_px
+    block_w = inner_w + 2 * pad_x
+    block_h = line_h * len(lines) + pad_bottom
 
     # --- Masks: one silhouette (glyphs + stroke) and one face mask per word.
     silhouette = Image.new("L", (block_w, block_h), 0)
@@ -155,7 +162,7 @@ def render_caption_block(
     word_index = 0
     for li, line in enumerate(lines):
         y = li * line_h
-        x = (block_w - line_widths[li]) // 2
+        x = pad_x + (inner_w - line_widths[li]) // 2
         for word in line:
             face = Image.new("L", (block_w, block_h), 0)
             draw_face = ImageDraw.Draw(face)

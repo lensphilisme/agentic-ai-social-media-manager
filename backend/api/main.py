@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from backend.api.router import api_router
 from backend.api.routes.auth import router as auth_router
 from backend.api.routes.health import router as health_router
+from backend.api.routes.cron import router as cron_router
 from config.settings import settings
 from backend.security.rate_limit import FixedWindowRateLimiter
 from backend.db.migrate import run_migrations
@@ -52,6 +53,8 @@ def create_app() -> FastAPI:
     app.include_router(api_router)
     app.include_router(auth_router, prefix="/auth", tags=["auth"])
     app.include_router(health_router, tags=["health"])
+    # Outside api_router: no user session; X-Cron-Secret is its auth.
+    app.include_router(cron_router, tags=["cron"])
 
     origins = [o.strip() for o in (settings.cors_allow_origins or "").split(",") if o.strip()]
     if origins:
@@ -73,6 +76,8 @@ def create_app() -> FastAPI:
     login_limiter = FixedWindowRateLimiter(max_per_minute=10, redis_url=limit_store)
     gateway_limiter = FixedWindowRateLimiter(max_per_minute=max(600, settings.rate_limit_per_minute), redis_url=limit_store)
     verification_limiter = FixedWindowRateLimiter(max_per_minute=8, redis_url=limit_store)
+    # Cron tick: 1 call/5min legit; cap secret-guessing without blocking it.
+    cron_limiter = FixedWindowRateLimiter(max_per_minute=30, redis_url=limit_store)
 
     @app.middleware("http")
     async def rate_limit_middleware(request: Request, call_next):
@@ -81,10 +86,15 @@ def create_app() -> FastAPI:
             return await call_next(request)
         from backend.security.gateway import verified_client
         identity = verified_client(request)
-        if settings.proxy_shared_secret and identity is None:
+        # The cron tick authenticates with its own shared secret
+        # (X-Cron-Secret); an external free cron cannot sign gateway HMAC.
+        is_cron_tick = request.url.path == "/internal/cron/tick"
+        if settings.proxy_shared_secret and identity is None and not is_cron_tick:
             return JSONResponse({'detail': 'Verified gateway required'}, status_code=403)
         client_host = identity or client_host
         try:
+            if is_cron_tick and not await asyncio.to_thread(cron_limiter.allow, f"cron:{client_host}"):
+                return JSONResponse({"detail": "Too many cron tick attempts"}, status_code=429)
             if not await asyncio.to_thread(gateway_limiter.allow, f"gateway:{client_host}"):
                 return JSONResponse({"detail": "Too many requests from this gateway client"}, status_code=429)
             if request.url.path == "/auth/login" and not await asyncio.to_thread(login_limiter.allow, f"login:{client_host}"):

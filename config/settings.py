@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     cors_allow_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     auto_migrate: bool = True
     proxy_shared_secret: str | None = None
+    # Shared secret for POST /internal/cron/tick (free external cron drives
+    # autonomous agents when no Celery worker/beat runs). Unset = endpoint
+    # disabled (503). Use a long random value (>= 32 chars).
+    cron_secret: str | None = None
     generation_concurrency: int = 2
 
     # AI Providers

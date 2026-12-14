@@ -497,5 +497,43 @@ class CaptionStylesApiTests(unittest.TestCase):
         self.assertEqual(res.status_code, 400)
 
 
+class DescenderClippingTests(unittest.TestCase):
+    """Anton's ascent+descent (1.51x size) overflowed the 1.2x line
+    height, clipping the last line's descenders — "$40,000" rendered
+    as "$40.000" (comma tail cut). The block must pad for descenders."""
+
+    def test_comma_tail_not_clipped(self):
+        import io
+
+        import numpy as np
+        from PIL import Image
+
+        from backend.captions.ass_templates import get_template
+
+        template = get_template("bold_pop")  # Anton
+        blocks = {}
+        for label, word in (("comma", "$40,000"), ("period", "$40.000")):
+            block = render_caption_block(
+                [word], template, None, keyword_index=0,
+                width=1080, height=1920,
+            )
+            blocks[label] = np.array(
+                Image.open(io.BytesIO(block.png_bytes)).convert("RGBA")
+            )
+        comma, period = blocks["comma"], blocks["period"]
+        # Heights can differ by a rounding pixel; compare the overlap.
+        h = min(comma.shape[0], period.shape[0])
+        w = min(comma.shape[1], period.shape[1])
+        comma, period = comma[:h, :w], period[:h, :w]
+        # The comma's descender tail lives below the digits' baseline:
+        # the bottom rows must differ between comma and period renders.
+        # (When clipped, the two were near-identical blocks.)
+        bottom = slice(int(comma.shape[0] * 0.8), None)
+        diff = np.abs(
+            comma[bottom].astype(int) - period[bottom].astype(int)
+        ).sum()
+        self.assertGreater(diff, 0, "comma tail clipped: renders identical")
+
+
 if __name__ == "__main__":
     unittest.main()
