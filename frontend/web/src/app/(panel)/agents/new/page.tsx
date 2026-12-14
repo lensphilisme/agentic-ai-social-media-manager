@@ -246,10 +246,16 @@ export default function NewAgentPage() {
 
   function next() {
     // Per-step validation: block and show the error in-step, do not advance.
-    // (The page check stays in submit() on the Review step, so the wizard
-    // can still reach Review when no page is connected.)
     if (step === 0 && !name.trim()) {
       setErr("Agent Name is required.");
+      return;
+    }
+    if (step === 0 && !pageInternalId) {
+      setErr(
+        pages.length
+          ? "Select a connected page first."
+          : "No Facebook Page is connected yet — connect a Page first, then come back.",
+      );
       return;
     }
     if (
@@ -498,6 +504,14 @@ export default function NewAgentPage() {
                 ))}
               </select>
             </label>
+            {!loadingPages && pages.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2">
+                <p className="text-sm text-amber-200/90">
+                  No Facebook Page is connected yet. An agent needs a Page to manage.
+                </p>
+                <Link href="/pages/connect" className="action action-primary">Connect a Page</Link>
+              </div>
+            ) : null}
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <label className="block text-xs text-white/60">
@@ -1005,10 +1019,18 @@ export default function NewAgentPage() {
           </div>
         ) : null}
 
+        {step === 0 && !pageInternalId && !loadingPages ? (
+          <p className="text-sm text-white/60">
+            {pages.length
+              ? "Select a connected page above to continue."
+              : "Connect a Page above to continue — there is nothing to select yet."}
+          </p>
+        ) : null}
         <WizardNav
           onBack={back}
           onNext={step === STEPS.length - 1 ? () => void submit() : next}
           nextLabel={step === STEPS.length - 1 ? "Create Agent" : "Next"}
+          nextDisabled={step === 0 && !pageInternalId}
           backHidden={step === 0}
           busy={submitting}
         />

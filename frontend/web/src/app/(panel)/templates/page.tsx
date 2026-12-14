@@ -1,8 +1,7 @@
-import { cookies } from "next/headers";
 import { TopBar } from "@/components/TopBar";
 import { SectionTabs } from "@/components/SectionTabs";
 import { CaptionStylesSection } from "@/components/CaptionStylesSection";
-import { apiGetJson } from "@/lib/server-api";
+import { apiGetDataUri, apiGetJson } from "@/lib/server-api";
 
 type Template = {
   id: string;
@@ -125,24 +124,8 @@ async function carouselSample(): Promise<{ set: CarouselSet; texts: string[]; pr
     return null;
   }
 }
-function internalBase() {
-  const publicBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
-  return process.env.API_BASE_URL || (/^https?:\/\//.test(publicBase) ? publicBase : "http://localhost:8000");
-}
-
 async function previewDataUri(templateId: string, text: string): Promise<string | null> {
-  try {
-    const cookie = (await cookies()).toString();
-    const res = await fetch(
-      `${internalBase()}/templates/${templateId}/preview?text=${encodeURIComponent(text)}`,
-      { headers: { Cookie: cookie }, cache: "no-store", signal: AbortSignal.timeout(30000) }
-    );
-    if (!res.ok) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    return `data:image/png;base64,${buf.toString("base64")}`;
-  } catch {
-    return null;
-  }
+  return apiGetDataUri(`/templates/${templateId}/preview?text=${encodeURIComponent(text)}`, "image/png");
 }
 
 const SAMPLE_TEXT: Record<string, string> = {
@@ -196,33 +179,11 @@ type MotionTemplate = {
 };
 
 async function videoThumbnailDataUri(key: string): Promise<string | null> {
-  try {
-    const cookie = (await cookies()).toString();
-    const res = await fetch(
-      `${internalBase()}/templates/video/${key}/thumbnail`,
-      { headers: { Cookie: cookie }, cache: "no-store", signal: AbortSignal.timeout(30000) }
-    );
-    if (!res.ok) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    return `data:image/jpeg;base64,${buf.toString("base64")}`;
-  } catch {
-    return null;
-  }
+  return apiGetDataUri(`/templates/video/${key}/thumbnail`, "image/jpeg");
 }
 
 async function motionThumbnailDataUri(key: string): Promise<string | null> {
-  try {
-    const cookie = (await cookies()).toString();
-    const res = await fetch(
-      `${internalBase()}/templates/motion/${key}/thumbnail`,
-      { headers: { Cookie: cookie }, cache: "no-store", signal: AbortSignal.timeout(30000) }
-    );
-    if (!res.ok) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    return `data:image/jpeg;base64,${buf.toString("base64")}`;
-  } catch {
-    return null;
-  }
+  return apiGetDataUri(`/templates/motion/${key}/thumbnail`, "image/jpeg");
 }
 
 export default async function TemplatesPage() {

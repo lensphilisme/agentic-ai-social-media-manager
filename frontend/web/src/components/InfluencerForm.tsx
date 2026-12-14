@@ -55,18 +55,24 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
   const [customMode, setCustomMode] = useState(false);
   const [customNiche, setCustomNiche] = useState("");
 
-  useEffect(() => {
-    let cancelled = false;
+  const [nichesLoading, setNichesLoading] = useState(true);
+
+  function loadNiches() {
+    setNichesLoading(true);
+    setNichesError("");
     apiGetJson<{ niches: Niche[] }>("/niches")
-      .then((data) => {
-        if (!cancelled) setNiches(data.niches || []);
-      })
-      .catch((e) => {
-        if (!cancelled) setNichesError(e instanceof Error ? e.message : "Could not load niches");
-      });
-    return () => {
-      cancelled = true;
-    };
+      .then((data) => setNiches(data.niches || []))
+      .catch(() =>
+        setNichesError(
+          "The niche bank could not be loaded right now. Retry, or use a custom niche below — you can also continue with no niche.",
+        ),
+      )
+      .finally(() => setNichesLoading(false));
+  }
+
+  useEffect(() => {
+    loadNiches();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const filteredNiches = useMemo(() => {
@@ -179,6 +185,15 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
       }}
     >
       <WizardProgress steps={STEPS} current={step} furthest={furthest} onStep={goTo} />
+      {!pages.length ? (
+        <div className="panel flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-amber-200/90">
+            No Facebook Page is connected yet. An influencer needs at least one Page to feed,
+            so connect a Page before you can finish this wizard.
+          </p>
+          <a href="/pages/connect" className="action action-primary">Connect a Page</a>
+        </div>
+      ) : null}
       {error ? (
         <p role="alert" className="panel text-sm text-rose-200">
           {error}
@@ -227,9 +242,12 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
               influencer&apos;s pacing and caption style. Leave it blank for no niche (global defaults).
             </p>
             {nichesError ? (
-              <p className="mt-2 text-sm text-rose-200">
-                Could not load the niche bank ({nichesError}). You can still use a custom niche below.
-              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <p role="alert" className="text-sm text-rose-200">{nichesError}</p>
+                <button type="button" className="action" onClick={loadNiches} disabled={nichesLoading}>
+                  {nichesLoading ? "Retrying…" : "Retry"}
+                </button>
+              </div>
             ) : null}
             {!customMode ? (
               <div className="mt-3 space-y-2">
@@ -280,7 +298,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
                   {!filteredNiches.length && niches.length ? (
                     <p className="text-sm text-white/60">No niches match that search.</p>
                   ) : null}
-                  {!niches.length && !nichesError ? <p className="text-sm text-white/60">Loading niches…</p> : null}
+                  {nichesLoading && !niches.length ? <p className="text-sm text-white/60">Loading niches…</p> : null}
                 </div>
                 {chosenNiche ? (
                   <p className="text-sm text-white/60">
@@ -338,7 +356,14 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
               </label>
             ))}
           </div>
-          {!pages.length ? <p className="text-sm text-white/60">No pages connected yet.</p> : null}
+          {!pages.length ? (
+            <div className="space-y-3">
+              <p className="text-sm text-white/65">
+                No Facebook Page is connected yet — connect one first, then come back and pick it here.
+              </p>
+              <a href="/pages/connect" className="action action-primary inline-flex">Connect a Page</a>
+            </div>
+          ) : null}
         </section>
       ) : null}
 
@@ -402,10 +427,18 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
         </section>
       ) : null}
 
+      {step === 2 && !selectedPages.length ? (
+        <p className="text-sm text-white/60">
+          {pages.length
+            ? "Select at least one page above to continue."
+            : "Connect a Page above to continue — there is nothing to select yet."}
+        </p>
+      ) : null}
       <WizardNav
         onBack={back}
         onNext={step === STEPS.length - 1 ? () => void save() : next}
         nextLabel={step === STEPS.length - 1 ? "Create influencer" : "Next"}
+        nextDisabled={step === 2 && !selectedPages.length}
         backHidden={step === 0}
         busy={busy}
       />

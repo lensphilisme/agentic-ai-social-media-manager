@@ -31,6 +31,9 @@ RUN if [ "$INSTALL_CAPTURE_BROWSER" = true ]; then python -m playwright install 
 
 COPY backend /app/backend
 COPY config /app/config
+# data/ carries the niche bank (data/niches/bank.json) and viral bank the
+# backend loads at request time — without it /niches 500s in production.
+COPY data /app/data
 COPY motion-design /app/motion-design
 COPY facebook-mcp-server/*.py /app/facebook-mcp-server/
 

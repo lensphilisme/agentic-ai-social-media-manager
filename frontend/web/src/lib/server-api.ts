@@ -42,6 +42,33 @@ async function request<T>(path: string, init?: RequestInit, body?: unknown): Pro
 }
 
 export const apiGetJson = <T>(path: string, init?: RequestInit) => request<T>(path, init);
+
+/**
+ * Signed binary GET returning a data URI (null on any failure).
+ *
+ * Server components must use this — never a raw fetch to the backend:
+ * production rejects unsigned requests ("Verified gateway required"),
+ * so an unsigned thumbnail/preview fetch silently 403s there while
+ * working locally where no gateway secret is configured.
+ */
+export async function apiGetDataUri(path: string, mime: string): Promise<string | null> {
+  try {
+    const base = new URL(internalBase());
+    const url = new URL(path.startsWith("/") ? path : `/${path}`, base);
+    if (url.origin !== base.origin) return null;
+    const cookie = await cookieHeader();
+    const res = await fetch(url, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(30000),
+      headers: { Cookie: cookie, ...gatewayHeaders("GET", decodeURIComponent(url.pathname) + url.search) },
+    });
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    return `data:${mime};base64,${buf.toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
 export const apiPostJson = <T>(path: string, body: unknown, init?: RequestInit) => request<T>(path, { method: "POST", ...init }, body);
 export const apiPatchJson = <T>(path: string, body: unknown, init?: RequestInit) => request<T>(path, { method: "PATCH", ...init }, body);
 export const apiDeleteJson = <T>(path: string, init?: RequestInit) => request<T>(path, { method: "DELETE", ...init });
