@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
 export type WizardStepDef = { id: string; label: string; hint?: string };
 
@@ -25,8 +25,16 @@ export function WizardProgress({
   onStep: (index: number) => void;
 }) {
   const pct = steps.length > 1 ? Math.round((current / (steps.length - 1)) * 100) : 100;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const mounted = useRef(false);
+  useEffect(() => {
+    // Step changes land at the top of the wizard, not wherever the
+    // previous step happened to be scrolled to.
+    if (!mounted.current) { mounted.current = true; return; }
+    rootRef.current?.scrollIntoView({ block: "start", behavior: "instant" as ScrollBehavior });
+  }, [current]);
   return (
-    <div className="space-y-3" aria-label="Progress">
+    <div ref={rootRef} className="scroll-mt-4 space-y-3" aria-label="Progress">
       <div className="flex items-center justify-between gap-3 text-sm">
         <span className="font-medium text-white/85">
           Step {current + 1} of {steps.length} — {steps[current]?.label}

@@ -10,6 +10,9 @@ export function MetricLineChart(props: {
   points: Point[];
   height?: number;
   formatY?: (y: number) => string;
+  emptyText?: string;
+  emptyHref?: string;
+  emptyLabel?: string;
 }) {
   const h = props.height ?? 220;
   const w = 720;
@@ -18,8 +21,18 @@ export function MetricLineChart(props: {
 
   if (pts.length < 2) {
     return (
-      <div className="rounded-2xl border border-white/10 bg-white/5 p-5 text-sm text-white/60">
-        Not enough data yet. Publish posts and run the analytics collector.
+      <div className="flex h-full min-h-[280px] flex-col rounded-2xl border border-white/10 bg-white/5 p-5">
+        <div className="text-sm text-white/65">{props.title}</div>
+        <div className="mt-1 text-xs text-white/50">Last 30 days</div>
+        <div className="mt-4 flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-white/15 bg-black/20 px-6 py-10 text-center">
+          <p className="max-w-sm text-sm text-white/65">
+            {props.emptyText ||
+              "No growth data yet. Once a Page is connected and posts are published, follower growth will chart here day by day."}
+          </p>
+          {props.emptyHref && props.emptyLabel ? (
+            <a href={props.emptyHref} className="action action-primary">{props.emptyLabel}</a>
+          ) : null}
+        </div>
       </div>
     );
   }

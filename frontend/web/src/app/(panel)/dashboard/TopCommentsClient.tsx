@@ -82,7 +82,7 @@ export function TopCommentsClient(props: { userId: number }) {
       {err ? <div className="px-5 py-3 text-xs text-rose-200">{err}</div> : null}
 
       <div className="overflow-x-auto">
-        <table className="min-w-[980px] w-full text-left text-sm">
+        <table className="w-full table-fixed text-left text-sm">
           <thead className="text-xs text-white/55">
             <tr>
               <th className="px-5 py-3 font-medium">Comment</th>
@@ -121,8 +121,9 @@ export function TopCommentsClient(props: { userId: number }) {
             ))}
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={4} className="px-5 py-10 text-sm text-white/60">
-                  No comments yet.
+                <td colSpan={4} className="px-5 py-10 text-center text-sm text-white/60">
+                  No comments yet. Once your Pages receive comments, the most-liked ones will
+                  appear here so you can pin the best of them.
                 </td>
               </tr>
             ) : null}

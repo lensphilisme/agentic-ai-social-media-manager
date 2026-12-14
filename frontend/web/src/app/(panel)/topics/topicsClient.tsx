@@ -19,8 +19,8 @@ export function TopicsClient() {
   const [topics, setTopics] = useState<Topic[]>([]);
   const [selected, setSelected] = useState<Record<number, boolean>>({});
 
-  const [rssUrl, setRssUrl] = useState("https://www.coindesk.com/arc/outboundfeeds/rss/");
-  const [seedText, setSeedText] = useState("Risk management basics\nPosition sizing 101\nStop-loss myths\nHow to avoid overtrading");
+  const [rssUrl, setRssUrl] = useState("");
+  const [seedText, setSeedText] = useState("");
 
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -269,6 +269,12 @@ export function TopicsClient() {
             </select>
           </label>
 
+          {agents.length === 0 ? (
+            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-200/90">
+              No agent exists yet — topics belong to an agent.{" "}
+              <a href="/agents/new" className="underline">Create an agent</a> first.
+            </div>
+          ) : null}
           {/* One job at a time: seed, RSS, or sources — previously all three
               boxes stacked into one long column. */}
           <SectionTabs
@@ -281,6 +287,7 @@ export function TopicsClient() {
           <div className="rounded-xl border border-white/10 bg-black/20 p-3">
             <div className="text-xs text-white/60">Seed topics (one per line)</div>
             <textarea
+              placeholder={"One topic per line, e.g.\nRisk management basics\nPosition sizing 101"}
               value={seedText}
               onChange={(e) => setSeedText(e.target.value)}
               rows={6}
@@ -289,7 +296,8 @@ export function TopicsClient() {
             <button
               type="button"
               onClick={seedTopics}
-              disabled={loading || !agentId}
+              disabled={loading || !agentId || !seedText.trim()}
+              title={!agentId ? "Create an agent first" : !seedText.trim() ? "Type at least one topic" : undefined}
               className="mt-3 w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium text-white/85 hover:bg-white/10 disabled:opacity-60"
             >
               Seed Topics
@@ -304,6 +312,7 @@ export function TopicsClient() {
           <div className="rounded-xl border border-white/10 bg-black/20 p-3">
             <div className="text-xs text-white/60">RSS feed URL</div>
             <input
+              placeholder="https://example.com/feed.xml"
               value={rssUrl}
               onChange={(e) => setRssUrl(e.target.value)}
               className="mt-2 w-full rounded-xl border border-white/10 bg-black/30 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
@@ -433,40 +442,40 @@ export function TopicsClient() {
             </button>
           </div>
         </div>
-        <div className="overflow-x-auto">
-          <table className="min-w-[1040px] w-full text-left text-sm">
+        <div>
+          <table className="w-full table-fixed text-left text-sm">
             <thead className="text-xs text-white/55">
               <tr>
-                <th className="px-5 py-3 font-medium">Sel</th>
-                <th className="px-5 py-3 font-medium">Title</th>
-                <th className="px-5 py-3 font-medium">Status</th>
-                <th className="px-5 py-3 font-medium">Published</th>
-                <th className="px-5 py-3 font-medium">Actions</th>
+                <th className="w-12 px-3 py-3 font-medium"><span className="sr-only">Select</span></th>
+                <th className="px-3 py-3 font-medium">Title</th>
+                <th className="w-24 px-3 py-3 font-medium">Status</th>
+                <th className="hidden w-40 px-3 py-3 font-medium xl:table-cell">Published</th>
+                <th className="w-24 px-3 py-3 font-medium">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/10">
               {visibleTopics.map((t) => (
                 <tr key={t.id} className="text-white/80">
-                  <td data-label="Selected" className="px-5 py-4">
+                  <td data-label="Selected" className="px-3 py-4">
                     <input
                       type="checkbox"
                       checked={Boolean(selected[t.id])}
                       onChange={() => toggleOne(t.id)}
                     />
                   </td>
-                  <td data-label="Title" className="px-5 py-4">
-                    <div className="max-w-[700px] text-sm text-white/85">{t.title}</div>
+                  <td data-label="Title" className="px-3 py-4">
+                    <div className="break-words text-sm text-white/85">{t.title}</div>
                     {t.url ? (
                       <div className="mt-1 truncate font-mono text-[11px] text-white/45">
                         {t.url}
                       </div>
                     ) : null}
                   </td>
-                  <td data-label="Status" className="px-5 py-4 text-xs text-white/65">{t.status}</td>
-                  <td data-label="Published" className="px-5 py-4 text-xs text-white/65">
+                  <td data-label="Status" className="px-3 py-4 text-xs text-white/65">{t.status}</td>
+                  <td data-label="Published" className="hidden px-3 py-4 text-xs text-white/65 xl:table-cell">
                     {t.published_at ? new Date(t.published_at).toLocaleString() : "-"}
                   </td>
-                  <td data-label="Actions" className="px-5 py-4">
+                  <td data-label="Actions" className="px-3 py-4">
                     <button
                       type="button"
                       onClick={() => deleteOne(t.id)}

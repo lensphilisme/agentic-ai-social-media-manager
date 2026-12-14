@@ -436,7 +436,13 @@ export function CaptionStyleEditor({
           <p className="text-xs text-white/45">Real caption text, rendered in the style being edited.</p>
         </section>
 
-        <section className="min-w-0 space-y-5">
+        <section className={`min-w-0 space-y-5 ${disabled ? "opacity-60" : ""}`} aria-disabled={disabled || undefined}>
+          {disabled ? (
+            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-200/90">
+              Preview only — these controls are locked. Select an influencer above to edit and
+              save caption styles for them.
+            </div>
+          ) : null}
           <div className="space-y-2">
             <span className="text-sm font-medium text-white/80">Font</span>
             <div className="relative">
@@ -565,7 +571,7 @@ export function CaptionStyleEditor({
               value={draft.sizeScale}
               disabled={disabled}
               aria-label="Caption size, percent of template size"
-              className="mt-2 w-full"
+              className="mt-2 w-full disabled:cursor-not-allowed disabled:opacity-40"
               onChange={(e) => set("sizeScale", Number(e.target.value))}
             />
             <span className="mt-0.5 flex justify-between text-xs text-white/45">
@@ -604,7 +610,7 @@ export function CaptionStyleEditor({
                 value={draft.strokeWidth}
                 disabled={disabled}
                 aria-label="Stroke width in pixels"
-                className="mt-2 w-full"
+                className="mt-2 w-full disabled:cursor-not-allowed disabled:opacity-40"
                 onChange={(e) => set("strokeWidth", Number(e.target.value))}
               />
               <span className="mt-0.5 flex justify-between text-xs text-white/45">
@@ -638,7 +644,7 @@ export function CaptionStyleEditor({
             </p>
           ) : null}
           {!disabled ? (
-            <div className="flex flex-wrap gap-3">
+            <div className="sticky bottom-20 z-10 flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-[#101924]/95 p-3 backdrop-blur md:bottom-3">
               <button type="button" className="action action-primary" disabled={!dirty || busy !== ""} onClick={() => void save()}>
                 {busy === "save" ? "Saving…" : "Save style"}
               </button>

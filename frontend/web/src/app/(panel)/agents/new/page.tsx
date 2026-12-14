@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { TopBar } from "@/components/TopBar";
@@ -135,6 +135,11 @@ export default function NewAgentPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [errField, setErrField] = useState<"name" | "page" | "mix" | null>(null);
+  const errRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (err) errRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [err]);
 
   // Wizard state lives here in the parent, so Back never loses typed input.
   const [step, setStep] = useState(0);
@@ -247,10 +252,12 @@ export default function NewAgentPage() {
   function next() {
     // Per-step validation: block and show the error in-step, do not advance.
     if (step === 0 && !name.trim()) {
+      setErrField("name");
       setErr("Agent Name is required.");
       return;
     }
     if (step === 0 && !pageInternalId) {
+      setErrField("page");
       setErr(
         pages.length
           ? "Select a connected page first."
@@ -262,9 +269,11 @@ export default function NewAgentPage() {
       step === 1 &&
       [mixMeme, mixEducational, mixNews, mixCommunity, mixStory].every((weight) => weight === 0)
     ) {
+      setErrField("mix");
       setErr("Set at least one content weight above zero.");
       return;
     }
+    setErrField(null);
     setErr(null);
     const nextStep = Math.min(step + 1, STEPS.length - 1);
     setFurthest((f) => Math.max(f, nextStep));
@@ -281,10 +290,14 @@ export default function NewAgentPage() {
   async function submit() {
     setErr(null);
     if (!name.trim()) {
+      setStep(0);
+      setErrField("name");
       setErr("Agent Name is required.");
       return;
     }
     if (!pageInternalId) {
+      setStep(0);
+      setErrField("page");
       setErr("Select a connected page first.");
       return;
     }
@@ -436,7 +449,7 @@ export default function NewAgentPage() {
       <div className="mx-auto w-full max-w-3xl space-y-5">
         <WizardProgress steps={STEPS} current={step} furthest={furthest} onStep={goTo} />
         {err ? (
-          <div role="alert" className="text-sm text-rose-200">
+          <div ref={errRef} role="alert" className="scroll-mt-24 rounded-xl border border-rose-400/40 bg-rose-400/10 px-3 py-2 text-sm text-rose-100">
             {err}
           </div>
         ) : null}
@@ -473,8 +486,9 @@ export default function NewAgentPage() {
               Agent Name
               <input
                 value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                aria-invalid={errField === "name" || undefined}
+                onChange={(e) => { setName(e.target.value); if (errField === "name") { setErrField(null); setErr(null); } }}
+                className={`mt-1 w-full rounded-xl border bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20 ${errField === "name" ? "border-rose-400/70 ring-2 ring-rose-400/30" : "border-white/10"}`}
               />
             </label>
             <label className="block text-xs text-white/60">
@@ -490,8 +504,9 @@ export default function NewAgentPage() {
               Page Connected
               <select
                 value={pageInternalId}
-                onChange={(e) => setPageInternalId(e.target.value)}
-                className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
+                aria-invalid={errField === "page" || undefined}
+                onChange={(e) => { setPageInternalId(e.target.value); if (errField === "page") { setErrField(null); setErr(null); } }}
+                className={`mt-1 w-full rounded-xl border bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20 ${errField === "page" ? "border-rose-400/70 ring-2 ring-rose-400/30" : "border-white/10"}`}
               >
                 {loadingPages ? <option>Loading pages...</option> : null}
                 {!loadingPages && pages.length === 0 ? (

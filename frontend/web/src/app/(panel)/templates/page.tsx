@@ -1,6 +1,8 @@
 import { TopBar } from "@/components/TopBar";
 import { SectionTabs } from "@/components/SectionTabs";
 import { CaptionStylesSection } from "@/components/CaptionStylesSection";
+import { MotionTemplateCard } from "@/components/MotionTemplateCard";
+import { cleanDescription, humanTitle } from "@/lib/template-names";
 import { apiGetDataUri, apiGetJson } from "@/lib/server-api";
 
 type Template = {
@@ -205,9 +207,8 @@ export default async function TemplatesPage() {
       <p className="text-sm text-white/65">
         Quote-with-text posts are always rendered from these templates — never from an
         AI image generator. The AI picks the first preferred template that fits the channel form; an
-        influencer with no preference gets the per-form default. {templates.length} templates
-        in {families.length} families ({families.join(", ")}), rendered by Pillow and Satori
-        from the same ids. Each template takes per-render colours and a per-influencer
+        influencer with no preference gets the per-form default. {templates.length} quote templates
+        in {families.length} families. Each template takes per-render colours and a per-influencer
         watermark (on by default, bottom-right).
       </p>
 
@@ -224,7 +225,7 @@ export default async function TemplatesPage() {
             count: String(videoTemplates.templates.length),
             content: (
       <section className="space-y-4">
-        <h2 className="text-lg font-semibold">Video templates — pick by looking, not by name</h2>
+        <h2 className="text-lg font-semibold">Video templates ({videoTemplates.templates.length}) — pick by looking, not by name</h2>
         <p className="text-sm text-white/65">
           Each video template is a visual system — framing, captions, cuts, colour.
           The thumbnail under each one is a real frame from a test render with that
@@ -243,7 +244,7 @@ export default async function TemplatesPage() {
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <h3 className="font-semibold">{t.name}{t.default ? " · default" : ""}</h3>
                 </div>
-                <p className="text-sm text-white/65">{t.description}</p>
+                <p className="text-sm text-white/65">{cleanDescription(t.description)}</p>
               </article>
             ))}
           </div>
@@ -261,7 +262,7 @@ export default async function TemplatesPage() {
             count: String(motionTemplates.templates.length),
             content: (
       <section className="space-y-4">
-        <h2 className="text-lg font-semibold">Motion templates — rendered locally, pick by looking</h2>
+        <h2 className="text-lg font-semibold">Motion templates ({motionTemplates.templates.length}) — rendered locally, pick by looking</h2>
         <p className="text-sm text-white/65">
           Each motion template is a local render — an HTML + animation composition
           built from a script and rendered on this machine, no AI video model
@@ -271,21 +272,7 @@ export default async function TemplatesPage() {
         {motionTemplates.templates.length ? (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {motionTemplates.templates.map((t, i) => (
-              <article className="panel space-y-3" key={t.key}>
-                {motionThumbs[i] ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={motionThumbs[i]!} alt={`${t.name} — real frame from a render`} className="mx-auto aspect-[9/16] w-48 rounded-xl border border-white/10 object-cover" />
-                ) : (
-                  <div className="rounded-xl border border-white/10 p-6 text-sm text-white/60">Thumbnail unavailable — no render yet for this template</div>
-                )}
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <h3 className="font-semibold">{t.name}</h3>
-                  {t.kind !== "template" ? (
-                    <span className="status-pill">{t.kind === "film" ? "film" : "motifs"}</span>
-                  ) : null}
-                </div>
-                <p className="text-sm text-white/65">{t.description}</p>
-              </article>
+              <MotionTemplateCard key={t.key} name={t.name} kind={t.kind} description={t.description} thumbnail={motionThumbs[i] ?? null} />
             ))}
           </div>
         ) : (
@@ -302,26 +289,25 @@ export default async function TemplatesPage() {
             count: sample ? `${sample.set.slides.length} slides` : undefined,
             content: (
       <section className="space-y-4">
-        <h2 className="text-lg font-semibold">Carousel family — a full 7-role set, rendered live</h2>
+        <h2 className="text-lg font-semibold">Carousel family ({sample ? sample.set.slides.length : 0} slides) — rendered live</h2>
         <p className="text-sm text-white/65">
           One carousel is cover → second hook → stake → one body slide per idea → proof →
           summary → end. Every slide is 1080×1350 and shares one visual system. The end slide
           carries exactly one ask: comment the keyword and the influencer DMs the guide. Sample
           below: “{CAROUSEL_SAMPLE.topic}”, {CAROUSEL_SAMPLE.style} style, keyword{" "}
-          <span className="font-mono">{CAROUSEL_SAMPLE.keyword}</span>, hook formula{" "}
-          <span className="font-mono">{CAROUSEL_SAMPLE.hookFormula}</span>.
+          “{CAROUSEL_SAMPLE.keyword}”, hook formula {humanTitle(CAROUSEL_SAMPLE.hookFormula)}.
         </p>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {HOOK_FORMULAS.map((f) => (
             <div key={f.key} className="rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-xs text-white/70">
-              <span className="font-mono text-white/90">{f.id}</span> · {f.name}
-              <span className="mt-0.5 block font-mono text-white/50">{f.pattern}</span>
+              <span className="font-medium text-white/90">{humanTitle(f.name)}</span>
+              <span className="mt-0.5 block text-white/50">{f.pattern}</span>
             </div>
           ))}
         </div>
         <p className="text-xs text-white/45">
-          Cover-hook formulas — every produced hook is validated to 5–10 words, and the judge
-          enforces the same range. Build your own set from Studio → Create carousel.
+          Cover-hook formulas — every hook is kept to 5–10 words. Build your own set from
+          Studio → Create carousel.
         </p>
         {sample ? (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -335,17 +321,17 @@ export default async function TemplatesPage() {
                 )}
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <h3 className="font-semibold">
-                    Slide {i + 1} · {s.role}
+                    Slide {i + 1} · {humanTitle(s.role)}
                   </h3>
                   <span className="status-pill">
-                    {s.id} · {s.size[0]}×{s.size[1]}
+                    {s.size[0]}×{s.size[1]}
                   </span>
                 </div>
                 <p className="text-sm text-white/65">{ROLE_BLURBS[s.role] ?? s.role}</p>
                 <p className="whitespace-pre-line text-sm text-white/80">{sample.texts[i]}</p>
                 {s.role === "end" ? (
                   <p className="text-xs text-white/50">
-                    Keyword CTA — comment <span className="font-mono">{sample.set.keyword ?? CAROUSEL_SAMPLE.keyword}</span> to trigger the DM guide.
+                    Keyword call-to-action — comment “{sample.set.keyword ?? CAROUSEL_SAMPLE.keyword}” to trigger the DM guide.
                   </p>
                 ) : null}
               </article>
@@ -370,6 +356,8 @@ export default async function TemplatesPage() {
             label: "Quote templates",
             count: String(templates.length),
             content: (
+      <section className="space-y-4">
+        <h2 className="text-lg font-semibold">Quote templates ({templates.length})</h2>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {templates.map((t, i) => (
           <article className="panel space-y-3" key={t.id}>
@@ -382,16 +370,12 @@ export default async function TemplatesPage() {
             <div className="flex flex-wrap items-start justify-between gap-2">
               <h2 className="font-semibold">{t.name}</h2>
               <span className="status-pill">
-                {t.form} · {t.size[0]}×{t.size[1]}
+                {humanTitle(t.form)} · {t.size[0]}×{t.size[1]}
               </span>
             </div>
             <p className="text-sm text-white/65">{t.description}</p>
-            <p className="font-mono text-xs text-white/50">
-              {t.id}
-              {t.family ? ` · ${t.family}` : ""}
-              {t.slide_role ? ` · ${t.slide_role}` : ""}
-              {t.is_carousel_family ? " · carousel family" : ""}
-              {(t.engines ?? []).length ? ` · ${(t.engines ?? []).join("+")}` : ""}
+            <p className="text-xs text-white/50">
+              {[t.family ? humanTitle(t.family) : null, t.slide_role ? humanTitle(t.slide_role) : null, t.is_carousel_family ? "Carousel family" : null].filter(Boolean).join(" · ")}
             </p>
             {t.palette ? (
               <p className="flex items-center gap-2 text-xs text-white/50">
@@ -401,10 +385,10 @@ export default async function TemplatesPage() {
                 <span>{(t.fonts ?? []).join(", ")}</span>
               </p>
             ) : null}
-            {t.spec_ref ? <p className="text-xs text-white/40">{t.spec_ref}</p> : null}
           </article>
         ))}
       </div>
+      </section>
             ),
           },
         ]}

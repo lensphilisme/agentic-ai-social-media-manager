@@ -26,9 +26,20 @@ export default async function InfluencersPage() {
       <TopBar
         title="Influencers"
         right={
-          <Link className="action action-primary" href="/influencers/new">
-            Create influencer
-          </Link>
+          pages.length ? (
+            <Link className="action action-primary" href="/influencers/new">
+              Create influencer
+            </Link>
+          ) : (
+            <span className="flex flex-col items-end gap-1">
+              <span aria-disabled="true" title="Connect a Facebook Page first" className="action action-primary cursor-not-allowed opacity-50">
+                Create influencer
+              </span>
+              <span className="text-xs text-white/50">
+                Connect a Page first — <Link href="/pages/connect" className="underline">connect now</Link>
+              </span>
+            </span>
+          )
         }
       />
       <p className="text-sm text-white/65">

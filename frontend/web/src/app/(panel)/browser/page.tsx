@@ -21,7 +21,7 @@ export default function BrowserCapturePage() {
   const [agents, setAgents] = useState<AgentRow[]>([]);
   const [agentId, setAgentId] = useState<string>("");
 
-  const [url, setUrl] = useState<string>("https://example.com");
+  const [url, setUrl] = useState<string>("");
   const [fullPage, setFullPage] = useState(true);
   const [loading, setLoading] = useState(false);
   const [out, setOut] = useState<CaptureResponse | null>(null);
@@ -115,7 +115,7 @@ export default function BrowserCapturePage() {
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
-                placeholder="https://www.facebook.com/..."
+                placeholder="https://example.com — paste the page to capture"
               />
             </label>
 
@@ -129,12 +129,19 @@ export default function BrowserCapturePage() {
               Full page screenshot
             </label>
 
+            {agents.length === 0 ? (
+              <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-200/90">
+                No agent exists yet — captures are saved under an agent.{" "}
+                <a href="/agents/new" className="underline">Create an agent</a> first.
+              </div>
+            ) : null}
             {err ? <div role="alert" className="text-sm text-rose-200">{err}</div> : null}
 
             <button
               type="button"
               onClick={capture}
-              disabled={loading}
+              disabled={loading || agents.length === 0 || !url.trim()}
+              title={agents.length === 0 ? "Create an agent first" : !url.trim() ? "Enter a URL to capture" : undefined}
               className={[
                 "w-full rounded-xl px-4 py-2 text-sm font-medium transition",
                 "border border-white/10 bg-white/5 hover:bg-white/10",

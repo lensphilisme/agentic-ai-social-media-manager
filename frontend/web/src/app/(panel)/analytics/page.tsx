@@ -190,7 +190,7 @@ export default async function AnalyticsPage() {
             ))}
             {(bestTypes?.buckets || []).length === 0 ? (
               <div className="text-sm text-white/55">
-                No data yet. Run analytics tick and publish a few posts.
+                No data yet. Refresh analytics from the Dashboard and publish a few posts.
               </div>
             ) : null}
           </div>
@@ -256,7 +256,7 @@ export default async function AnalyticsPage() {
               {(topPosts?.posts || []).length === 0 ? (
                 <tr>
                   <td colSpan={4} className="px-5 py-10 text-sm text-white/60">
-                    No analytics yet. Run `POST /analytics/tick` and publish posts.
+                    No analytics yet. Refresh analytics from the Dashboard and publish a few posts.
                   </td>
                 </tr>
               ) : null}
@@ -312,8 +312,8 @@ export default async function AnalyticsPage() {
                   {(abPerformance?.templates || []).length === 0 ? (
                     <tr>
                       <td colSpan={4} className="px-5 py-10 text-sm text-white/60">
-                        No measured data yet. Publish template-stamped posts and run
-                        the analytics tick; results appear here once real metrics arrive.
+                        No measured data yet. Publish posts and refresh analytics;
+                        results appear here once real metrics arrive.
                       </td>
                     </tr>
                   ) : null}

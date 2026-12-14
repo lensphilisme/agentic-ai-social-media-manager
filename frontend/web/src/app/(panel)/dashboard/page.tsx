@@ -45,9 +45,9 @@ export default async function DashboardPage() {
         title="Dashboard"
         right={
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <ActionButton label="Collect Analytics" endpoint="/analytics/tick" />
-            <ActionButton label="Scheduler Tick" endpoint="/scheduler/tick" />
-            <ActionButton label="Run All Agents" endpoint="/orchestrator/tick" />
+            <ActionButton label="Refresh analytics" endpoint="/analytics/tick" disabled={pagesConnected === 0} disabledReason={pagesConnected === 0 ? "Connect a Page first" : undefined} />
+            <ActionButton label="Run scheduler now" endpoint="/scheduler/tick" disabled={activeAgents === 0} disabledReason={activeAgents === 0 ? "Create an agent first" : undefined} />
+            <ActionButton label="Run all agents" endpoint="/orchestrator/tick" disabled={activeAgents === 0} disabledReason={activeAgents === 0 ? "Create an agent first" : undefined} />
           </div>
         }
       />
@@ -60,7 +60,7 @@ export default async function DashboardPage() {
           <div className="rounded-xl border border-white/10 bg-black/20 p-4">
             <div className="text-xs text-white/55">1. Connect a page</div>
             <div className="mt-2 text-sm text-white/80">
-              {pagesConnected > 0 ? "Done" : "Connect your Facebook Page ID + token."}
+              {pagesConnected > 0 ? "Done" : "Connect with Facebook and pick your Pages."}
             </div>
             <div className="mt-3">
               <Link
@@ -107,7 +107,15 @@ export default async function DashboardPage() {
             <div className="mt-2 text-sm text-white/80">
               Use Run All Agents for an immediate cycle, then let workers run continuously.
             </div>
-            <div className="mt-3 text-xs text-white/55">
+            <div className="mt-3">
+              <Link
+                href="/scheduler"
+                className="inline-flex rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
+              >
+                Review scheduler
+              </Link>
+            </div>
+            <div className="mt-2 text-xs text-white/55">
               Tip: review approvals in Scheduler before anything posts.
             </div>
           </div>
@@ -124,7 +132,7 @@ export default async function DashboardPage() {
         <StatCard
           label="Active agents"
           value={data?.active_agents ?? "-"}
-          note="Run All Agents triggers a full cycle immediately"
+          note="“Run all agents” triggers a full cycle immediately"
           accent="mint"
         />
         <StatCard
@@ -143,7 +151,7 @@ export default async function DashboardPage() {
 
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="lg:col-span-2">
-          <MetricLineChart title={data?.followers_series?.length ? "Page followers" : "Page likes"} points={data?.followers_series?.length ? data.followers_series.map(point => ({ x: point.day, y: point.followers_count })) : followerPoints} />
+          <MetricLineChart title={data?.followers_series?.length ? "Page followers" : "Page likes"} points={data?.followers_series?.length ? data.followers_series.map(point => ({ x: point.day, y: point.followers_count })) : followerPoints} emptyText={pagesConnected === 0 ? "Connect a Facebook Page to start tracking follower growth here." : undefined} emptyHref={pagesConnected === 0 ? "/pages/connect" : undefined} emptyLabel={pagesConnected === 0 ? "Connect a Page" : undefined} />
         </div>
         <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
           <div className="text-sm text-white/65">System Pulse</div>
@@ -159,7 +167,7 @@ export default async function DashboardPage() {
             </div>
           </div>
           <div className="mt-4 text-xs text-white/50">
-            If follower growth is empty, run analytics and ensure Facebook page tokens are connected.
+            If follower growth is empty, refresh analytics and make sure a Facebook Page is connected.
           </div>
         </div>
       </section>

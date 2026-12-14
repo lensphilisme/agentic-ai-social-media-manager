@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { apiGetJson, apiPostJson } from "@/lib/api";
 import { WizardNav, WizardProgress, type WizardStepDef } from "@/components/Wizard";
 
@@ -41,6 +41,10 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
   const [frequency, setFrequency] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [error]);
 
   // Wizard state lives here in the parent, so Back never loses typed input.
   const [step, setStep] = useState(0);
@@ -195,7 +199,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
         </div>
       ) : null}
       {error ? (
-        <p role="alert" className="panel text-sm text-rose-200">
+        <p ref={errorRef} role="alert" className="panel scroll-mt-24 border-rose-400/40 bg-rose-400/10 text-sm text-rose-100">
           {error}
         </p>
       ) : null}
@@ -210,7 +214,13 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block text-sm">
               Name
-              <input className="field mt-1" value={name} onChange={(e) => setName(e.target.value)} placeholder="Anna" />
+              <input
+                className={`field mt-1 ${error === "Give the influencer a name." ? "border-rose-400/70 ring-2 ring-rose-400/30" : ""}`}
+                aria-invalid={error === "Give the influencer a name." || undefined}
+                value={name}
+                onChange={(e) => { setName(e.target.value); if (error === "Give the influencer a name.") setError(""); }}
+                placeholder="Anna"
+              />
             </label>
             <label className="block text-sm">
               Handle

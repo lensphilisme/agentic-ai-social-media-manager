@@ -265,10 +265,17 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
       <form action={createTask} className="rounded-2xl border border-white/10 bg-white/5 p-5">
         <div className="text-sm text-white/65">Create Task</div>
         <div className="mt-4 space-y-3">
+          {agents.length === 0 ? (
+            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-200/90">
+              No agent exists yet, so there is nothing to queue outreach for.{" "}
+              <a href="/agents/new" className="underline">Create an agent</a> first (it needs a connected Page).
+            </div>
+          ) : null}
           <label className="block text-xs text-white/60">
             Agent
             <select
               name="agent_id"
+              disabled={agents.length === 0}
               className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
               defaultValue={agents[0]?.id || ""}
             >
@@ -318,6 +325,8 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
 
           <button
             type="submit"
+            disabled={agents.length === 0}
+            title={agents.length === 0 ? "Create an agent first" : undefined}
             className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium transition hover:bg-white/10"
           >
             Add to Queue
@@ -335,10 +344,17 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
           Schedules 1 follow per hour (or your interval) as approved tasks. You still execute them manually in Facebook.
         </div>
         <div className="mt-4 space-y-3">
+          {agents.length === 0 ? (
+            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-200/90">
+              No agent exists yet, so there is nothing to queue outreach for.{" "}
+              <a href="/agents/new" className="underline">Create an agent</a> first (it needs a connected Page).
+            </div>
+          ) : null}
           <label className="block text-xs text-white/60">
             Agent
             <select
               name="bulk_agent_id"
+              disabled={agents.length === 0}
               className="mt-1 w-full rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-sm text-white outline-none focus:border-white/20"
               defaultValue={agents[0]?.id || ""}
             >
@@ -375,6 +391,8 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
 
           <button
             type="submit"
+            disabled={agents.length === 0}
+            title={agents.length === 0 ? "Create an agent first" : undefined}
             className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-2 text-sm font-medium transition hover:bg-white/10"
           >
             Schedule
