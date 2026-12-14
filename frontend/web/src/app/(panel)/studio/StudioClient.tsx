@@ -617,7 +617,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                 </div>
               ) : null}
 
-              <div className="mt-3 text-xs text-white/45">
+              <div className="mt-3 text-xs text-white/60">
                 Selected: {selectedAgent ? `${selectedAgent.name} (#${selectedAgent.id})` : "-"} on{" "}
                 {selectedPage ? selectedPage.page_name || selectedPage.page_id : "-"}
               </div>
@@ -642,7 +642,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
               )}
 
               <div className="mt-3 space-y-2">
-                <div className="text-[11px] text-white/55">Template</div>
+                <div className="text-xs text-white/55">Template</div>
                 <div className="flex gap-2">
                   <select
                     value={quoteTemplate}
@@ -668,14 +668,14 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                     {loading ? "Rendering…" : contentType === "story_image" ? "Render Story preview" : media?.url ? "Regenerate" : "Render"}
                   </button>
                 </div>
-                <div className="text-[11px] text-white/55">
+                <div className="text-xs text-white/55">
                   Works for all templates. Auto uses the agent&apos;s allowed quote templates. Twitter Light/Dark renders a twitter-style card.
                 </div>
                 {carouselMedia.length > 0 ? <div className="text-xs text-white/65">{carouselMedia.length} carousel slides ready</div> : null}
               </div>
 
               <div className="mt-3 space-y-2">
-                <label className="block text-[11px] text-white/55">
+                <label className="block text-xs text-white/55">
                   Image text (used on the template)
                   <textarea
                     value={quoteText}
@@ -686,7 +686,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                   />
                 </label>
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                  <label className="block text-[11px] text-white/55">
+                  <label className="block text-xs text-white/55">
                     Attribution (optional)
                     <input
                       value={quoteAttribution}
@@ -695,7 +695,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
                       placeholder=""
                     />
                   </label>
-                  <label className="block text-[11px] text-white/55">
+                  <label className="block text-xs text-white/55">
                     Background prompt (optional)
                     <input
                       value={quoteBackgroundPrompt}
@@ -709,7 +709,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
               {out ? (
                 <details className="mt-4">
                   <summary className="cursor-pointer text-xs text-white/55">Raw output JSON</summary>
-                  <pre className="mt-2 max-h-[240px] overflow-auto rounded-xl border border-white/10 bg-black/30 p-3 text-[11px] text-white/70">
+                  <pre className="mt-2 max-h-[240px] overflow-auto rounded-xl border border-white/10 bg-black/30 p-3 text-xs text-white/70">
                     {JSON.stringify(out, null, 2)}
                   </pre>
                 </details>

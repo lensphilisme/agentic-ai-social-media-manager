@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { apiGetJson, apiPostJson } from "@/lib/api";
 import { dateRange, formatWhen } from "@/lib/display-time";
+import { EmptyState } from "@/components/EmptyState";
 
 type Entry = {
   id: string;
@@ -52,7 +53,7 @@ function EventCard({ entry, zone, action }: { entry: Entry; zone: string; action
         <span className="status-pill">{entry.status}</span>
       </div>
       {entry.detail ? <p className="break-words text-sm text-white/65">{entry.detail}</p> : null}
-      {context ? <p className="text-xs text-white/50">{context}</p> : null}
+      {context ? <p className="text-xs text-white/60">{context}</p> : null}
       {link || action ? (
         <div className="flex flex-wrap gap-2">
           {link ? <Link className="action" href={link.href}>{link.label}</Link> : null}
@@ -255,13 +256,13 @@ export function ActivityClient({ zone }: { zone: string }) {
           <EventCard key={entry.id} entry={entry} zone={zone} action={
             <button className="action" disabled={acknowledging !== null} onClick={() => void acknowledge(entry.id)}>Acknowledge alert</button>
           } />
-        )) : <p className="panel text-sm text-white/65">{loading ? "Loading alerts…" : "No unacknowledged alerts."}</p>}
+        )) : loading ? <p role="status" className="panel text-sm text-white/65">Loading alerts…</p> : <EmptyState compact icon="check" title="All clear" message="No unacknowledged alerts. Failures and delivery problems will show up here." />}
       </section>
       <section aria-labelledby="activity-heading" className="space-y-3">
         <h2 id="activity-heading" className="text-lg font-semibold">Recent activity</h2>
         {items.length ? <ol className="space-y-3">
           {items.map((entry) => <li key={entry.id}><EventCard entry={entry} zone={zone} /></li>)}
-        </ol> : <p role="status" className="panel text-sm text-white/65">{loading ? "Loading activity…" : "No activity recorded yet."}</p>}
+        </ol> : loading ? <p role="status" className="panel text-sm text-white/65">Loading activity…</p> : <EmptyState icon="activity" title="No activity yet" message="Posts, replies and deliveries will be recorded here once an agent starts running." ctaHref="/agents" ctaLabel="View agents" />}
         <div className="flex justify-between gap-3">
           <button className="action" disabled={!offset || loading} onClick={() => setOffset(Math.max(0, offset - pageSize))}>Previous</button>
           <span className="self-center text-xs text-white/60">Page {offset / pageSize + 1}</span>
@@ -278,7 +279,7 @@ export function ActivityClient({ zone }: { zone: string }) {
               <p className="mt-2 text-xs text-white/55">{item.sample_size} measured posts in the past {recommendationDays} days · {(item.avg_engagement_rate * 100).toFixed(2)}% average engagement</p>
             </article>
           ))}
-        </div> : <p className="panel text-sm text-white/65">Not enough data. Recommendations require three measured posts per format in the past {recommendationDays} days.</p>}
+        </div> : <EmptyState compact icon="chart" title="Not enough data yet" message={`Recommendations need three measured posts per format in the past ${recommendationDays} days.`} />}
       </section>
       <form className="panel space-y-3" aria-labelledby="export-heading" onSubmit={(event) => {
         event.preventDefault();

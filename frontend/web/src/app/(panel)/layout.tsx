@@ -25,7 +25,7 @@ export default async function PanelLayout({ children }: { children: React.ReactN
         >
           {/* Compact on mobile: email hidden (it is in Account), just
               Sign out — the old stack ate ~190px before content. */}
-          <div className="mb-2 flex items-center justify-end gap-3 text-xs text-white/65 md:mb-5">
+          <div className="mb-2 flex items-center justify-end gap-3 text-sm text-white/75 md:mb-5">
             <span className="hidden max-w-full break-all sm:inline">{user.email}</span>
             <LogoutButton />
           </div>

@@ -418,7 +418,7 @@ export function CaptionStyleEditor({
               // eslint-disable-next-line @next/next/no-img-element
               <img src={previewUrl} alt={`Caption preview for ${templateName}`} className="h-full w-full object-cover" />
             ) : (
-              <div className="flex h-full items-center justify-center p-4 text-center text-sm text-white/50">
+              <div className="flex h-full items-center justify-center p-4 text-center text-sm text-white/60">
                 {previewError ? "Preview unavailable." : "Loading preview…"}
               </div>
             )}
@@ -433,7 +433,7 @@ export function CaptionStyleEditor({
               {previewError}
             </p>
           ) : null}
-          <p className="text-xs text-white/45">Real caption text, rendered in the style being edited.</p>
+          <p className="text-xs text-white/60">Real caption text, rendered in the style being edited.</p>
         </section>
 
         <section className={`min-w-0 space-y-5 ${disabled ? "opacity-60" : ""}`} aria-disabled={disabled || undefined}>
@@ -457,7 +457,7 @@ export function CaptionStyleEditor({
                 <span className="min-w-0 truncate" style={{ fontFamily: `'${chosenFontFamily}', sans-serif` }}>
                   {draft.fontFamily ?? `AI default — ${defaultStyle.font}`}
                 </span>
-                <span aria-hidden="true" className="shrink-0 text-white/50">
+                <span aria-hidden="true" className="shrink-0 text-white/60">
                   {fontOpen ? "▴" : "▾"}
                 </span>
               </button>
@@ -520,7 +520,7 @@ export function CaptionStyleEditor({
             <p className="break-words text-base leading-snug text-white/85" style={sampleStyle}>
               {SAMPLE_CAPTION_TEXT}
             </p>
-            <p className="text-xs text-white/45">Sample line in the chosen font.</p>
+            <p className="text-xs text-white/60">Sample line in the chosen font.</p>
 
             <div className="space-y-2 rounded-xl border border-white/10 bg-black/20 p-3">
               <label className="block text-sm">
@@ -544,7 +544,7 @@ export function CaptionStyleEditor({
                   </button>
                 </span>
               </label>
-              <p className="text-xs text-white/45">Only free (OFL-licensed) Google Fonts are accepted.</p>
+              <p className="text-xs text-white/60">Only free (OFL-licensed) Google Fonts are accepted.</p>
               {addFontMessage ? (
                 <p role="status" className="text-sm text-emerald-100">
                   {addFontMessage}
@@ -574,7 +574,7 @@ export function CaptionStyleEditor({
               className="mt-2 w-full disabled:cursor-not-allowed disabled:opacity-40"
               onChange={(e) => set("sizeScale", Number(e.target.value))}
             />
-            <span className="mt-0.5 flex justify-between text-xs text-white/45">
+            <span className="mt-0.5 flex justify-between text-xs text-white/60">
               <span>50%</span>
               <span>100% (template size)</span>
               <span>200%</span>
@@ -590,7 +590,7 @@ export function CaptionStyleEditor({
               disabled={disabled}
             />
           </div>
-          <p className="text-xs text-white/45">
+          <p className="text-xs text-white/60">
             The highlight colour is the keyword word the engine picks each beat — changeable here even though the AI
             picks the word.
           </p>
@@ -613,7 +613,7 @@ export function CaptionStyleEditor({
                 className="mt-2 w-full disabled:cursor-not-allowed disabled:opacity-40"
                 onChange={(e) => set("strokeWidth", Number(e.target.value))}
               />
-              <span className="mt-0.5 flex justify-between text-xs text-white/45">
+              <span className="mt-0.5 flex justify-between text-xs text-white/60">
                 <span>0px</span>
                 <span>12px</span>
               </span>

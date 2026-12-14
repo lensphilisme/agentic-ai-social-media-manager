@@ -102,7 +102,7 @@ export default async function InfluencerDetailPage({ params }: { params: Promise
                       <span>{a.status}</span>
                     </div>
                     <p className="break-words text-white/70">{a.text.slice(0, 280)}</p>
-                    <p className="text-xs text-white/50">
+                    <p className="text-xs text-white/60">
                       Source: {a.source}
                       {a.series_id ? ` · series ${a.series_id.slice(0, 8)}… part ${a.series_part} of ${a.series_total}` : ""}
                     </p>

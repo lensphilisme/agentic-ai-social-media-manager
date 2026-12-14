@@ -23,7 +23,7 @@ export function MetricLineChart(props: {
     return (
       <div className="flex h-full min-h-[280px] flex-col rounded-2xl border border-white/10 bg-white/5 p-5">
         <div className="text-sm text-white/65">{props.title}</div>
-        <div className="mt-1 text-xs text-white/50">Last 30 days</div>
+        <div className="mt-1 text-xs text-white/60">Last 30 days</div>
         <div className="mt-4 flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-white/15 bg-black/20 px-6 py-10 text-center">
           <p className="max-w-sm text-sm text-white/65">
             {props.emptyText ||
@@ -63,7 +63,7 @@ export function MetricLineChart(props: {
       <div className="flex items-baseline justify-between gap-4">
         <div>
           <div className="text-sm text-white/65">{props.title}</div>
-          <div className="mt-1 text-xs text-white/50">
+          <div className="mt-1 text-xs text-white/60">
             {props.subtitle || `Latest: ${fmt(last.y)}`}
           </div>
         </div>

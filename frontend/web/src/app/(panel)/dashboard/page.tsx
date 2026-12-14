@@ -166,7 +166,7 @@ export default async function DashboardPage() {
               Engagement Engine: autolike, like comments, internal pin.
             </div>
           </div>
-          <div className="mt-4 text-xs text-white/50">
+          <div className="mt-4 text-xs text-white/60">
             If follower growth is empty, refresh analytics and make sure a Facebook Page is connected.
           </div>
         </div>

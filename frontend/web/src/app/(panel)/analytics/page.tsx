@@ -2,6 +2,7 @@ import { MetricLineChart } from "@/components/MetricLineChart";
 import { PacingGroups, type PacingGroup } from "@/components/PacingGroups";
 import { SectionTabs } from "@/components/SectionTabs";
 import { TopBar } from "@/components/TopBar";
+import { EmptyState } from "@/components/EmptyState";
 import { apiGetJson } from "@/lib/server-api";
 
 export default async function AnalyticsPage() {
@@ -174,7 +175,7 @@ export default async function AnalyticsPage() {
         <div className="lg:col-span-2">
           <MetricLineChart title={overview?.followers_series?.length ? "Page followers" : "Page likes"} points={overview?.followers_series?.length ? overview.followers_series.map(point => ({ x: point.day, y: point.followers_count })) : followerSeries} />
         </div>
-        <div className="rounded-2xl border border-white/10 bg-white/5 p-5">
+        <div className="flex h-full flex-col rounded-2xl border border-white/10 bg-white/5 p-5">
           <div className="text-sm text-white/65">Best Content Type</div>
           <div className="mt-4 space-y-2">
             {(bestTypes?.buckets || []).slice(0, 6).map((b) => (
@@ -189,9 +190,7 @@ export default async function AnalyticsPage() {
               </div>
             ))}
             {(bestTypes?.buckets || []).length === 0 ? (
-              <div className="text-sm text-white/55">
-                No data yet. Refresh analytics from the Dashboard and publish a few posts.
-              </div>
+              <EmptyState compact icon="chart" title="No data yet" message="Publish a few posts, then refresh analytics from the Dashboard." ctaHref="/dashboard" ctaLabel="Go to Dashboard" />
             ) : null}
           </div>
         </div>
@@ -255,8 +254,8 @@ export default async function AnalyticsPage() {
               ))}
               {(topPosts?.posts || []).length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="px-5 py-10 text-sm text-white/60">
-                    No analytics yet. Refresh analytics from the Dashboard and publish a few posts.
+                  <td colSpan={4} className="px-5 py-6">
+                    <EmptyState compact icon="chart" title="No post analytics yet" message="Publish a few posts, then refresh analytics from the Dashboard." ctaHref="/dashboard" ctaLabel="Go to Dashboard" />
                   </td>
                 </tr>
               ) : null}
@@ -311,9 +310,8 @@ export default async function AnalyticsPage() {
                   ))}
                   {(abPerformance?.templates || []).length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="px-5 py-10 text-sm text-white/60">
-                        No measured data yet. Publish posts and refresh analytics;
-                        results appear here once real metrics arrive.
+                      <td colSpan={4} className="px-5 py-6">
+                        <EmptyState compact icon="chart" title="No measured data yet" message="Publish posts and refresh analytics — results appear here once real metrics arrive." />
                       </td>
                     </tr>
                   ) : null}
@@ -349,10 +347,7 @@ export default async function AnalyticsPage() {
                 </div>
               ))}
               {(abTests?.tests || []).length === 0 ? (
-                <div className="text-sm text-white/55">
-                  No measured data yet. Create a test with POST /ab/tests and publish
-                  posts for both templates.
-                </div>
+                <EmptyState compact icon="chart" title="No A/B tests yet" message="Once both templates in a test have published posts with real metrics, the winner shows here." />
               ) : null}
               {(abPerformance?.niches || []).length > 0 ? (
                 <div className="pt-2 text-xs text-white/55">

@@ -1,4 +1,5 @@
 import { TopBar } from "@/components/TopBar";
+import { EmptyState } from "@/components/EmptyState";
 import { apiGetJson } from "@/lib/server-api";
 import Link from "next/link";
 
@@ -44,7 +45,15 @@ export default async function PagesPage() {
             </li>
           ))}
         </ul>
-      ) : <p className="panel text-sm text-white/65">Connect a Facebook Page to create an agent and schedule posts.</p>}
+      ) : (
+        <EmptyState
+          icon="page"
+          title="No Pages connected"
+          message="Pages are the Facebook and Instagram accounts everything else works on. Connect one to create agents and influencers and schedule posts."
+          ctaHref="/pages/connect"
+          ctaLabel="Connect a Page"
+        />
+      )}
     </div>
   );
 }

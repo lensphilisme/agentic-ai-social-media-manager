@@ -39,15 +39,47 @@ function displayError(error: unknown) {
 }
 
 function dateLabel(value: string, timeZone: string) {
-  const absolute = /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? value : `${value}Z`;
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone }).format(new Date(absolute));
+  // Backend timestamps may arrive naive ("2026-12-12 10:00:00") — normalise
+  // to ISO UTC, and never surface "Invalid Date" to the user.
+  const iso = value.trim().replace(" ", "T");
+  const absolute = /(?:Z|[+-]\d\d:?\d\d)$/i.test(iso) ? iso : `${iso}Z`;
+  const date = new Date(absolute);
+  if (Number.isNaN(date.getTime())) return "date unavailable";
+  try {
+    return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone }).format(date);
+  } catch {
+    return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+  }
+}
+
+/** Session labels are stored as raw user-agent strings; show a friendly
+ *  "Chrome on Windows" instead of the full UA. */
+function friendlyDevice(label: string) {
+  const ua = label || "";
+  // Logins proxied through the frontend arrive with a "node" user-agent.
+  if (/^(node|undici|axios|python-requests)/i.test(ua)) return "Web session";
+  if (!ua || !/mozilla|applewebkit|gecko/i.test(ua)) return ua || "Unknown device";
+  const browser = /edg\//i.test(ua) ? "Edge"
+    : /opr\/|opera/i.test(ua) ? "Opera"
+    : /firefox\//i.test(ua) ? "Firefox"
+    : /chrome\/|crios\//i.test(ua) ? "Chrome"
+    : /safari\//i.test(ua) ? "Safari"
+    : "Browser";
+  const os = /iphone/i.test(ua) ? "iPhone"
+    : /ipad/i.test(ua) ? "iPad"
+    : /android/i.test(ua) ? "Android"
+    : /windows/i.test(ua) ? "Windows"
+    : /macintosh|mac os/i.test(ua) ? "Mac"
+    : /linux/i.test(ua) ? "Linux"
+    : "";
+  return os ? `${browser} on ${os}` : browser;
 }
 
 const SESSIONS_PER_PAGE = 20;
 
 function SessionRow({ session, timeZone, busy, onRevoke }: { session: Session; timeZone: string; busy: boolean; onRevoke: (id: string) => void }) {
   return <li className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
-    <div className="min-w-0"><p className="break-words text-sm">{session.current ? "This session" : session.label || "Other session"}</p><p className="text-sm text-white/65">Expires {dateLabel(session.expires_at, timeZone)}</p></div>
+    <div className="min-w-0"><p className="break-words text-sm font-medium">{session.current ? "This device" : friendlyDevice(session.label)}</p><p className="text-sm text-white/65">{session.current ? `${friendlyDevice(session.label)} · ` : ""}Signed in {dateLabel(session.created_at, timeZone)} · expires {dateLabel(session.expires_at, timeZone)}</p></div>
     {!session.current && <button className={secondary} disabled={busy} onClick={() => onRevoke(session.id)}>Revoke session</button>}
   </li>;
 }
@@ -152,6 +184,7 @@ export default function AccountPage() {
             id: "profile",
             label: "Profile & usage",
             content: (
+        <div className="grid items-start gap-4 lg:grid-cols-2">
         <form onSubmit={saveSettings} className={card}>
           <h2 className="text-lg font-semibold">Timezone and usage</h2>
           <label className="block text-sm">Account timezone<input name="timezone" className={input} defaultValue={data.settings.timezone} required spellCheck={false} maxLength={64} list="suggested-zones" /></label>
@@ -164,13 +197,22 @@ export default function AccountPage() {
           </div>
           <button disabled={busy} className={action}>Save preferences</button>
         </form>
+        <section className={card} aria-labelledby="usage-heading">
+          <h2 id="usage-heading" className="text-lg font-semibold">Usage today</h2>
+          <dl className="grid grid-cols-2 gap-3 text-sm">
+            <div><dt className="text-white/60">Text generations</dt><dd className="mt-1 text-xl font-semibold">{data.settings.daily_text_used} <span className="text-sm font-normal text-white/60">/ {data.settings.daily_text_limit}</span></dd></div>
+            <div><dt className="text-white/60">Images</dt><dd className="mt-1 text-xl font-semibold">{data.settings.daily_image_used} <span className="text-sm font-normal text-white/60">/ {data.settings.daily_image_limit}</span></dd></div>
+          </dl>
+          <p className="text-sm text-white/65">Limits reset at local midnight ({data.settings.timezone}). Raise them in the form if agents are hitting the cap.</p>
+        </section>
+        </div>
             ),
           },
           {
             id: "security",
             label: "Security",
             content: (
-        <div className="space-y-4">
+        <div className="grid items-start gap-4 lg:grid-cols-2">
         <form onSubmit={savePassword} className={card}>
           <h2 className="text-lg font-semibold">Change password</h2>
           <label className="block text-sm">Current password<input name="password" type="password" autoComplete="current-password" required className={input} /></label>
@@ -198,7 +240,7 @@ export default function AccountPage() {
             id: "sessions",
             label: "Sessions & activity",
             content: (
-        <div className="space-y-4">
+        <div className="grid items-start gap-4 lg:grid-cols-[3fr_2fr]">
       <section className={card} aria-labelledby="sessions-heading">
         <h2 id="sessions-heading" className="text-lg font-semibold">Active sessions</h2>
         {currentSession && <ul className="divide-y divide-white/10"><SessionRow session={currentSession} timeZone={data.settings.timezone} busy={busy} onRevoke={id => void run(() => apiDeleteJson(`/account/sessions/${id}`), "Session revoked.")} /></ul>}
@@ -219,7 +261,7 @@ export default function AccountPage() {
         ]}
       />
     )}
-    <nav aria-label="Legal" className="flex flex-wrap gap-x-5 gap-y-1 pt-1 text-xs text-white/50">
+    <nav aria-label="Legal" className="flex flex-wrap gap-x-5 gap-y-1 pt-1 text-xs text-white/60">
       <Link href="/privacy" className="hover:text-white">Privacy Policy</Link>
       <Link href="/terms" className="hover:text-white">Terms of Service</Link>
       <Link href="/data-deletion" className="hover:text-white">Data Deletion</Link>

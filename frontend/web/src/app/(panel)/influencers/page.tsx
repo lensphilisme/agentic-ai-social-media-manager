@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { TopBar } from "@/components/TopBar";
+import { EmptyState } from "@/components/EmptyState";
 import { apiGetJson } from "@/lib/server-api";
 
 type Influencer = {
@@ -35,7 +36,7 @@ export default async function InfluencersPage() {
               <span aria-disabled="true" title="Connect a Facebook Page first" className="action action-primary cursor-not-allowed opacity-50">
                 Create influencer
               </span>
-              <span className="text-xs text-white/50">
+              <span className="text-xs text-white/60">
                 Connect a Page first — <Link href="/pages/connect" className="underline">connect now</Link>
               </span>
             </span>
@@ -62,7 +63,7 @@ export default async function InfluencersPage() {
             <p className="break-words text-sm text-white/70">{inf.description}</p>
             <dl className="grid grid-cols-2 gap-3 text-sm">
               <div>
-                <dt className="text-xs text-white/50">Feeds</dt>
+                <dt className="text-xs text-white/60">Feeds</dt>
                 <dd>
                   {inf.pages.length
                     ? inf.pages.map((p) => names.get(p.id) || `${p.platform} #${p.id}`).join(", ")
@@ -70,11 +71,11 @@ export default async function InfluencersPage() {
                 </dd>
               </div>
               <div>
-                <dt className="text-xs text-white/50">Posting</dt>
+                <dt className="text-xs text-white/60">Posting</dt>
                 <dd>{inf.posting_frequency} per day</dd>
               </div>
               <div>
-                <dt className="text-xs text-white/50">Templates</dt>
+                <dt className="text-xs text-white/60">Templates</dt>
                 <dd>{inf.preferred_templates.length ? inf.preferred_templates.join(", ") : "Defaults"}</dd>
               </div>
             </dl>
@@ -85,13 +86,13 @@ export default async function InfluencersPage() {
         ))}
       </div>
       {!influencers.length ? (
-        <div className="panel text-sm text-white/65">
-          Create your first influencer after connecting a page.{" "}
-          <Link href="/pages/connect" className="underline">
-            Connect a Page
-          </Link>
-          .
-        </div>
+        <EmptyState
+          icon="influencer"
+          title="No influencers yet"
+          message="An influencer is a persona with its own niche that feeds the Pages you pick. Connect a Page, then create your first one."
+          ctaHref={pages.length ? "/influencers/new" : "/pages/connect"}
+          ctaLabel={pages.length ? "Create influencer" : "Connect a Page"}
+        />
       ) : null}
     </div>
   );

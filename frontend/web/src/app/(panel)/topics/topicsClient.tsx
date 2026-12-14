@@ -350,7 +350,7 @@ export function TopicsClient() {
                 type="button"
                 onClick={() => void refresh()}
                 disabled={loading || !agentId}
-                className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-white/75 hover:bg-white/10 disabled:opacity-60"
+                className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-xs text-white/75 hover:bg-white/10 disabled:opacity-60"
               >
                 Refresh
               </button>
@@ -366,22 +366,22 @@ export function TopicsClient() {
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-[11px] text-white/55">
+                          <div className="text-xs text-white/55">
                             #{s.id} · {s.kind} {s.enabled ? "" : "(disabled)"}
                           </div>
                           {url ? (
-                            <div className="mt-1 truncate font-mono text-[11px] text-white/55">
+                            <div className="mt-1 truncate font-mono text-xs text-white/55">
                               {url}
                             </div>
                           ) : (
-                            <div className="mt-1 text-[11px] text-white/45">No URL</div>
+                            <div className="mt-1 text-xs text-white/60">No URL</div>
                           )}
                         </div>
                         <button
                           type="button"
                           onClick={() => deleteSource(s.id)}
                           disabled={loading || !agentId}
-                          className="shrink-0 rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-[11px] text-rose-50 hover:bg-rose-300/15 disabled:opacity-60"
+                          className="shrink-0 rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-xs text-rose-50 hover:bg-rose-300/15 disabled:opacity-60"
                         >
                           Delete
                         </button>
@@ -391,7 +391,7 @@ export function TopicsClient() {
                 })}
               </div>
             ) : (
-              <div className="mt-2 text-[11px] text-white/50">No sources yet. Add an RSS feed above.</div>
+              <div className="mt-2 text-xs text-white/60">No sources yet. Add an RSS feed above.</div>
             )}
           </div>
                 ),
@@ -400,7 +400,7 @@ export function TopicsClient() {
           />
 
           {err ? <div className="text-xs text-rose-200">{err}</div> : null}
-          <div className="text-xs text-white/50">
+          <div className="text-xs text-white/60">
             Selected: {selectedAgent ? selectedAgent.name : "-"} | Sources: {sources.length} | New topics: {newCount}
           </div>
 
@@ -412,15 +412,15 @@ export function TopicsClient() {
         <div className="flex items-center justify-between gap-4 border-b border-white/10 px-5 py-4 text-sm text-white/70">
           <div className="flex items-center gap-3">
             <span>Topics ({topics.length})</span>
-            <span className="text-xs text-white/50">new: {newCount}</span>
-            {selectedCount ? <span className="text-xs text-white/50">selected: {selectedCount}</span> : null}
+            <span className="text-xs text-white/60">new: {newCount}</span>
+            {selectedCount ? <span className="text-xs text-white/60">selected: {selectedCount}</span> : null}
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={selectAllVisible}
               disabled={loading || !agentId || visibleTopics.length === 0}
-              className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-white/75 hover:bg-white/10 disabled:opacity-60"
+              className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-xs text-white/75 hover:bg-white/10 disabled:opacity-60"
             >
               Select all
             </button>
@@ -428,7 +428,7 @@ export function TopicsClient() {
               type="button"
               onClick={clearSelection}
               disabled={loading || selectedCount === 0}
-              className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-white/75 hover:bg-white/10 disabled:opacity-60"
+              className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-xs text-white/75 hover:bg-white/10 disabled:opacity-60"
             >
               Clear
             </button>
@@ -436,7 +436,7 @@ export function TopicsClient() {
               type="button"
               onClick={deleteSelected}
               disabled={loading || !agentId || selectedCount === 0}
-              className="rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-[11px] text-rose-50 hover:bg-rose-300/15 disabled:opacity-60"
+              className="rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-xs text-rose-50 hover:bg-rose-300/15 disabled:opacity-60"
             >
               Delete selected
             </button>
@@ -466,7 +466,7 @@ export function TopicsClient() {
                   <td data-label="Title" className="px-3 py-4">
                     <div className="break-words text-sm text-white/85">{t.title}</div>
                     {t.url ? (
-                      <div className="mt-1 truncate font-mono text-[11px] text-white/45">
+                      <div className="mt-1 truncate font-mono text-xs text-white/60">
                         {t.url}
                       </div>
                     ) : null}
@@ -480,7 +480,7 @@ export function TopicsClient() {
                       type="button"
                       onClick={() => deleteOne(t.id)}
                       disabled={loading || !agentId}
-                      className="rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-[11px] text-rose-50 hover:bg-rose-300/15 disabled:opacity-60"
+                      className="rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-xs text-rose-50 hover:bg-rose-300/15 disabled:opacity-60"
                     >
                       Delete
                     </button>

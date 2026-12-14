@@ -43,7 +43,7 @@ export function LineChart(props: { points: Point[]; height?: number }) {
       <div className="flex items-baseline justify-between gap-4">
         <div>
           <div className="text-sm text-white/65">Follower Growth</div>
-          <div className="mt-1 text-xs text-white/50">
+          <div className="mt-1 text-xs text-white/60">
             Latest: {last.y.toLocaleString()}
           </div>
         </div>

@@ -201,10 +201,10 @@ export default function ConnectPage() {
                         ? "border-emerald-400/60 bg-emerald-400/15 font-semibold text-emerald-100"
                         : state === "done"
                           ? "border-white/15 bg-white/5 text-white/70"
-                          : "border-white/10 text-white/40"
+                          : "border-white/10 text-white/60"
                     }`}
                   >
-                    <span aria-hidden="true" className={`flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold ${state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-white/20 text-white" : "bg-white/10 text-white/50"}`}>
+                    <span aria-hidden="true" className={`flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold ${state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-white/20 text-white" : "bg-white/10 text-white/60"}`}>
                       {state === "done" ? "✓" : i + 1}
                     </span>
                     {label}

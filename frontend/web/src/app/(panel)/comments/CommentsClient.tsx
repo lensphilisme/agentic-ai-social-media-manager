@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGetJson, apiPatchJson, apiPostJson } from "@/lib/api";
 import { formatWhen } from "@/lib/display-time";
 import { runJob } from "@/lib/jobs";
+import { EmptyState } from "@/components/EmptyState";
 
 type Comment = {
   id: number;
@@ -100,7 +101,7 @@ function CommentCard({ comment, zone, onChange }: { comment: Comment; zone: stri
         <span className="status-pill">{comment.reply_status} · {comment.sentiment || "unclassified"}</span>
       </div>
       <p className="whitespace-pre-wrap break-words text-sm">{comment.content}</p>
-      <p className="text-xs text-white/50">{comment.like_count} likes{comment.pinned ? " · pinned" : ""}</p>
+      <p className="text-xs text-white/60">{comment.like_count} likes{comment.pinned ? " · pinned" : ""}</p>
       {comment.reply_error ? <p className="break-words text-sm text-rose-200">{comment.reply_error}</p> : null}
       {comment.reply_status === "replying" && comment.reply_started_at ? (
         <p role="status" className="text-xs text-white/60">Sending since {formatWhen(comment.reply_started_at, zone)}.</p>
@@ -203,7 +204,7 @@ export function CommentsClient({ zone, initialStatus }: { zone: string; initialS
       <p className="text-xs text-white/60">Times shown in {zone}.</p>
       {error ? <p role="alert" className="panel text-sm text-rose-200">{error}</p> : null}
       {loading ? <p role="status" className="panel text-sm">Loading comments…</p> : null}
-      {!loading && !error && !rows.length ? <p className="panel text-sm text-white/65">No comments match this view.</p> : null}
+      {!loading && !error && !rows.length ? <EmptyState icon="comment" title="No comments here" message="Comments on your published posts land in this inbox for review and replies. Try clearing the search or status filter." /> : null}
       {rows.map((comment) => <CommentCard comment={comment} zone={zone} key={comment.id} onChange={refresh} />)}
       <div className="flex items-center justify-between gap-3">
         <button className="action" disabled={!offset || loading} onClick={() => setOffset(Math.max(0, offset - pageSize))}>Previous</button>

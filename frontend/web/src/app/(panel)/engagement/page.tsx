@@ -1,4 +1,5 @@
 import { TopBar } from "@/components/TopBar";
+import { EmptyState } from "@/components/EmptyState";
 import { apiGetJson, apiPostJson } from "@/lib/server-api";
 import { EngagementTabs, type EngagementTab } from "./EngagementTabs";
 
@@ -251,9 +252,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
               </div>
             ))
           ) : (
-            <div className="rounded-xl border border-white/10 bg-black/20 p-4 text-sm text-white/70">
-              No engagement tasks yet. Add one from the Create tab.
-            </div>
+            <EmptyState compact icon="queue" title="Queue is empty" message="Engagement tasks are outreach actions an agent carries out for you. Add one from the Create tab." />
           )}
         </div>
       </div>

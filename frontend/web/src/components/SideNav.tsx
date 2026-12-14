@@ -27,7 +27,7 @@ export function SideNav() {
                   }`}
                 >
                   <span>{item.label}</span>
-                  <span className={`text-xs ${active ? "text-emerald-200/80" : "text-white/50"}`}>{item.hint}</span>
+                  <span className={`text-xs ${active ? "text-emerald-200/80" : "text-white/60"}`}>{item.hint}</span>
                 </Link>
               </li>
             );

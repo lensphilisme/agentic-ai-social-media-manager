@@ -1,7 +1,8 @@
 export const DEFAULT_TIMEZONE="America/New_York";
 function parts(date:Date,zone:string){const result:Record<string,string>={};for(const p of new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"}).formatToParts(date)){result[p.type]=p.value}return result}
 function parseUtc(iso: string) {
-  return new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(iso) ? iso : iso + "Z");
+  const normalised = iso.trim().replace(" ", "T");
+  return new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(normalised) ? normalised : normalised + "Z");
 }
 export function utcToLocalInput(iso:string,zone:string){const p=parts(parseUtc(iso),zone);return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`}
 export function localInputToUtc(value:string,zone:string):string{
@@ -13,7 +14,7 @@ if(!matches.length)throw new Error("This local time does not exist because of a 
 if(matches.length>1)throw new Error("This local time occurs twice because of a daylight-saving change. Choose an unambiguous time.");
 return matches[0].toISOString();
 }
-export function formatWhen(iso:string|null|undefined,zone:string){if(!iso)return "Not scheduled";return new Intl.DateTimeFormat(undefined,{timeZone:zone,dateStyle:"medium",timeStyle:"short"}).format(parseUtc(iso))}
+export function formatWhen(iso:string|null|undefined,zone:string){if(!iso)return "Not scheduled";const date=parseUtc(iso);if(Number.isNaN(date.getTime()))return "Date unavailable";try{return new Intl.DateTimeFormat(undefined,{timeZone:zone,dateStyle:"medium",timeStyle:"short"}).format(date)}catch{return new Intl.DateTimeFormat(undefined,{dateStyle:"medium",timeStyle:"short"}).format(date)}}
 
 export function dateRange(from: string, through: string, zone: string) {
   if (from && through && from > through) throw new Error("The start date must be before or on the end date.");

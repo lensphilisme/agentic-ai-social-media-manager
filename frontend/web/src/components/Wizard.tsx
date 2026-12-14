@@ -39,36 +39,39 @@ export function WizardProgress({
         <span className="font-medium text-white/85">
           Step {current + 1} of {steps.length} — {steps[current]?.label}
         </span>
-        <span className="shrink-0 text-xs text-white/50">{pct}% done</span>
+        <span className="shrink-0 text-xs text-white/60">{pct}% done</span>
       </div>
       <div className="h-1.5 overflow-hidden rounded-full bg-white/10" aria-hidden="true">
         <div className="h-full rounded-full bg-emerald-400 transition-[width] duration-300" style={{ width: `${pct}%` }} />
       </div>
-      <ol className="flex flex-wrap items-center gap-1.5">
+      {/* Equal-width pills: flex-wrap used to orphan the last step
+          (agent wizard step 6 alone on its own row). flex-1 with a
+          ~30% basis gives balanced rows on mobile and one even row
+          on desktop, whatever the step count. */}
+      <ol className="flex flex-wrap items-stretch gap-1.5">
         {steps.map((s, i) => {
           const state = i < current ? "done" : i === current ? "current" : "todo";
           const reachable = i <= furthest;
           return (
-            <li key={s.id} className="flex items-center gap-1.5">
-              {i > 0 ? <span className="hidden h-px w-3 bg-white/15 sm:block" aria-hidden="true" /> : null}
+            <li key={s.id} className="min-w-0 flex-1 basis-[30%] sm:basis-0">
               <button
                 type="button"
                 disabled={!reachable || i === current}
                 onClick={() => onStep(i)}
                 aria-current={state === "current" ? "step" : undefined}
                 title={s.hint || s.label}
-                className={`flex min-h-11 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs disabled:cursor-default ${
+                className={`flex min-h-11 w-full items-center justify-center gap-1.5 rounded-full border px-2.5 py-1 text-xs disabled:cursor-default ${
                   state === "current"
                     ? "border-emerald-400/60 bg-emerald-400/15 font-semibold text-emerald-100"
                     : state === "done"
                       ? "border-white/15 bg-white/5 text-white/70 hover:bg-white/10"
-                      : "border-white/10 bg-transparent text-white/40"
+                      : "border-white/10 bg-transparent text-white/60"
                 }`}
               >
                 <span
                   aria-hidden="true"
                   className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
-                    state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-white/20 text-white" : "bg-white/10 text-white/50"
+                    state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-white/20 text-white" : "bg-white/10 text-white/60"
                   }`}
                 >
                   {state === "done" ? "✓" : i + 1}
@@ -106,7 +109,9 @@ export function WizardNav({
   nextPrimary?: boolean;
 }) {
   return (
-    <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-between">
+    /* Anchored to the form: a divider ties Back/Next to the step above
+       instead of floating detached at the edges. */
+    <div className="flex flex-col-reverse gap-2 border-t border-white/10 pt-4 sm:flex-row sm:justify-between">
       {backHidden ? <span className="hidden sm:block" /> : (
         <button type="button" onClick={onBack} disabled={busy} className="action flex-1 sm:flex-none sm:px-6">
           ← {backLabel}

@@ -301,11 +301,11 @@ export default async function TemplatesPage() {
           {HOOK_FORMULAS.map((f) => (
             <div key={f.key} className="rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-xs text-white/70">
               <span className="font-medium text-white/90">{humanTitle(f.name)}</span>
-              <span className="mt-0.5 block text-white/50">{f.pattern}</span>
+              <span className="mt-0.5 block text-white/60">{f.pattern}</span>
             </div>
           ))}
         </div>
-        <p className="text-xs text-white/45">
+        <p className="text-xs text-white/60">
           Cover-hook formulas — every hook is kept to 5–10 words. Build your own set from
           Studio → Create carousel.
         </p>
@@ -330,7 +330,7 @@ export default async function TemplatesPage() {
                 <p className="text-sm text-white/65">{ROLE_BLURBS[s.role] ?? s.role}</p>
                 <p className="whitespace-pre-line text-sm text-white/80">{sample.texts[i]}</p>
                 {s.role === "end" ? (
-                  <p className="text-xs text-white/50">
+                  <p className="text-xs text-white/60">
                     Keyword call-to-action — comment “{sample.set.keyword ?? CAROUSEL_SAMPLE.keyword}” to trigger the DM guide.
                   </p>
                 ) : null}
@@ -374,11 +374,11 @@ export default async function TemplatesPage() {
               </span>
             </div>
             <p className="text-sm text-white/65">{t.description}</p>
-            <p className="text-xs text-white/50">
+            <p className="text-xs text-white/60">
               {[t.family ? humanTitle(t.family) : null, t.slide_role ? humanTitle(t.slide_role) : null, t.is_carousel_family ? "Carousel family" : null].filter(Boolean).join(" · ")}
             </p>
             {t.palette ? (
-              <p className="flex items-center gap-2 text-xs text-white/50">
+              <p className="flex items-center gap-2 text-xs text-white/60">
                 <span className="inline-block h-3 w-3 rounded-full border border-white/20" style={{ backgroundColor: t.palette.background }} />
                 <span className="inline-block h-3 w-3 rounded-full border border-white/20" style={{ backgroundColor: t.palette.text }} />
                 <span className="inline-block h-3 w-3 rounded-full border border-white/20" style={{ backgroundColor: t.palette.accent }} />

@@ -51,8 +51,8 @@ type AgentTemplate = {
 const STEPS: WizardStepDef[] = [
   { id: "basics", label: "Basics", hint: "Name, page, personality and voice." },
   { id: "content", label: "Content", hint: "Quote templates and the content mix." },
-  { id: "stories-hashtags", label: "Stories & hashtags", hint: "Stories and how hashtags are used." },
-  { id: "schedule-engagement", label: "Schedule & engagement", hint: "When it posts and how it engages." },
+  { id: "stories-hashtags", label: "Stories", hint: "Stories and how hashtags are used." },
+  { id: "schedule-engagement", label: "Schedule", hint: "When it posts and how it engages." },
   { id: "safety-topics", label: "Safety & topics", hint: "Approval, limits and topic sources." },
   { id: "review", label: "Review", hint: "Check the key choices, then create the agent." },
 ];
@@ -446,7 +446,7 @@ export default function NewAgentPage() {
         }
       />
 
-      <div className="mx-auto w-full max-w-3xl space-y-5">
+      <div className="mx-auto w-full max-w-5xl space-y-5">
         <WizardProgress steps={STEPS} current={step} furthest={furthest} onStep={goTo} />
         {err ? (
           <div ref={errRef} role="alert" className="scroll-mt-24 rounded-xl border border-rose-400/40 bg-rose-400/10 px-3 py-2 text-sm text-rose-100">
@@ -477,7 +477,7 @@ export default function NewAgentPage() {
                   </option>
                 ))}
               </select>
-              <div className="mt-1 text-[11px] text-white/45">
+              <div className="mt-1 text-xs text-white/60">
                 This pre-fills the configuration. You only need to set Name, Description, and Page for the new agent.
               </div>
             </label>
@@ -567,17 +567,19 @@ export default function NewAgentPage() {
               />
             </label>
 
-            <div className="space-y-3 rounded-xl border border-white/10 bg-black/20 p-3">
-              <div className="text-xs text-white/60">Notes</div>
-              <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-sm text-white/70">
+            {/* Notes are read-only callouts, not fields: accent rule +
+                tint, no input-style box. */}
+            <div className="space-y-2 border-l-2 border-emerald-400/50 bg-emerald-400/5 px-4 py-3">
+              <div className="text-xs font-medium text-emerald-200/90">Notes</div>
+              <p className="text-sm text-white/75">
                 Agents run concurrently via the orchestrator when enabled. Each
                 agent manages its own content generation, posting, comment
                 pipeline, and analytics review.
-              </div>
-              <div className="rounded-xl border border-white/10 bg-black/20 p-3 text-sm text-white/70">
+              </p>
+              <p className="text-sm text-white/75">
                 Auto Reply toggle controls whether the comment pipeline publishes
                 replies. Comments are still fetched and classified for visibility.
-              </div>
+              </p>
             </div>
           </div>
         ) : null}
@@ -585,21 +587,21 @@ export default function NewAgentPage() {
         {step === 1 ? (
           <div className="space-y-3 rounded-2xl border border-white/10 bg-white/5 p-5">
             <div className="text-sm text-white/65">Content</div>
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
               <div className="text-xs text-white/60">Quote Image Templates</div>
-              <div className="mt-1 text-[11px] text-white/55">Pick which quote templates this agent is allowed to use.</div>
+              <div className="mt-1 text-xs text-white/55">Pick which quote templates this agent is allowed to use.</div>
               <div className="mt-2 flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => setQuoteEnabled(Object.fromEntries(quoteTemplates.map((t) => [t.id, true])))}
-                  className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-white/75 hover:bg-white/10"
+                  className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-xs text-white/75 hover:bg-white/10"
                 >
                   Select all
                 </button>
                 <button
                   type="button"
                   onClick={() => setQuoteEnabled(Object.fromEntries(quoteTemplates.map((t) => [t.id, false])))}
-                  className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] text-white/75 hover:bg-white/10"
+                  className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-xs text-white/75 hover:bg-white/10"
                 >
                   Clear
                 </button>
@@ -623,7 +625,7 @@ export default function NewAgentPage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
               <div className="text-xs text-white/60">Content Types (Mix)</div>
               <div className="mt-3 grid grid-cols-2 gap-3 text-xs text-white/65">
                 <label>
@@ -674,9 +676,9 @@ export default function NewAgentPage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
               <div className="text-xs text-white/60">Text Posts</div>
-              <div className="mt-2 text-[11px] text-white/55">
+              <div className="mt-2 text-xs text-white/55">
                 Feed text posts are always text-only. Twitter Light/Dark are image templates and can be used for Quote/Image posts
                 (and as the Story snapshot style).
               </div>
@@ -687,7 +689,7 @@ export default function NewAgentPage() {
         {step === 2 ? (
           <div className="space-y-3 rounded-2xl border border-white/10 bg-white/5 p-5">
             <div className="text-sm text-white/65">Stories &amp; hashtags</div>
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
               <div className="text-xs text-white/60">Stories</div>
               <div className="mt-3 grid grid-cols-1 gap-3 text-xs text-white/70 md:grid-cols-2">
                 <label className="flex items-center gap-2">
@@ -745,7 +747,7 @@ export default function NewAgentPage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
               <div className="text-xs text-white/60">Hashtags</div>
               <label className="mt-3 block text-xs text-white/60">
                 Strategy
@@ -818,7 +820,7 @@ export default function NewAgentPage() {
               </label>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
               <div className="text-xs text-white/60">Posting Schedule</div>
               <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
                 <label className="block text-xs text-white/60">
@@ -870,7 +872,7 @@ export default function NewAgentPage() {
         {step === 4 ? (
           <div className="space-y-3 rounded-2xl border border-white/10 bg-white/5 p-5">
             <div className="text-sm text-white/65">Safety &amp; topics</div>
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
               <div className="text-xs text-white/60">Safety + Approval</div>
               <label className="mt-3 flex items-center gap-2 text-xs text-white/65">
                 <input
@@ -909,7 +911,7 @@ export default function NewAgentPage() {
               </label>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
               <div className="text-xs text-white/60">Engagement Settings</div>
               <label className="mt-3 flex items-center gap-2 text-xs text-white/65">
                 <input
@@ -957,7 +959,7 @@ export default function NewAgentPage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
               <div className="text-xs text-white/60">Topic Sources</div>
               <label className="mt-3 block text-xs text-white/60">
                 Seed topics (one per line)
@@ -978,7 +980,7 @@ export default function NewAgentPage() {
                   className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-sm text-white outline-none"
                 />
               </label>
-              <div className="mt-2 text-[11px] text-white/50">
+              <div className="mt-2 text-xs text-white/60">
                 You can add/edit sources later in the Topics page.
               </div>
             </div>
@@ -991,43 +993,43 @@ export default function NewAgentPage() {
             <p className="text-sm text-white/60">Check the key choices below. Go back to any step to change them — nothing is lost.</p>
             <dl className="space-y-3 text-sm">
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/50">Name</dt>
+                <dt className="w-36 shrink-0 text-white/60">Name</dt>
                 <dd>{name.trim() || "—"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/50">Page</dt>
+                <dt className="w-36 shrink-0 text-white/60">Page</dt>
                 <dd>{selectedPage ? `${selectedPage.page_name || "Unnamed"} (id ${selectedPage.id})` : "No page selected"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/50">Personality</dt>
+                <dt className="w-36 shrink-0 text-white/60">Personality</dt>
                 <dd>{personality || "—"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/50">Tone</dt>
+                <dt className="w-36 shrink-0 text-white/60">Tone</dt>
                 <dd>{tone || "—"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/50">Posting frequency</dt>
+                <dt className="w-36 shrink-0 text-white/60">Posting frequency</dt>
                 <dd>{postingFrequency} per day</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/50">Content mix</dt>
+                <dt className="w-36 shrink-0 text-white/60">Content mix</dt>
                 <dd>{mixSummary}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/50">Schedule</dt>
+                <dt className="w-36 shrink-0 text-white/60">Schedule</dt>
                 <dd>{scheduleSummary}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/50">Engagement style</dt>
+                <dt className="w-36 shrink-0 text-white/60">Engagement style</dt>
                 <dd>{engagementStyle || "—"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/50">Auto-reply</dt>
+                <dt className="w-36 shrink-0 text-white/60">Auto-reply</dt>
                 <dd>{autoReplyEnabled ? "On" : "Off"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-white/50">Hashtags strategy</dt>
+                <dt className="w-36 shrink-0 text-white/60">Hashtags strategy</dt>
                 <dd>{hashtagsStrategy || "—"}</dd>
               </div>
             </dl>

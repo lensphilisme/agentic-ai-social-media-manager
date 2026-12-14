@@ -256,7 +256,7 @@ export default function FacebookConnectCallbackPage() {
                     <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="min-w-0 break-words font-medium">{page.page_name || "Unnamed Page"}</span>
                       {page.already_connected ? (
-                        <span className="shrink-0 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2 py-0.5 text-[11px] font-medium text-emerald-100">
+                        <span className="shrink-0 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2 py-0.5 text-xs font-medium text-emerald-100">
                           Already connected
                         </span>
                       ) : null}
@@ -265,7 +265,7 @@ export default function FacebookConnectCallbackPage() {
                     {page.instagram_username ? (
                       <span className="block break-all text-sm text-white/75">Instagram @{page.instagram_username}</span>
                     ) : (
-                      <span className="block text-sm text-white/50">No Instagram linked</span>
+                      <span className="block text-sm text-white/60">No Instagram linked</span>
                     )}
                   </span>
                 </label>
@@ -312,7 +312,7 @@ export default function FacebookConnectCallbackPage() {
                   {page.instagram_username ? (
                     <p className="break-all text-sm text-white/75">Instagram @{page.instagram_username}</p>
                   ) : (
-                    <p className="text-sm text-white/50">No Instagram linked</p>
+                    <p className="text-sm text-white/60">No Instagram linked</p>
                   )}
                 </li>
               ))}

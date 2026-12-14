@@ -32,7 +32,7 @@ export default function LoginPage() {
       {error && <p role="alert" className="text-sm text-rose-200">{error}</p>}
       <button disabled={busy} className="w-full rounded-lg bg-emerald-400 p-3 font-medium text-slate-950 disabled:opacity-50">{busy ? "Signing in…" : "Sign in"}</button>
     </form>
-    <nav aria-label="Legal" className="flex flex-wrap justify-center gap-x-5 gap-y-1 text-xs text-white/50">
+    <nav aria-label="Legal" className="flex flex-wrap justify-center gap-x-5 gap-y-1 text-xs text-white/60">
       <Link href="/privacy" className="hover:text-white">Privacy Policy</Link>
       <Link href="/terms" className="hover:text-white">Terms of Service</Link>
       <Link href="/data-deletion" className="hover:text-white">Data Deletion</Link>

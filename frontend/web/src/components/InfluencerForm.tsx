@@ -211,7 +211,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
             The influencer runs itself once it has pages: it picks topics in its niche, drafts,
             passes the judge, and adapts each post to every selected channel.
           </p>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <label className="block text-sm">
               Name
               <input
@@ -231,14 +231,16 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
               <input className="field mt-1" value={adjectives} onChange={(e) => setAdjectives(e.target.value)} placeholder="witty, warm, direct" />
             </label>
           </div>
-          <label className="block text-sm">
-            Description
-            <textarea className="field mt-1" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
-          </label>
-          <label className="block text-sm">
-            Posts per day
-            <input className="field mt-1" type="number" min={1} max={48} value={frequency} onChange={(e) => setFrequency(Number(e.target.value))} />
-          </label>
+          <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_12rem]">
+            <label className="block text-sm">
+              Description
+              <textarea className="field mt-1" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
+            </label>
+            <label className="block text-sm">
+              Posts per day
+              <input className="field mt-1" type="number" min={1} max={48} value={frequency} onChange={(e) => setFrequency(Number(e.target.value))} />
+            </label>
+          </div>
         </section>
       ) : null}
 
@@ -294,12 +296,12 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
                     >
                       <span className="flex flex-wrap items-baseline justify-between gap-2">
                         <span className="font-medium">{n.name}</span>
-                        <span className="text-xs text-white/50">
+                        <span className="text-xs text-white/60">
                           payoff {n.payoff_interval_s}s · chapter {n.chapter_rhythm_s}s · {n.caption_label}
                         </span>
                       </span>
                       <span className="mt-0.5 block text-white/60">{n.description}</span>
-                      <span className="mt-1 block text-xs text-white/50">
+                      <span className="mt-1 block text-xs text-white/60">
                         Formats: {n.formats.join(", ")} · Hook: {n.hook_style} · {n.difficulty}
                         {n.example_creators.length ? ` · e.g. ${n.example_creators.join(", ")}` : ""}
                       </span>
@@ -354,7 +356,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
         <section className="panel space-y-4">
           <h2 className="font-semibold">Pages it feeds</h2>
           <p className="text-sm text-white/60">The first selected page is the primary page. The same brand can appear on several channels.</p>
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {pages.map((p) => (
               <label key={p.id} className="flex min-h-11 items-center gap-3 text-sm">
                 <input
@@ -381,7 +383,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
         <section className="panel space-y-4">
           <h2 className="font-semibold">Preferred templates</h2>
           <p className="text-sm text-white/60">The AI picks the first preferred template that fits the channel form. Leave all unchecked for the defaults.</p>
-          <div className="grid gap-2 sm:grid-cols-2">
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {templates.map((t) => (
               <label key={t.id} className="flex min-h-11 items-center gap-3 text-sm">
                 <input
@@ -400,37 +402,37 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
         <section className="panel space-y-4">
           <h2 className="font-semibold">Review &amp; create</h2>
           <p className="text-sm text-white/60">Check everything below. Go back to any step to change it — nothing is lost.</p>
-          <dl className="space-y-3 text-sm">
+          <dl className="grid gap-x-8 gap-y-3 text-sm lg:grid-cols-2">
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/50">Name</dt>
+              <dt className="w-32 shrink-0 text-white/60">Name</dt>
               <dd>{name.trim() || "—"}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/50">Handle</dt>
+              <dt className="w-32 shrink-0 text-white/60">Handle</dt>
               <dd>{username.trim() || "—"}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/50">Adjectives</dt>
+              <dt className="w-32 shrink-0 text-white/60">Adjectives</dt>
               <dd>{adjectives.trim() || "—"}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/50">Description</dt>
+              <dt className="w-32 shrink-0 text-white/60">Description</dt>
               <dd>{description.trim() || "—"}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/50">Posts per day</dt>
+              <dt className="w-32 shrink-0 text-white/60">Posts per day</dt>
               <dd>{frequency}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/50">Niche</dt>
+              <dt className="w-32 shrink-0 text-white/60">Niche</dt>
               <dd>{nicheSummary}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/50">Pages</dt>
+              <dt className="w-32 shrink-0 text-white/60">Pages</dt>
               <dd>{pageSummary}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-              <dt className="w-32 shrink-0 text-white/50">Templates</dt>
+              <dt className="w-32 shrink-0 text-white/60">Templates</dt>
               <dd>{templateSummary}</dd>
             </div>
           </dl>

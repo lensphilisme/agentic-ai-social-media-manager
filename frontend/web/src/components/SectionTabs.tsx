@@ -37,7 +37,7 @@ export function SectionTabs({ tabs, defaultTab, keepMounted }: { tabs: SectionTa
             }`}
           >
             {t.label}
-            {t.count ? <span className="ml-1.5 text-xs text-white/50">({t.count})</span> : null}
+            {t.count ? <span className="ml-1.5 text-xs text-white/60">({t.count})</span> : null}
           </button>
         ))}
       </TabScroller>
