@@ -197,7 +197,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   }
 
   function carouselBody(publishNow: boolean): Record<string, unknown> {
-    if (!selectedAgent) throw new Error("Select an influencer first.");
+    if (!selectedAgent) throw new Error("Select an agent / influencer first.");
     if (!carouselTopic.trim()) throw new Error("Give the carousel a topic.");
     const ideas = carouselIdeasPayload();
     const style = CAROUSEL_STYLES.find((s) => s.key === carouselStyle) ?? CAROUSEL_STYLES[1];
@@ -243,7 +243,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   }
 
   function repostBody(publishNow: boolean): Record<string, unknown> {
-    if (!selectedAgent) throw new Error("Select an influencer first.");
+    if (!selectedAgent) throw new Error("Select an agent / influencer first.");
     if (!shotUrl.trim()) throw new Error("Paste the post URL to screenshot.");
     if (!shotCaption.trim()) throw new Error("Write a caption first (1–2 sentences of your own).");
     const { scheduled_time } = scheduleArg();
@@ -375,7 +375,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   }
 
   async function submitManualPost(text: string, opts: { publishNow: boolean }) {
-    if (!selectedAgent) throw new Error("Select an influencer first.");
+    if (!selectedAgent) throw new Error("Select an agent / influencer first.");
     if (!checkedPageIds.length) throw new Error("Pick at least one page.");
     if (!text.trim()) throw new Error("Write some text first.");
     const { scheduled_time } = scheduleArg();
@@ -556,9 +556,9 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
   const pageCheckboxes = (
     <fieldset className="space-y-1">
-      <legend className="text-xs text-muted">Pages (this influencer&apos;s selected pages)</legend>
+      <legend className="text-xs text-muted">Pages (this agent&apos;s selected pages)</legend>
       {selectedPages.length === 0 ? (
-        <p className="text-xs text-muted-2">No pages selected for this influencer — pick pages on the Influencers page first.</p>
+        <p className="text-xs text-muted-2">No pages selected for this agent — pick pages in the agent or influencer editor first.</p>
       ) : selectedPages.map((p) => (
         <label key={p.id} className="flex items-center gap-2 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-xs text-foreground/70">
           <input
@@ -694,7 +694,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
     ],
   };
   const steps: WizardStepDef[] = [
-    { id: "setup", label: "Setup", hint: "Pick the influencer, its pages, and an optional schedule time." },
+    { id: "setup", label: "Setup", hint: "Pick the agent / influencer, its pages, and an optional schedule time." },
     { id: "choose", label: "What to make", hint: "Pick one — you can make something else when you finish." },
     ...MODE_STEPS[mode],
   ];
@@ -797,9 +797,9 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
         <div className="mt-4 space-y-3">
           {step === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Setup — influencer, pages &amp; schedule</div>
+              <div className="text-sm text-muted">Setup — agent / influencer, pages &amp; schedule</div>
               <label className="block text-xs text-muted">
-                Influencer
+                Agent / Influencer
                 <select
                   value={agentId}
                   onChange={(e) => setAgentId(e.target.value)}
@@ -809,7 +809,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                   {agents.map((a) => (
                     <option key={a.id} value={String(a.id)}>{a.name} (#{a.id})</option>
                   ))}
-                  {agents.length === 0 ? <option value="">No influencers yet</option> : null}
+                  {agents.length === 0 ? <option value="">No agents yet</option> : null}
                 </select>
               </label>
               {pageCheckboxes}
@@ -820,7 +820,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
           {step === 1 ? (
             <div className="space-y-3">
               <div className="text-sm text-muted">What to make</div>
-              <p className="text-xs text-muted-2">Pick one to start. The setup above (influencer, pages, schedule) is shared across all of them.</p>
+              <p className="text-xs text-muted-2">Pick one to start. The setup above (agent / influencer, pages, schedule) is shared across all of them.</p>
               <div className="grid gap-2 sm:grid-cols-2">
                 {MODES.map((m) => (
                   <button
@@ -1263,9 +1263,9 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
           {step >= 2 && !showCompletion && mode === "keywords" ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Comment keywords — {selectedAgent?.name || "no influencer selected"}</div>
+              <div className="text-sm text-muted">Comment keywords — {selectedAgent?.name || "no agent selected"}</div>
               <p className="text-xs text-muted-2">
-                When someone comments a keyword on a post, the influencer replies in public and
+                When someone comments a keyword on a post, the agent replies in public and
                 DMs the guide. Keywords are live for every post unless scoped to one post id.
               </p>
               {keywordLive ? (
@@ -1282,7 +1282,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                 </div>
               ) : null}
               <div className="space-y-2">
-                {keywords.length === 0 ? <p className="text-xs text-muted-2">No keywords configured for this influencer yet.</p> : null}
+                {keywords.length === 0 ? <p className="text-xs text-muted-2">No keywords configured for this agent yet.</p> : null}
                 {keywords.map((k) => (
                   <div key={k.id} className="rounded-xl border border-stroke bg-inset px-3 py-2 text-xs text-foreground/70">
                     <div className="flex flex-wrap items-center justify-between gap-2">

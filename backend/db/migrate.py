@@ -139,6 +139,22 @@ def run_migrations() -> None:
             except Exception:
                 pass
 
+            # Multi-page agents: backfill the M2M selection from the legacy
+            # primary page so every agent's selected pages are explicit.
+            # Idempotent; the primary is always part of the selection.
+            try:
+                conn.execute(
+                    text(
+                        "INSERT INTO agent_pages (agent_id, page_id) "
+                        "SELECT a.id, a.page_id FROM agents a "
+                        "WHERE a.page_id IS NOT NULL AND NOT EXISTS ("
+                        "  SELECT 1 FROM agent_pages ap "
+                        "  WHERE ap.agent_id = a.id AND ap.page_id = a.page_id)"
+                    )
+                )
+            except Exception:
+                pass
+
             record_versions(conn)
         return
 
@@ -418,6 +434,21 @@ def run_migrations() -> None:
                 text(
                     "UPDATE posts SET post_status='failed' "
                     "WHERE (content IS NULL OR BTRIM(content)='') AND post_status IN ('queued','scheduled');"
+                )
+            )
+        except Exception:
+            pass
+        # Multi-page agents: backfill the M2M selection from the legacy
+        # primary page (idempotent; primary is always selected).
+        try:
+            conn.execute(
+                text(
+                    "INSERT INTO agent_pages (agent_id, page_id) "
+                    "SELECT a.id, a.page_id FROM agents a "
+                    "WHERE a.page_id IS NOT NULL AND NOT EXISTS ("
+                    "  SELECT 1 FROM agent_pages ap "
+                    "  WHERE ap.agent_id = a.id AND ap.page_id = a.page_id) "
+                    "ON CONFLICT DO NOTHING;"
                 )
             )
         except Exception:

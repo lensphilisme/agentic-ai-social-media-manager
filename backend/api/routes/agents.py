@@ -9,26 +9,24 @@ from backend.db.session import get_db
 from backend.models.agent import Agent
 from backend.models.agent_action_log import AgentActionLog
 from backend.models.page import Page
+from backend.page_selection import selected_pages, set_agent_pages, validate_agent_pages
 from backend.workers.tasks import run_agent_cycle
 from config.settings import settings
 
 router = APIRouter()
 
 
+
 @router.post("", response_model=AgentResponse)
 def create_agent(payload: AgentCreateRequest, db: Session = Depends(get_db)) -> AgentResponse:
-    page = db.get(Page, payload.page_id)
-    if not page or page.platform != 'facebook':
-        raise HTTPException(status_code=400, detail="Choose a connected Facebook Page")
-    if page.user_id != payload.user_id:
-        raise HTTPException(status_code=403, detail="Page does not belong to user")
+    pages = validate_agent_pages(db, payload.selected_page_ids(), payload.user_id)
     schedule = dict(payload.posting_schedule)
     if 'timezone' not in schedule:
         schedule['timezone_mode'] = 'account'
 
     agent = Agent(
         user_id=payload.user_id,
-        page_id=payload.page_id,
+        page_id=int(pages[0].id),
         name=payload.name,
         description=payload.description,
         niche=(payload.niche or "").strip(),
@@ -68,6 +66,7 @@ def create_agent(payload: AgentCreateRequest, db: Session = Depends(get_db)) -> 
 
         if get_niche((payload.niche or "").strip()) is not None:
             ensure_bank_pacing(db)
+    set_agent_pages(agent, pages)
     db.add(agent)
     db.commit()
     db.refresh(agent)
@@ -75,6 +74,7 @@ def create_agent(payload: AgentCreateRequest, db: Session = Depends(get_db)) -> 
         id=agent.id,
         user_id=agent.user_id,
         page_id=agent.page_id,
+        page_ids=[int(p.id) for p in selected_pages(db, agent)],
         name=agent.name,
         description=agent.description,
         niche=getattr(agent, "niche", "") or "",
@@ -119,6 +119,7 @@ def list_agents(user_id: int, db: Session = Depends(get_db)) -> list[AgentRespon
             id=a.id,
             user_id=a.user_id,
             page_id=a.page_id,
+            page_ids=[int(p.id) for p in selected_pages(db, a)],
             name=a.name,
             description=a.description,
             niche=getattr(a, "niche", "") or "",
@@ -184,19 +185,27 @@ def update_agent(agent_id: int, payload: AgentUpdateRequest, db: Session = Depen
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
 
+    data = payload.model_dump(exclude_unset=True)
+    new_pages = None
+    if "page_ids" in data:
+        # Replace the selected Pages (first = primary). Validated before
+        # any mutation so a bad selection changes nothing.
+        new_pages = validate_agent_pages(db, data.pop("page_ids") or [], agent.user_id)
     if payload.status == "active":
         from backend.models.user import User
         owner = db.get(User, agent.user_id)
-        page = db.get(Page, agent.page_id)
-        if not owner or owner.daily_text_limit <= 0 or not page or page.platform != 'facebook' or page.credential_issue_at:
+        effective_pages = new_pages if new_pages is not None else selected_pages(db, agent)
+        usable = [p for p in effective_pages if p.platform == 'facebook' and not p.credential_issue_at]
+        if not owner or owner.daily_text_limit <= 0 or not usable:
             raise HTTPException(400, "Complete Page connection and daily generation limits before starting")
         if not any((settings.openai_api_key, settings.anthropic_api_key, settings.gemini_api_key)):
             raise HTTPException(409, 'Configure a text generation provider before starting the agent')
-    data = payload.model_dump(exclude_unset=True)
     if 'posting_schedule' in data and 'timezone' not in data['posting_schedule']:
         data['posting_schedule']['timezone_mode'] = 'account'
     for k, v in data.items():
         setattr(agent, k, v)
+    if new_pages is not None:
+        set_agent_pages(agent, new_pages)
 
     if data.get("niche"):
         # P4: a bank niche patched in gets its pacing row seeded.
@@ -210,6 +219,7 @@ def update_agent(agent_id: int, payload: AgentUpdateRequest, db: Session = Depen
         id=agent.id,
         user_id=agent.user_id,
         page_id=agent.page_id,
+        page_ids=[int(p.id) for p in selected_pages(db, agent)],
         name=agent.name,
         description=agent.description,
         niche=getattr(agent, "niche", "") or "",

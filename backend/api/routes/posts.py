@@ -112,8 +112,13 @@ def create_post(payload: PostCreateRequest, db: Session = Depends(get_db)) -> Po
     if not page:
         raise HTTPException(status_code=400, detail="Invalid page_id")
 
-    if agent.page_id != page.id:
-        raise HTTPException(status_code=400, detail="Agent is not connected to this page")
+    from backend.page_selection import agent_can_use_page
+
+    if page.user_id != agent.user_id or not agent_can_use_page(db, agent, page.id):
+        raise HTTPException(
+            status_code=400,
+            detail="This Page is not selected for the agent. Select it in the agent's Pages first.",
+        )
 
     fingerprint = hashlib.sha256(json.dumps(payload.model_dump(mode="json", exclude={"idempotency_key"}), sort_keys=True).encode()).hexdigest()
     request_key = f"{agent.user_id}:{payload.idempotency_key}" if payload.idempotency_key else None

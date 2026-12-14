@@ -1,7 +1,8 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
-import { apiPatchJson } from "@/lib/api";
+import { apiGetJson, apiPatchJson } from "@/lib/api";
+import { PageMultiSelect, type SelectablePage } from "@/components/PageMultiSelect";
 import type { ManagedAgent } from "@/lib/agent-types";
 import { EditorTabBar } from "@/components/InfluencerEditor";
 
@@ -32,6 +33,28 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [activeTab, setActiveTab] = useState<TabId>("identity");
+  const [allPages, setAllPages] = useState<SelectablePage[]>([]);
+  const [pagesLoaded, setPagesLoaded] = useState(false);
+  const [selectedPageIds, setSelectedPageIds] = useState<number[]>(
+    agent.page_ids?.length ? agent.page_ids : [agent.page_id],
+  );
+
+  useEffect(() => {
+    let mounted = true;
+    apiGetJson<SelectablePage[]>("/pages?user_id=1")
+      .then((rows) => {
+        if (mounted) setAllPages(rows.filter((row) => row.platform === "facebook"));
+      })
+      .catch(() => {
+        if (mounted) setAllPages([]);
+      })
+      .finally(() => {
+        if (mounted) setPagesLoaded(true);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const textFields = (fields: [TextKey, string, boolean?][]) =>
     fields.map(([key, label, multiline]) => (
@@ -65,6 +88,7 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
     setNotice("");
     try {
       if (!draft.name.trim()) throw new Error("Agent name is required.");
+      if (selectedPageIds.length === 0) throw new Error("Select at least one Page for this agent to feed.");
       const timezone = zone.trim();
       if (timezone) new Intl.DateTimeFormat(undefined, { timeZone: timezone });
       const zoneOverride = timezone ? { timezone } : {};
@@ -74,12 +98,14 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
       if (scheduleType === "custom" && (!customTimes.length || customTimes.some((t) => !/^([01]\d|2[0-3]):[0-5]\d$/.test(t)))) throw new Error("Use comma-separated 24-hour times, such as 09:00, 17:30.");
       const extras = JSON.parse(advanced);
       if (!extras || Array.isArray(extras) || typeof extras !== "object") throw new Error("Advanced templates must be a JSON object.");
-      const { id: _id, page_id: _page, status: _status, ...editable } = draft;
+      const { id: _id, page_id: _page, page_ids: _pages, status: _status, ...editable } = draft;
       void _id;
       void _page;
+      void _pages;
       void _status;
       await apiPatchJson("/agents/" + agent.id, {
         ...editable,
+        page_ids: selectedPageIds,
         template_mix: extras.template_mix,
         quote_template_mix: extras.quote_template_mix,
         posting_schedule: scheduleType === "custom" ? { type: "custom", ...zoneOverride, times: customTimes } : { type: "frequency", ...zoneOverride, posts_per_day: draft.posting_frequency },
@@ -129,6 +155,21 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
             ["writing_style", "Writing style", true],
             ["instructions", "Writing instructions", true],
           ])}
+        </div>
+        <div>
+          <h3 className="text-sm font-medium">Pages this agent feeds</h3>
+          <p className="mb-2 text-xs text-muted">
+            Pick every Page this agent should post to. The first selected is the primary page.
+          </p>
+          {!pagesLoaded ? (
+            <p className="rounded-xl border border-stroke bg-inset px-3 py-3 text-sm text-muted">Loading pages…</p>
+          ) : allPages.length ? (
+            <PageMultiSelect pages={allPages} selected={selectedPageIds} onChange={setSelectedPageIds} />
+          ) : (
+            <p className="text-sm text-muted">
+              No Facebook Page is connected yet. <Link href="/pages/connect" className="underline">Connect a Page</Link>
+            </p>
+          )}
         </div>
       </section>
       <section className={`panel space-y-4 ${hidden("schedule")}`}>

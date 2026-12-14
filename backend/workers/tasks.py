@@ -187,7 +187,7 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
         }, synchronize_session=False)
         db.commit()
         agents_q = db.query(Agent).join(Page, Page.id == Agent.page_id).filter(
-            Agent.status == "active", Page.platform == 'facebook', Page.user_id == Agent.user_id, Page.credential_issue_at.is_(None)
+            Agent.status == "active", Page.platform == 'facebook', Page.user_id == Agent.user_id
         )
         if agent_id is not None:
             agents_q = agents_q.filter(Agent.id == agent_id)
@@ -198,8 +198,18 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
             return {'created': 0, 'skipped_no_topics': 0, 'blocked_guardrails': 0, 'generation_errors': 0}
         engine = ContentGenerationEngine()
         media_engine = MediaGenerationEngine()
+        from backend.page_selection import selected_pages
+
         for agent in agents:
-            # Count future scheduled posts.
+            # Every selected Page gets its own scheduled-post buffer, so a
+            # multi-page agent feeds all its Pages, not just the primary.
+            pages = [
+                p for p in selected_pages(db, agent)
+                if p.platform == 'facebook' and p.user_id == agent.user_id and not p.credential_issue_at
+            ]
+            if not pages:
+                continue
+            # Count future scheduled posts (grouped per page below).
             future = (
                 db.query(Post)
                 .filter(Post.agent_id == agent.id)
@@ -210,30 +220,37 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                 .all()
             )
 
-            if len(future) >= buffer_posts:
-                continue
-
             owner = db.get(User, agent.user_id)
             cfg = _normalize_schedule(agent, owner.timezone if owner else None)
             slots = compute_next_slots(cfg, now_utc=now, horizon_hours=horizon_hours)
 
-            # Avoid duplicates: existing scheduled times (minute precision).
-            existing_minutes = set()
-            for p in future:
-                if p.scheduled_time:
-                    existing_minutes.add((p.scheduled_time.replace(tzinfo=timezone.utc) if p.scheduled_time.tzinfo is None else p.scheduled_time).replace(second=0, microsecond=0))
-
-            needed = buffer_posts - len(future)
-            for slot in slots:
+            # Work list: (page, slot) pairs filling each page's buffer.
+            # Existing scheduled minutes are per page, so two Pages can
+            # share a slot time without colliding.
+            work: list[tuple[Page, datetime]] = []
+            for page in pages:
+                page_future = [p for p in future if int(p.page_id) == int(page.id)]
+                needed = buffer_posts - len(page_future)
                 if needed <= 0:
-                    break
-                slot_min = slot.replace(second=0, microsecond=0)
-                if slot_min in existing_minutes:
                     continue
+                existing_minutes = {
+                    (p.scheduled_time.replace(tzinfo=timezone.utc) if p.scheduled_time.tzinfo is None else p.scheduled_time).replace(second=0, microsecond=0)
+                    for p in page_future if p.scheduled_time
+                }
+                for slot in slots:
+                    if needed <= 0:
+                        break
+                    if slot.replace(second=0, microsecond=0) in existing_minutes:
+                        continue
+                    work.append((page, slot))
+                    needed -= 1
 
-                generation_key = f"{agent.id}:{slot_min.isoformat()}"
+            for page, slot in work:
+                slot_min = slot.replace(second=0, microsecond=0)
+
+                generation_key = f"{agent.id}:{page.id}:{slot_min.isoformat()}"
                 lease_started = datetime.now(timezone.utc)
-                reserved = Post(agent_id=agent.id, page_id=agent.page_id, content="[Generating]", post_status="generating", scheduled_time=slot, generation_key=generation_key, publish_started_at=lease_started, approved=False)
+                reserved = Post(agent_id=agent.id, page_id=page.id, content="[Generating]", post_status="generating", scheduled_time=slot, generation_key=generation_key, publish_started_at=lease_started, approved=False)
                 try:
                     db.add(reserved)
                     db.commit()
@@ -533,7 +550,6 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                         db.rollback()
                         logger.warning("Could not mark topics used for post %s", reservation_id)
                     created_total += 1
-                    needed -= 1
                     completed = True
                 except Exception:
                     generation_errors += 1

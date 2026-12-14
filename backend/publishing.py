@@ -109,7 +109,18 @@ def publish_prepared_post(post_id: int) -> dict:
             post.publish_started_at = None
             db.commit()
             return {'ok': True, 'skipped': True, 'reason': 'Scheduled publishing is paused'}
-        if not agent or agent.status not in {'active', 'paused'} or not page or agent.user_id != page.user_id or agent.page_id != page.id or page.platform != "facebook" or issues or not (post.content or "").strip():
+        if agent and page and agent.user_id == page.user_id and page.platform == "facebook":
+            from backend.page_selection import agent_can_use_page
+
+            if not agent_can_use_page(db, agent, page.id):
+                post.post_status = "failed"
+                post.error_message = (
+                    "Publishing blocked: this Page is not selected for the agent. "
+                    "Select it in the agent's Pages, then retry."
+                )
+                db.commit()
+                return {"ok": False, "error": post.error_message}
+        if not agent or agent.status not in {'active', 'paused'} or not page or agent.user_id != page.user_id or page.platform != "facebook" or issues or not (post.content or "").strip():
             post.post_status = "failed"
             post.error_message = "Publishing blocked: inactive agent, invalid page, empty content or guardrails"
             db.commit()

@@ -73,12 +73,36 @@ class _AgentInput(BaseModel):
             raise ValueError("guardrails must be an object")
         if "preview_mode" in guardrails and not isinstance(guardrails["preview_mode"], bool):
             raise ValueError("preview_mode must be a boolean")
+        if "page_ids" in values:
+            page_ids = values["page_ids"]
+            if (
+                not isinstance(page_ids, list)
+                or len(page_ids) > 50
+                or any(not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 for pid in page_ids)
+            ):
+                raise ValueError("page_ids must be a list of up to 50 positive page ids")
         return values
 
 
 class AgentCreateRequest(_AgentInput):
     user_id: int = Field(..., description="Owner user id (MVP: no auth yet)")
-    page_id: int = Field(..., description="Internal Pages.id")
+    # Multi-page selection: every Page this agent feeds. First selected
+    # is the primary. Legacy single-page clients may send only page_id.
+    page_ids: list[int] = Field(default_factory=list, description="Internal Pages.id list the agent feeds")
+    page_id: int | None = Field(default=None, description="Legacy primary Pages.id (compat)")
+
+    @model_validator(mode="after")
+    def _require_a_page(self):
+        if not self.page_ids and not self.page_id:
+            raise ValueError("Select at least one connected Facebook Page (page_ids)")
+        return self
+
+    def selected_page_ids(self) -> list[int]:
+        """Requested selection, primary first, duplicates removed."""
+        wanted = list(dict.fromkeys(int(pid) for pid in self.page_ids))
+        if self.page_id and int(self.page_id) not in wanted:
+            wanted.insert(0, int(self.page_id))
+        return wanted
 
     name: str
     description: str = ""
@@ -122,6 +146,7 @@ class AgentResponse(BaseModel):
     id: int
     user_id: int
     page_id: int
+    page_ids: list[int] = Field(default_factory=list)
     name: str
     description: str
     niche: str = ""
@@ -158,6 +183,8 @@ class AgentResponse(BaseModel):
 
 
 class AgentUpdateRequest(_AgentInput):
+    # Replace the agent's selected Pages (first = primary). Omit to keep.
+    page_ids: list[int] | None = None
     name: str | None = None
     description: str | None = None
     niche: str | None = None

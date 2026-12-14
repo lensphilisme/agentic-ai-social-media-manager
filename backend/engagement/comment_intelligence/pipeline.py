@@ -388,17 +388,24 @@ def run_comment_pipeline_for_agent(*, agent_id: int, max_posts: int = 10) -> Com
         from backend.engagement.comment_intelligence.publishing import recover_interrupted_replies
         recover_interrupted_replies(db, user_id=agent.user_id)
 
-        page = db.get(Page, agent.page_id)
-        if not page or page.credential_issue_at:
+        from backend.page_selection import selected_pages
+
+        pages = [
+            p for p in selected_pages(db, agent)
+            if p.platform == "facebook" and not p.credential_issue_at
+        ]
+        if not pages:
             return CommentPipelineResult(0, 0, 0, 0)
+        pages_by_id = {int(p.id): p for p in pages}
 
         # Sync some recent page posts into our DB so auto-replies can work on "external" posts too.
-        try:
-            # Best-effort: cover "someone commented on an older/manual post" scenarios.
-            # Higher values cost more Graph/MCP calls, but reduce "why didn't it reply?" confusion.
-            sync_recent_page_posts(db=db, agent=agent, page=page, limit=25, lookback_days=30)
-        except Exception:
-            logger.exception("External post sync failed for agent %s", agent_id)
+        for page in pages:
+            try:
+                # Best-effort: cover "someone commented on an older/manual post" scenarios.
+                # Higher values cost more Graph/MCP calls, but reduce "why didn't it reply?" confusion.
+                sync_recent_page_posts(db=db, agent=agent, page=page, limit=25, lookback_days=30)
+            except Exception:
+                logger.exception("External post sync failed for agent %s page %s", agent_id, page.id)
 
         posts = (
             db.query(Post)
@@ -410,6 +417,10 @@ def run_comment_pipeline_for_agent(*, agent_id: int, max_posts: int = 10) -> Com
         )
 
         for p in posts:
+            # Act with the post's own Page credentials (multi-page agents).
+            page = pages_by_id.get(int(p.page_id))
+            if page is None:
+                continue
             try:
                 fetched += fetch_and_store_comments(db=db, post=p, page=page)
                 c_count, spam_count = classify_pending_comments(db=db, post_id=p.id)

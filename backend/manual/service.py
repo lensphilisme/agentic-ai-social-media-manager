@@ -44,19 +44,15 @@ fetch_article = _discovery.extract_article
 def get_owned_agent(db: Session, agent_id: int, user_id: int) -> Agent:
     agent = db.get(Agent, agent_id)
     if not agent or agent.user_id != user_id:
-        raise HTTPException(status_code=404, detail="Influencer not found")
+        raise HTTPException(status_code=404, detail="Agent / influencer not found")
     return agent
 
 
 def selected_pages(db: Session, agent: Agent) -> list[Page]:
-    """The influencer's selected pages (M2M), falling back to the primary page."""
-    pages = list(getattr(agent, "pages", None) or [])
-    if pages:
-        return pages
-    if agent.page_id:
-        primary = db.get(Page, agent.page_id)
-        return [primary] if primary else []
-    return []
+    """The agent's selected pages (M2M), primary first, legacy fallback."""
+    from backend.page_selection import selected_pages as _selected_pages
+
+    return _selected_pages(db, agent)
 
 
 def validate_page_selection(
@@ -64,13 +60,13 @@ def validate_page_selection(
 ) -> list[Page]:
     """Resolve the requested pages, in order.
 
-    Empty/omitted selection means "all of the influencer's selected pages".
+    Empty/omitted selection means "all of the agent's selected pages".
     Any id that is unknown, belongs to another user, or is not among the
-    influencer's selected pages is a 400 — never silently dropped.
+    agent's selected pages is a 400 — never silently dropped.
     """
     selected = selected_pages(db, agent)
     if not selected:
-        raise HTTPException(status_code=400, detail="Influencer has no pages selected")
+        raise HTTPException(status_code=400, detail="Agent has no pages selected")
     allowed = {int(p.id): p for p in selected}
     if not page_ids:
         return selected
@@ -87,7 +83,7 @@ def validate_page_selection(
             detail.append(f"Pages not found: {not_found}")
         if not_selected:
             detail.append(
-                f"Pages not selected for this influencer: {not_selected}"
+                f"Pages not selected for this agent: {not_selected}"
             )
         raise HTTPException(status_code=400, detail="; ".join(detail))
     return [allowed[pid] for pid in wanted]

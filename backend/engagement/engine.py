@@ -77,9 +77,18 @@ def run_engagement_tick(*, agent_id: int | None = None, user_id: int | None = No
         comments_pinned = 0
 
         for agent in agents:
-            page = db.get(Page, agent.page_id)
-            if not page or page.platform != "facebook":
-                continue
+            # Multi-page: act with each post's own Page credentials, not
+            # just the primary page's.
+            clients: dict[int, object] = {}
+
+            def client_for(post: Post):
+                if int(post.page_id) not in clients:
+                    post_page = db.get(Page, post.page_id)
+                    if not post_page or post_page.platform != "facebook" or post_page.credential_issue_at:
+                        clients[int(post.page_id)] = None
+                    else:
+                        clients[int(post.page_id)] = build_facebook_mcp_client(post_page)
+                return clients[int(post.page_id)]
 
             # Like the last N published posts.
             posts = (
@@ -91,9 +100,10 @@ def run_engagement_tick(*, agent_id: int | None = None, user_id: int | None = No
                 .all()
             )
 
-            client = build_facebook_mcp_client(page)
-
             for p in posts:
+                client = client_for(p)
+                if client is None:
+                    continue
                 # Rate limit likes per hour per agent using action logs.
                 likes_used = _actions_last_hour(db=db, agent_id=agent.id, action_type="like_any")
                 likes_remaining = max(int(agent.max_likes_per_hour or 0) - likes_used, 0)

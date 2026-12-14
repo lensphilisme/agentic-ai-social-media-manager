@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
+import { PageMultiSelect } from "@/components/PageMultiSelect";
 import { TopBar } from "@/components/TopBar";
 import { WizardNav, WizardProgress, type WizardStepDef } from "@/components/Wizard";
 import { apiGetJson, apiPostJson } from "@/lib/api";
@@ -13,6 +14,7 @@ type PageConn = {
   platform: string;
   page_id: string;
   page_name?: string | null;
+  instagram_username?: string | null;
 };
 
 type AgentTemplate = {
@@ -49,7 +51,7 @@ type AgentTemplate = {
 };
 
 const STEPS: WizardStepDef[] = [
-  { id: "basics", label: "Basics", hint: "Name, page, personality and voice." },
+  { id: "basics", label: "Basics", hint: "Name, pages, personality and voice." },
   { id: "content", label: "Content", hint: "Quote templates and the content mix." },
   { id: "stories-hashtags", label: "Stories", hint: "Stories and how hashtags are used." },
   { id: "schedule-engagement", label: "Schedule", hint: "When it posts and how it engages." },
@@ -68,7 +70,7 @@ export default function NewAgentPage() {
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [pageInternalId, setPageInternalId] = useState<string>("");
+  const [selectedPageIds, setSelectedPageIds] = useState<number[]>([]);
   const [personality, setPersonality] = useState("bold funny sarcastic");
   const [tone, setTone] = useState("short viral engaging");
   const [writingStyle, setWritingStyle] = useState("punchy, clear, direct");
@@ -156,7 +158,7 @@ export default function NewAgentPage() {
         const facebookPages = pageData.filter((page) => page.platform === "facebook");
         setPages(facebookPages);
         setTemplates(agentData);
-        if (!pageInternalId && facebookPages.length) setPageInternalId(String(facebookPages[0].id));
+        if (facebookPages.length) setSelectedPageIds((prev) => (prev.length ? prev : [facebookPages[0].id]));
       })
       .catch((cause: unknown) => {
         if (!mounted) return;
@@ -175,7 +177,7 @@ export default function NewAgentPage() {
   }, []);
 
   function applyTemplate(agent: AgentTemplate) {
-    // Do not override: name, description, pageInternalId.
+    // Do not override: name, description, selectedPageIds.
     setPersonality(String(agent.personality || ""));
     setTone(String(agent.tone || ""));
     setWritingStyle(String(agent.writing_style || ""));
@@ -256,11 +258,11 @@ export default function NewAgentPage() {
       setErr("Agent Name is required.");
       return;
     }
-    if (step === 0 && !pageInternalId) {
+    if (step === 0 && selectedPageIds.length === 0) {
       setErrField("page");
       setErr(
         pages.length
-          ? "Select a connected page first."
+          ? "Select at least one connected Page first."
           : "No Facebook Page is connected yet — connect a Page first, then come back.",
       );
       return;
@@ -295,10 +297,10 @@ export default function NewAgentPage() {
       setErr("Agent Name is required.");
       return;
     }
-    if (!pageInternalId) {
+    if (selectedPageIds.length === 0) {
       setStep(0);
       setErrField("page");
-      setErr("Select a connected page first.");
+      setErr("Select at least one connected Page first.");
       return;
     }
 
@@ -331,7 +333,8 @@ export default function NewAgentPage() {
     try {
       const created = await apiPostJson<{ id: number }>("/agents", {
         user_id: userId,
-        page_id: Number(pageInternalId),
+        page_ids: selectedPageIds,
+        page_id: selectedPageIds[0],
         name,
         description,
         personality,
@@ -417,7 +420,11 @@ export default function NewAgentPage() {
     }
   }
 
-  const selectedPage = pages.find((p) => String(p.id) === pageInternalId);
+  const selectedPagesSummary = selectedPageIds
+    .map((id) => pages.find((p) => p.id === id))
+    .filter(Boolean)
+    .map((p) => `${p!.page_name || "Unnamed"}${p!.instagram_username ? ` (@${p!.instagram_username})` : ""}`)
+    .join(", ");
   const scheduleSummary =
     scheduleType === "custom"
       ? `Custom at ${customTimes.trim() || "—"}${timezone.trim() ? ` (${timezone.trim()})` : ""}`
@@ -478,7 +485,7 @@ export default function NewAgentPage() {
                 ))}
               </select>
               <div className="mt-1 text-xs text-muted">
-                This pre-fills the configuration. You only need to set Name, Description, and Page for the new agent.
+                This pre-fills the configuration. You only need to set Name, Description, and Pages for the new agent.
               </div>
             </label>
 
@@ -500,25 +507,27 @@ export default function NewAgentPage() {
                 className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               />
             </label>
-            <label className="block text-xs text-muted">
-              Page Connected
-              <select
-                value={pageInternalId}
-                aria-invalid={errField === "page" || undefined}
-                onChange={(e) => { setPageInternalId(e.target.value); if (errField === "page") { setErrField(null); setErr(null); } }}
-                className={`mt-1 w-full rounded-xl border bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2 ${errField === "page" ? "border-rose-400/70 ring-2 ring-rose-400/30" : "border-stroke"}`}
-              >
-                {loadingPages ? <option>Loading pages...</option> : null}
-                {!loadingPages && pages.length === 0 ? (
-                  <option value="">No pages connected</option>
+            <div className="block text-xs text-muted">
+              Pages this agent feeds
+              <div className="mt-1">
+                {loadingPages ? (
+                  <p className="rounded-xl border border-stroke bg-inset px-3 py-3 text-sm text-muted">Loading pages…</p>
+                ) : pages.length ? (
+                  <PageMultiSelect
+                    pages={pages}
+                    selected={selectedPageIds}
+                    invalid={errField === "page"}
+                    onChange={(next) => {
+                      setSelectedPageIds(next);
+                      if (errField === "page" && next.length) { setErrField(null); setErr(null); }
+                    }}
+                  />
                 ) : null}
-                {pages.map((p) => (
-                  <option key={p.id} value={String(p.id)}>
-                    {p.page_name || "Unnamed"} (id {p.id})
-                  </option>
-                ))}
-              </select>
-            </label>
+              </div>
+              <p className="mt-1 text-xs text-muted">
+                Pick every Page this agent should post to. The first selected is the primary page.
+              </p>
+            </div>
             {!loadingPages && pages.length === 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2">
                 <p className="text-sm text-warning">
@@ -997,8 +1006,8 @@ export default function NewAgentPage() {
                 <dd>{name.trim() || "—"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Page</dt>
-                <dd>{selectedPage ? `${selectedPage.page_name || "Unnamed"} (id ${selectedPage.id})` : "No page selected"}</dd>
+                <dt className="w-36 shrink-0 text-muted">Pages</dt>
+                <dd>{selectedPagesSummary || "No pages selected"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
                 <dt className="w-36 shrink-0 text-muted">Personality</dt>
@@ -1036,10 +1045,10 @@ export default function NewAgentPage() {
           </div>
         ) : null}
 
-        {step === 0 && !pageInternalId && !loadingPages ? (
+        {step === 0 && selectedPageIds.length === 0 && !loadingPages ? (
           <p className="text-sm text-muted">
             {pages.length
-              ? "Select a connected page above to continue."
+              ? "Select at least one connected Page above to continue."
               : "Connect a Page above to continue — there is nothing to select yet."}
           </p>
         ) : null}
@@ -1047,7 +1056,7 @@ export default function NewAgentPage() {
           onBack={back}
           onNext={step === STEPS.length - 1 ? () => void submit() : next}
           nextLabel={step === STEPS.length - 1 ? "Create Agent" : "Next"}
-          nextDisabled={step === 0 && !pageInternalId}
+          nextDisabled={step === 0 && selectedPageIds.length === 0}
           backHidden={step === 0}
           busy={submitting}
         />
