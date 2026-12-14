@@ -17,6 +17,8 @@ class PageResponse(BaseModel):
     platform: str
     page_id: str
     page_name: str | None = None
+    instagram_id: str | None = None
+    instagram_username: str | None = None
 
 
 class FacebookDiscoverRequest(BaseModel):
@@ -57,3 +59,45 @@ class FacebookConnectGroupsFromUserTokenRequest(BaseModel):
 
 class BulkConnectResponse(BaseModel):
     pages: list[PageResponse]
+
+
+# Facebook Login OAuth (see backend/integrations/facebook/oauth.py). Page
+# tokens never appear in any of these payloads: discovery returns an opaque
+# handle and the connect call trades it for the selected Pages.
+class FacebookOAuthStatusResponse(BaseModel):
+    configured: bool
+
+
+class FacebookOAuthStartRequest(BaseModel):
+    user_id: int = Field(..., description="Signed-in account ID")
+
+
+class FacebookOAuthStartResponse(BaseModel):
+    authorization_url: str
+
+
+class FacebookOAuthCompleteRequest(BaseModel):
+    user_id: int = Field(..., description="Signed-in account ID")
+    code: str = Field(min_length=1, max_length=4096)
+    state: str = Field(min_length=1, max_length=4096)
+
+
+class FacebookOAuthDiscoveredPage(BaseModel):
+    page_id: str
+    page_name: str | None = None
+    instagram_id: str | None = None
+    instagram_username: str | None = None
+    already_connected: bool = False
+
+
+class FacebookOAuthCompleteResponse(BaseModel):
+    handle: str
+    pages: list[FacebookOAuthDiscoveredPage]
+
+
+class FacebookOAuthConnectRequest(BaseModel):
+    user_id: int = Field(..., description="Signed-in account ID")
+    handle: str = Field(min_length=1, max_length=512)
+    page_ids: list[str] | None = Field(
+        None, max_length=2000, description="If omitted/null, connect all discovered pages"
+    )

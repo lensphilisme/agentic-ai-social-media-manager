@@ -15,28 +15,46 @@ class FacebookManagedPage:
     page_id: str
     name: str | None
     page_access_token: str | None
+    # Instagram professional account linked to the Page, when discovery asked
+    # for it (Facebook Login flow) and one is linked.
+    instagram_id: str | None = None
+    instagram_username: str | None = None
 
 
-def _graph_base() -> str:
+def graph_version() -> str:
     version = (getattr(settings, "facebook_graph_api_version", None) or "v23.0").strip()
     if not version.startswith("v"):
         version = f"v{version}"
-    return f"https://graph.facebook.com/{version}"
+    return version
 
 
-def list_managed_pages(*, user_access_token: str, limit: int = 100) -> list[FacebookManagedPage]:
+def _graph_base() -> str:
+    return f"https://graph.facebook.com/{graph_version()}"
+
+
+def list_managed_pages(
+    *, user_access_token: str, limit: int = 100, include_instagram: bool = False
+) -> list[FacebookManagedPage]:
     """
     Discover Facebook Pages a user can manage using a user access token.
 
     Note: This requires the token to have the right permissions (commonly pages_show_list)
     and for the user to actually have a Page role.
+
+    With include_instagram, each Page also carries its linked Instagram
+    professional account (id + username) when one exists; this needs the
+    instagram_basic permission on the user token. The manual token flow
+    leaves it off and behaves exactly as before.
     """
     if not user_access_token or not user_access_token.strip():
         raise RuntimeError("user_access_token is required")
 
     url = f"{_graph_base()}/me/accounts"
+    fields = "id,name,access_token"
+    if include_instagram:
+        fields += ",instagram_business_account{id,username}"
     params: dict[str, Any] = {
-        "fields": "id,name,access_token",
+        "fields": fields,
         "limit": limit,
     }
 
@@ -67,11 +85,24 @@ def list_managed_pages(*, user_access_token: str, limit: int = 100) -> list[Face
         for item in data.get("data", []) or []:
             if not isinstance(item, dict) or not str(item.get('id', '')).isdigit():
                 continue
+            instagram = item.get("instagram_business_account")
+            instagram_id = instagram_username = None
+            if isinstance(instagram, dict):
+                raw_id = instagram.get("id")
+                if raw_id is not None and str(raw_id).strip():
+                    instagram_id = str(raw_id).strip()[:128]
+                raw_username = instagram.get("username")
+                if isinstance(raw_username, str) and raw_username.strip():
+                    instagram_username = raw_username.strip()[:255]
+            name = item.get("name")
+            token = item.get("access_token")
             pages.append(
                 FacebookManagedPage(
                     page_id=str(item.get("id") or ""),
-                    name=item.get("name"),
-                    page_access_token=item.get("access_token"),
+                    name=name if isinstance(name, str) else None,
+                    page_access_token=token if isinstance(token, str) and token else None,
+                    instagram_id=instagram_id,
+                    instagram_username=instagram_username,
                 )
             )
 

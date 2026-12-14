@@ -2,10 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 
 import { TopBar } from "@/components/TopBar";
-import { apiPostJson } from "@/lib/api";
+import { apiGetJson, apiPostJson } from "@/lib/api";
 
 type DiscoveredPage = { page_id: string; page_name?: string | null };
 type ConnectedPage = { id: number; page_id: string; page_name?: string | null };
@@ -36,6 +36,40 @@ export default function ConnectPage() {
   const [busy, setBusy] = useState<"discover" | "connect" | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
+  const [oauth, setOauth] = useState<"loading" | "configured" | "unavailable">("loading");
+  const [oauthBusy, setOauthBusy] = useState(false);
+  const [oauthError, setOauthError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    apiGetJson<{ configured: boolean }>("/pages/facebook/oauth/status")
+      .then(({ configured }) => {
+        if (!cancelled) setOauth(configured ? "configured" : "unavailable");
+      })
+      .catch(() => {
+        if (!cancelled) setOauth("unavailable");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  async function startFacebookLogin() {
+    if (oauthBusy || busy) return;
+    setOauthError("");
+    setOauthBusy(true);
+    try {
+      const { authorization_url } = await apiPostJson<{ authorization_url: string }>("/pages/facebook/oauth/start", {
+        user_id: userId,
+      });
+      if (!authorization_url) throw new Error("Missing authorization URL");
+      window.location.assign(authorization_url);
+      // Keep the button in its busy state while the browser navigates away.
+    } catch (cause) {
+      setOauthError(connectionError(cause, "Facebook Login could not be started. Try again, or use one of the options below.", ""));
+      setOauthBusy(false);
+    }
+  }
 
   function switchMode(next: typeof mode) {
     setMode(next);
@@ -119,7 +153,35 @@ export default function ConnectPage() {
   return (
     <div className="space-y-6">
       <TopBar title="Connect Facebook Pages" right={<Link href="/pages" className="action">Back to connections</Link>} />
+      <div className="panel max-w-2xl space-y-4" aria-busy={oauth === "loading" || oauthBusy}>
+        <div className="space-y-2">
+          <h2 className="break-words text-base font-medium">Connect with Facebook</h2>
+          <p className="text-sm text-white/65">
+            Sign in with Facebook to connect all your Facebook Pages and their linked Instagram accounts at once.
+            You choose which Pages to connect — nothing is connected until you confirm.
+          </p>
+        </div>
+        {oauth === "unavailable" ? (
+          <p role="status" className="text-sm text-white/55">
+            Facebook Login isn&apos;t set up on this server yet. Use one of the options below instead.
+          </p>
+        ) : (
+          <button
+            type="button"
+            className="action action-primary w-full sm:w-auto"
+            disabled={oauth !== "configured" || oauthBusy || !!busy}
+            onClick={() => void startFacebookLogin()}
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="currentColor">
+              <path d="M13.5 21v-7h2.4l.4-3h-2.8V9.1c0-.9.3-1.5 1.6-1.5h1.3V4.9c-.3 0-1.1-.1-2.1-.1-2.1 0-3.6 1.3-3.6 3.7V11H8.2v3h2.5v7h2.8Z" />
+            </svg>
+            {oauth === "loading" ? "Checking Facebook Login…" : oauthBusy ? "Opening Facebook…" : "Connect with Facebook"}
+          </button>
+        )}
+        {oauthError ? <p role="alert" className="break-words text-sm text-rose-200">{oauthError}</p> : null}
+      </div>
       <div className="panel max-w-2xl space-y-5" aria-busy={busy !== null}>
+        <h2 className="break-words text-base font-medium">{oauth === "unavailable" ? "Connect with an access token" : "Other ways to connect"}</h2>
         <div className="flex flex-wrap gap-2" role="group" aria-label="Connection method">
           <button type="button" className={`action ${mode === "discover" ? "action-primary" : ""}`} aria-pressed={mode === "discover"} disabled={!!busy} onClick={() => switchMode("discover")}>Discover Pages</button>
           <button type="button" className={`action ${mode === "manual" ? "action-primary" : ""}`} aria-pressed={mode === "manual"} disabled={!!busy} onClick={() => switchMode("manual")}>Connect manually</button>
@@ -172,8 +234,8 @@ export default function ConnectPage() {
                 <fieldset className="space-y-2" disabled={!!busy}>
                   <legend className="mb-2 text-sm font-medium">Managed Pages</legend>
                   {discovered.map((page) => (
-                    <label key={page.page_id} className="flex min-h-11 items-center gap-3 rounded-lg border border-white/10 px-3 py-2 text-sm">
-                      <input type="checkbox" checked={selected.has(page.page_id)} onChange={(event) => {
+                    <label key={page.page_id} className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg border border-white/10 px-3 py-2 text-sm">
+                      <input type="checkbox" className="h-5 w-5 shrink-0" checked={selected.has(page.page_id)} onChange={(event) => {
                         const checked = event.target.checked;
                         setSelected((current) => {
                           const next = new Set(current);

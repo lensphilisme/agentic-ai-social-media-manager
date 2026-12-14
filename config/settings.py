@@ -147,6 +147,19 @@ class Settings(BaseSettings):
     facebook_mcp_python: str = "python"
     facebook_graph_api_version: str = "v23.0"
 
+    # Facebook Login OAuth (Meta app). Env: META_APP_ID / META_APP_SECRET /
+    # META_OAUTH_REDIRECT_URI. Both id and secret must be set or the OAuth
+    # endpoints report "not configured" (503) and only the manual
+    # token-paste connection flow is available. The secret is server-only:
+    # never expose it to the frontend (no NEXT_PUBLIC_ prefix). The redirect
+    # URI must match a "Valid OAuth Redirect URI" in the Meta app dashboard
+    # character for character. See docs/DEPLOYMENT.md.
+    meta_app_id: str | None = None
+    meta_app_secret: str | None = None
+    meta_oauth_redirect_uri: str = (
+        "https://agentic-ai-social-media-manager.vercel.app/pages/connect/callback"
+    )
+
     # Phase 2 wiring (open-source blueprint). EVERYTHING new here is DISABLED
     # by default: the core must work before any new platform is enabled, and
     # no publisher runs without its credentials configured.

@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
+import Link from "next/link";
 import { SectionTabs } from "@/components/SectionTabs";
 import { apiDeleteJson, apiGetJson, apiPatchJson, apiPostJson, clearSessionCache } from "@/lib/api";
 
@@ -218,5 +219,10 @@ export default function AccountPage() {
         ]}
       />
     )}
+    <nav aria-label="Legal" className="flex flex-wrap gap-x-5 gap-y-1 pt-1 text-xs text-white/50">
+      <Link href="/privacy" className="hover:text-white">Privacy Policy</Link>
+      <Link href="/terms" className="hover:text-white">Terms of Service</Link>
+      <Link href="/data-deletion" className="hover:text-white">Data Deletion</Link>
+    </nav>
   </div>;
 }

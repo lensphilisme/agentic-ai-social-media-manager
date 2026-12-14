@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -9,10 +11,18 @@ from backend.api.schemas.page import (
     FacebookDiscoverRequest,
     FacebookDiscoverResponse,
     FacebookDiscoveredPage,
+    FacebookOAuthCompleteRequest,
+    FacebookOAuthCompleteResponse,
+    FacebookOAuthConnectRequest,
+    FacebookOAuthDiscoveredPage,
+    FacebookOAuthStartRequest,
+    FacebookOAuthStartResponse,
+    FacebookOAuthStatusResponse,
     PageConnectRequest,
     PageResponse,
 )
 from backend.db.session import get_db
+from backend.integrations.facebook import oauth as facebook_oauth
 from backend.integrations.facebook.graph import list_managed_pages
 from backend.models.page import Page
 from backend.models.operations import SecurityEvent
@@ -28,14 +38,33 @@ def encrypt_token(value: str) -> str:
         raise HTTPException(503, "Page token encryption is not configured correctly") from exc
 
 
-def _lock_connections(db: Session, user_id: int) -> None:
-    from backend.models.user import User
+def _require_tenant(db: Session, user_id: int) -> None:
     if db.info.get("tenant_id") != user_id:
         raise HTTPException(403, "Page owner must match the signed-in account")
+
+
+def _lock_connections(db: Session, user_id: int) -> None:
+    from backend.models.user import User
+    _require_tenant(db, user_id)
     db.query(User).filter(User.id == user_id).update({User.id: User.id}, synchronize_session=False)
 
 
-def _store_connection(db: Session, user_id: int, page_id: str, token: str, name: str | None) -> Page:
+# Sentinel distinguishing "caller knows nothing about Instagram" (manual
+# token flow: leave any stored Instagram link untouched) from "discovery
+# says there is no linked Instagram account" (Facebook Login flow: clear
+# the stored link on reconnect).
+_UNSET: Any = object()
+
+
+def _store_connection(
+    db: Session,
+    user_id: int,
+    page_id: str,
+    token: str,
+    name: str | None,
+    instagram_id: str | None | Any = _UNSET,
+    instagram_username: str | None | Any = _UNSET,
+) -> Page:
     page = db.query(Page).filter_by(user_id=user_id, platform="facebook", page_id=page_id).one_or_none()
     encrypted = encrypt_token(token)
     if page is None:
@@ -46,13 +75,25 @@ def _store_connection(db: Session, user_id: int, page_id: str, token: str, name:
         page.credential_issue_at = None
         if name is not None:
             page.page_name = name
+    if instagram_id is not _UNSET:
+        page.instagram_id = instagram_id
+    if instagram_username is not _UNSET:
+        page.instagram_username = instagram_username
     db.add(SecurityEvent(user_id=user_id, event_type='page_credentials_updated'))
     db.flush()
     return page
 
 
 def _page_data(page: Page) -> PageResponse:
-    return PageResponse(id=page.id, user_id=page.user_id, platform=page.platform, page_id=page.page_id, page_name=page.page_name)
+    return PageResponse(
+        id=page.id,
+        user_id=page.user_id,
+        platform=page.platform,
+        page_id=page.page_id,
+        page_name=page.page_name,
+        instagram_id=getattr(page, "instagram_id", None),
+        instagram_username=getattr(page, "instagram_username", None),
+    )
 
 
 @router.post("/connect", response_model=PageResponse)
@@ -69,16 +110,7 @@ def connect_page(payload: PageConnectRequest, db: Session = Depends(get_db)) -> 
 @router.get("", response_model=list[PageResponse])
 def list_pages(user_id: int, db: Session = Depends(get_db)) -> list[PageResponse]:
     pages = db.query(Page).filter(Page.user_id == user_id).all()
-    return [
-        PageResponse(
-            id=p.id,
-            user_id=p.user_id,
-            platform=p.platform,
-            page_id=p.page_id,
-            page_name=p.page_name,
-        )
-        for p in pages
-    ]
+    return [_page_data(p) for p in pages]
 
 
 @router.post("/facebook/discover", response_model=FacebookDiscoverResponse)
@@ -133,15 +165,114 @@ def connect_facebook_groups_from_user_token():
     raise HTTPException(410, "Meta retired the Groups API. Connect a Facebook Page instead.")
 
 
+# ---------------------------------------------------------------------------
+# Facebook Login OAuth. All four endpoints are authenticated like the rest
+# of the API (Depends(get_db) requires a session and scopes the tenant);
+# there is no unauthenticated callback route — the frontend callback page
+# posts the code/state back to /facebook/oauth/complete. Page tokens never
+# reach the browser: complete parks them server-side behind an opaque
+# handle and connect trades the handle for the selected Pages.
+# ---------------------------------------------------------------------------
+
+
+def _require_oauth_configured() -> None:
+    if not facebook_oauth.is_configured():
+        raise HTTPException(503, "Facebook Login is not configured")
+
+
+@router.get("/facebook/oauth/status", response_model=FacebookOAuthStatusResponse)
+def facebook_oauth_status(db: Session = Depends(get_db)) -> FacebookOAuthStatusResponse:
+    return FacebookOAuthStatusResponse(configured=facebook_oauth.is_configured())
+
+
+@router.post("/facebook/oauth/start", response_model=FacebookOAuthStartResponse)
+def facebook_oauth_start(
+    payload: FacebookOAuthStartRequest, db: Session = Depends(get_db)
+) -> FacebookOAuthStartResponse:
+    _require_oauth_configured()
+    _require_tenant(db, payload.user_id)
+    return FacebookOAuthStartResponse(
+        authorization_url=facebook_oauth.authorization_url(payload.user_id)
+    )
+
+
+@router.post("/facebook/oauth/complete", response_model=FacebookOAuthCompleteResponse)
+def facebook_oauth_complete(
+    payload: FacebookOAuthCompleteRequest, db: Session = Depends(get_db)
+) -> FacebookOAuthCompleteResponse:
+    _require_oauth_configured()
+    _require_tenant(db, payload.user_id)
+    try:
+        facebook_oauth.verify_state(payload.state, payload.user_id)
+    except facebook_oauth.InvalidOAuthState as exc:
+        raise HTTPException(400, str(exc)) from None
+    try:
+        discovered = facebook_oauth.complete_login(payload.code)
+    except facebook_oauth.FacebookOAuthError as exc:
+        raise HTTPException(400, str(exc)) from None
+    connected_ids = {
+        row[0]
+        for row in db.query(Page.page_id)
+        .filter(
+            Page.user_id == payload.user_id,
+            Page.platform == "facebook",
+            Page.page_id.in_([page.page_id for page in discovered] or [""]),
+        )
+        .all()
+    }
+    handle = facebook_oauth.pending_connections.put(payload.user_id, discovered)
+    return FacebookOAuthCompleteResponse(
+        handle=handle,
+        pages=[
+            FacebookOAuthDiscoveredPage(
+                page_id=page.page_id,
+                page_name=page.name,
+                instagram_id=page.instagram_id,
+                instagram_username=page.instagram_username,
+                already_connected=page.page_id in connected_ids,
+            )
+            for page in discovered
+        ],
+    )
+
+
+@router.post("/facebook/oauth/connect", response_model=BulkConnectResponse)
+def facebook_oauth_connect(
+    payload: FacebookOAuthConnectRequest, db: Session = Depends(get_db)
+) -> BulkConnectResponse:
+    _require_oauth_configured()
+    _lock_connections(db, payload.user_id)
+    # Fail before burning the single-use handle if token storage is broken,
+    # so the user can retry the same selection once it is fixed.
+    encrypt_token("facebook-oauth-preflight")
+    try:
+        selected = facebook_oauth.pending_connections.consume(
+            payload.handle, payload.user_id, payload.page_ids
+        )
+    except facebook_oauth.UnknownConnectionHandle as exc:
+        raise HTTPException(404, str(exc)) from None
+    pages = [
+        _page_data(
+            _store_connection(
+                db,
+                payload.user_id,
+                page.page_id,
+                page.page_access_token,
+                page.name,
+                instagram_id=page.instagram_id,
+                instagram_username=page.instagram_username,
+            )
+        )
+        for page in selected
+        if page.page_access_token
+    ]
+    db.commit()
+    return BulkConnectResponse(pages=pages)
+
+
 @router.get("/{page_internal_id}", response_model=PageResponse)
 def get_page(page_internal_id: int, db: Session = Depends(get_db)) -> PageResponse:
     page = db.get(Page, page_internal_id)
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
-    return PageResponse(
-        id=page.id,
-        user_id=page.user_id,
-        platform=page.platform,
-        page_id=page.page_id,
-        page_name=page.page_name,
-    )
+    return _page_data(page)

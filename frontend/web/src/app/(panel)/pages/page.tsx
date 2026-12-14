@@ -8,6 +8,8 @@ type PageConn = {
   platform: string;
   page_id: string;
   page_name?: string | null;
+  instagram_id?: string | null;
+  instagram_username?: string | null;
 };
 
 export default async function PagesPage() {
@@ -38,6 +40,7 @@ export default async function PagesPage() {
             <li key={page.id} className="panel min-w-0">
               <h2 className="break-words text-base font-medium">{page.page_name || "Unnamed Page"}</h2>
               <p className="mt-2 break-all text-sm text-white/65">Facebook Page ID {page.page_id}</p>
+              {page.instagram_username ? <p className="mt-1 break-all text-sm text-white/65">Instagram @{page.instagram_username}</p> : null}
             </li>
           ))}
         </ul>

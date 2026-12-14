@@ -18,6 +18,11 @@ class Page(Base):
     page_id: Mapped[str] = mapped_column(String(128), nullable=False)  # platform page id
     access_token: Mapped[str] = mapped_column(Text, nullable=False)  # Fernet ciphertext
     page_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Instagram professional account linked to this Page, when Facebook Login
+    # discovery found one (instagram_business_account). Null for Pages with
+    # no linked Instagram account and for manual token connections.
+    instagram_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    instagram_username: Mapped[str | None] = mapped_column(String(255), nullable=True)
     credential_issue_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(

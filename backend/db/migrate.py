@@ -64,6 +64,10 @@ def run_migrations() -> None:
             upgrade(conn)
             _sqlite_add_column_if_missing(conn, "topics", "claimed_at", "TIMESTAMP")
 
+            # pages: Instagram account linked via Facebook Login discovery
+            _sqlite_add_column_if_missing(conn, "pages", "instagram_id", "VARCHAR(128)")
+            _sqlite_add_column_if_missing(conn, "pages", "instagram_username", "VARCHAR(255)")
+
             # comments
             _sqlite_add_column_if_missing(conn, "comments", "replied_at", "TIMESTAMP")
             _sqlite_add_column_if_missing(conn, "comments", "platform_reply_id", "TEXT")
@@ -142,6 +146,9 @@ def run_migrations() -> None:
         "ALTER TABLE topics ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;",
         # Pages: avoid duplicate connections per user/platform/page_id
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_pages_user_platform_page_id ON pages(user_id, platform, page_id);",
+        # Pages: Instagram account linked via Facebook Login discovery
+        "ALTER TABLE pages ADD COLUMN IF NOT EXISTS instagram_id VARCHAR(128);",
+        "ALTER TABLE pages ADD COLUMN IF NOT EXISTS instagram_username VARCHAR(255);",
         # Agents guardrails
         "ALTER TABLE agents ADD COLUMN IF NOT EXISTS guardrails JSONB NOT NULL DEFAULT '{}'::jsonb;",
         "ALTER TABLE agents ADD COLUMN IF NOT EXISTS template_mix JSONB NOT NULL DEFAULT '{}'::jsonb;",

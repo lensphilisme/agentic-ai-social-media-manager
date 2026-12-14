@@ -36,6 +36,56 @@ production upgrade. Restart workers after deploying changed task code. Inspect
 queued/uncertain deliveries before recovery; a timed-out external write must not
 be blindly resent.
 
+## Facebook Login (Meta app)
+
+Facebook Login lets a signed-in user connect every Page they manage (plus
+each Page's linked Instagram professional account) without pasting tokens.
+It is optional: with the variables below unset, `GET
+/pages/facebook/oauth/status` reports `configured: false`, the OAuth
+endpoints return 503, and the manual token-paste flow keeps working.
+
+Set these on the **backend service only** (never as `NEXT_PUBLIC_` frontend
+variables; the secret must not reach the browser):
+
+- `META_APP_ID` and `META_APP_SECRET` — from the Meta app dashboard
+  (App settings → Basic).
+- `META_OAUTH_REDIRECT_URI` — defaults to
+  `https://agentic-ai-social-media-manager.vercel.app/pages/connect/callback`.
+  Override only if the frontend moves, and keep it identical everywhere.
+
+Meta app dashboard setup (developers.facebook.com → your app):
+
+1. Add the **Facebook Login** product. Under Facebook Login → Settings, add
+   the redirect URI above to **Valid OAuth Redirect URIs**, character for
+   character, and enable Client OAuth Login and Web OAuth Login.
+2. Under App settings → Basic, set:
+   - Privacy Policy URL:
+     `https://agentic-ai-social-media-manager.vercel.app/privacy`
+   - Terms of Service URL:
+     `https://agentic-ai-social-media-manager.vercel.app/terms`
+   - User Data Deletion URL:
+     `https://agentic-ai-social-media-manager.vercel.app/data-deletion`
+   - App icon: upload `frontend/web/public/app-icon-1024.png` (1024×1024).
+3. The login dialog requests `pages_show_list`, `pages_read_engagement`,
+   `pages_manage_posts`, `pages_manage_engagement`, `instagram_basic`, and
+   `instagram_content_publish` — exactly the permissions the publishing and
+   comment code uses, nothing broader. For people who hold no role in the
+   Meta app, Meta requires App Review (advanced access) for these
+   permissions before they can complete the flow; until then only app
+   admins, developers, and testers can connect this way, and everyone else
+   uses the manual flow.
+4. Keep the app secret only in the backend environment. Rotating it also
+   invalidates any in-flight login state (10-minute lifetime), which is
+   expected.
+
+Operational note: between discovery and the user picking Pages, the
+discovered Page tokens are held in backend memory behind an opaque,
+single-use, account-bound handle with a 10-minute TTL — they are never sent
+to the browser and never written to the database unless selected. A backend
+restart inside that window, or running more than one backend instance
+without a shared store, invalidates outstanding handles; the user simply
+starts Facebook Login again.
+
 ## Repeatable fixture verification
 
 Run `python scripts/verify-release.py` with Docker available. This creates a unique
