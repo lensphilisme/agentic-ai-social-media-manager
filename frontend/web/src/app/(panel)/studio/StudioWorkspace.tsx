@@ -5,6 +5,7 @@ import { PostWorkspace } from "@/components/PostWorkspace";
 import type { WorkspaceAgent, WorkspacePage } from "@/lib/workspace";
 import { ManualStudio } from "./ManualStudio";
 import { StudioClient } from "./StudioClient";
+import { TabScroller } from "@/components/TabScroller";
 
 export type StudioTab = "saved" | "manual" | "ai";
 
@@ -46,7 +47,7 @@ export function StudioWorkspace({ agents, pages, zone, agentNames, pageNames, in
 
   return (
     <div className="space-y-5">
-      <div role="tablist" aria-label="Studio sections" className="flex gap-2 overflow-x-auto pb-1">
+      <TabScroller label="Studio sections">
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -64,7 +65,7 @@ export function StudioWorkspace({ agents, pages, zone, agentNames, pageNames, in
             {t.label}
           </button>
         ))}
-      </div>
+      </TabScroller>
 
       <div id="studio-panel-saved" role="tabpanel" hidden={active !== "saved"}>
         <div id="saved" className="scroll-mt-12">

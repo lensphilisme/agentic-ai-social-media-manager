@@ -68,6 +68,15 @@ main,.grid>*{min-width:0}
 input,select,textarea{max-width:100%}
 button,a,input,select,textarea,summary{transition:background-color 160ms,opacity 160ms,transform 160ms}
 button,a[role="button"],summary,select,input:not([type="checkbox"]):not([type="radio"]){min-height:44px}
+/* Button labels never wrap mid-word: mobile body overflow-wrap:anywhere
+   (below, for long URLs/emails in prose) otherwise inherits into buttons
+   squeezed beside inputs — "Sear/ch", "Refres/h" in the 2026-12-12 audit. */
+button,.action,[role="tab"]{white-space:nowrap;overflow-wrap:normal;word-break:normal}
+.action{flex-shrink:0}
+/* Checkboxes/radios: 20px visual, and the wrapping label is a >=44px
+   tap target (audit found 13-16px boxes with tiny hit areas). */
+input[type="checkbox"],input[type="radio"]{width:1.25rem;height:1.25rem;flex-shrink:0}
+label:has(>input[type="checkbox"]),label:has(>input[type="radio"]){min-height:44px;cursor:pointer}
 button:not(:disabled),summary{cursor:pointer}
 button:disabled{opacity:.5;cursor:not-allowed}
 input:disabled,select:disabled,textarea:disabled{opacity:.45;cursor:not-allowed}
@@ -77,7 +86,7 @@ input,select,textarea{accent-color:var(--accent-2)}
 select option{background:#141820;color:var(--foreground)}
 .skip-link{position:fixed;left:1rem;top:-6rem;z-index:100;background:#fff;color:#111;padding:.8rem 1rem;border-radius:.75rem}
 .skip-link:focus{top:1rem}
-.mobile-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1rem;border-bottom:1px solid var(--stroke);background:#0b0c10}
+.mobile-header{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.35rem 1rem;border-bottom:1px solid var(--stroke);background:#0b0c10}
 .mobile-bottom-nav{position:fixed;z-index:40;bottom:0;inset-inline:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:.4rem .2rem calc(.4rem + env(safe-area-inset-bottom));background:#10151cf5;border-top:1px solid var(--stroke)}
 .mobile-bottom-nav a,.mobile-bottom-nav button{display:flex;align-items:center;justify-content:center;min-width:0;min-height:48px;font-size:11px;border-radius:.6rem}
 .mobile-bottom-nav .active,.mobile-bottom-nav button[aria-expanded="true"]{background:#06d6a01a;color:#8cf3d4}
@@ -90,6 +99,15 @@ select option{background:#141820;color:var(--foreground)}
 .panel{border:1px solid var(--stroke);border-radius:1rem;padding:1.25rem;background:var(--panel)}
 .action{display:inline-flex;align-items:center;justify-content:center;gap:.4rem;min-height:44px;border:1px solid var(--stroke);border-radius:.75rem;padding:.6rem 1rem;font-size:14px;background:#ffffff08}
 .action-primary{background:#06d6a01a;border-color:#06d6a044;color:#adf9df}
+/* Horizontally scrolling tab bars: edge fade shows more tabs exist
+   off-screen (audit: Templates showed 2 of 5 tabs, no affordance).
+   components/TabScroller.tsx sets data-fade-* from live scroll position,
+   so the fade only appears on the side that actually has more tabs. */
+.tab-scroll{scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.tab-scroll::-webkit-scrollbar{display:none}
+.tab-scroll[data-fade-right="true"]{mask-image:linear-gradient(to right,#000 calc(100% - 2.5rem),transparent)}
+.tab-scroll[data-fade-left="true"]{mask-image:linear-gradient(to right,transparent,#000 2.5rem)}
+.tab-scroll[data-fade-left="true"][data-fade-right="true"]{mask-image:linear-gradient(to right,transparent,#000 2.5rem,#000 calc(100% - 2.5rem),transparent)}
 @keyframes slide-in{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}
 @keyframes pulse-soft{50%{opacity:.45}}
 @media(max-width:767px){
@@ -99,6 +117,9 @@ select option{background:#141820;color:var(--foreground)}
 html{scroll-padding-bottom:80px;scroll-padding-bottom:calc(var(--mobile-nav-h) + env(safe-area-inset-bottom, 0px) + 1rem)}
 body{overflow-wrap:anywhere}
 input,select,textarea{font-size:16px!important}
+/* Focus/anchor scrolls land fields clear of the sticky save bar +
+   bottom nav instead of underneath them. */
+input,select,textarea{scroll-margin-bottom:12rem}
 textarea{width:100%!important;max-width:100%!important}
 .overflow-x-auto:has(>table){overflow:visible}
 table{display:block;width:100%!important;min-width:0!important}

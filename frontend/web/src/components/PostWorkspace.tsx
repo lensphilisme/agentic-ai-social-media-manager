@@ -267,7 +267,7 @@ export function PostWorkspace({
       {notice ? <p role="status" className="text-sm text-emerald-100">{notice}</p> : null}
       {loading ? <p role="status" className="text-sm text-white/65">Loading posts…</p> : null}
       {!loading && !rows.length && !error ? (
-        <div className="panel text-sm text-white/65">No posts in this view. <Link className="underline" href="/studio?tab=ai">Create content in Studio</Link>.</div>
+        <div className="panel text-sm text-white/65">No posts in this view. <Link className="inline-flex min-h-11 items-center px-1 align-middle underline" href="/studio?tab=ai">Create content in Studio</Link>.</div>
       ) : null}
       {rows.length ? <div className="grid gap-3 sm:grid-cols-2">
         {rows.map((post) => (

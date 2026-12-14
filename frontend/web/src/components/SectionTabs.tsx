@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { TabScroller } from "@/components/TabScroller";
 
 export type SectionTab = { id: string; label: string; count?: string; content: ReactNode };
 
@@ -20,13 +21,14 @@ export function SectionTabs({ tabs, defaultTab, keepMounted }: { tabs: SectionTa
   const current = tabs.find((t) => t.id === active) || tabs[0];
   return (
     <div className="space-y-5">
-      <div role="tablist" aria-label="Page sections" className="flex gap-2 overflow-x-auto pb-1">
+      <TabScroller label="Page sections">
         {tabs.map((t) => (
           <button
             key={t.id}
             type="button"
             role="tab"
             aria-selected={t.id === current?.id}
+            aria-label={t.count ? `${t.label} (${t.count})` : t.label}
             onClick={() => setActive(t.id)}
             className={`shrink-0 rounded-full border px-4 py-2 text-sm font-medium ${
               t.id === current?.id
@@ -35,10 +37,10 @@ export function SectionTabs({ tabs, defaultTab, keepMounted }: { tabs: SectionTa
             }`}
           >
             {t.label}
-            {t.count ? <span className="ml-1.5 text-xs text-white/50">{t.count}</span> : null}
+            {t.count ? <span className="ml-1.5 text-xs text-white/50">({t.count})</span> : null}
           </button>
         ))}
-      </div>
+      </TabScroller>
       {keepMounted ? (
         tabs.map((t) => (
           <div key={t.id} hidden={t.id !== current?.id}>
@@ -55,7 +57,7 @@ export function SectionTabs({ tabs, defaultTab, keepMounted }: { tabs: SectionTa
 /** Sticky in-page section nav for dashboards (Analytics, etc.). */
 export function SectionNav({ links }: { links: { id: string; label: string }[] }) {
   return (
-    <nav aria-label="Page sections" className="flex gap-2 overflow-x-auto pb-1">
+    <TabScroller as="nav" label="Page sections">
       {links.map((l) => (
         <a
           key={l.id}
@@ -65,6 +67,6 @@ export function SectionNav({ links }: { links: { id: string; label: string }[] }
           {l.label}
         </a>
       ))}
-    </nav>
+    </TabScroller>
   );
 }

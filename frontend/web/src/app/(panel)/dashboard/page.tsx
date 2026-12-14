@@ -40,11 +40,11 @@ export default async function DashboardPage() {
   const activeAgents = data?.active_agents ?? 0;
 
   return (
-    <div className="space-y-7">
+    <div className="space-y-4 sm:space-y-7">
       <TopBar
         title="Dashboard"
         right={
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="grid w-full grid-cols-1 gap-2 min-[480px]:grid-cols-3 sm:flex sm:w-auto sm:flex-wrap sm:items-start sm:justify-end [&_button]:w-full sm:[&_button]:w-auto">
             <ActionButton label="Refresh analytics" endpoint="/analytics/tick" disabled={pagesConnected === 0} disabledReason={pagesConnected === 0 ? "Connect a Page first" : undefined} />
             <ActionButton label="Run scheduler now" endpoint="/scheduler/tick" disabled={activeAgents === 0} disabledReason={activeAgents === 0 ? "Create an agent first" : undefined} />
             <ActionButton label="Run all agents" endpoint="/orchestrator/tick" disabled={activeAgents === 0} disabledReason={activeAgents === 0 ? "Create an agent first" : undefined} />
@@ -54,10 +54,10 @@ export default async function DashboardPage() {
 
       {!data ? <div role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-4 text-sm text-rose-100">Dashboard data could not be loaded. Check the API connection and refresh; the displayed zeros are not confirmed totals.</div> : null}
 
-      <section className="rounded-2xl border border-white/10 bg-white/5 p-5">
+      <section className="rounded-2xl border border-white/10 bg-white/5 p-4 sm:p-5">
         <div className="text-sm text-white/70">Get Started</div>
-        <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-4">
-          <div className="rounded-xl border border-white/10 bg-black/20 p-4">
+        <div className="mt-3 grid grid-cols-1 gap-2 min-[480px]:grid-cols-2 sm:gap-3 md:grid-cols-4">
+          <div className="rounded-xl border border-white/10 bg-black/20 p-3 sm:p-4">
             <div className="text-xs text-white/55">1. Connect a page</div>
             <div className="mt-2 text-sm text-white/80">
               {pagesConnected > 0 ? "Done" : "Connect with Facebook and pick your Pages."}
@@ -65,14 +65,14 @@ export default async function DashboardPage() {
             <div className="mt-3">
               <Link
                 href="/pages/connect"
-                className="inline-flex rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
+                className="inline-flex min-h-11 items-center rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
               >
                 Connect Page
               </Link>
             </div>
           </div>
 
-          <div className="rounded-xl border border-white/10 bg-black/20 p-4">
+          <div className="rounded-xl border border-white/10 bg-black/20 p-3 sm:p-4">
             <div className="text-xs text-white/55">2. Create an agent</div>
             <div className="mt-2 text-sm text-white/80">
               {activeAgents > 0 ? "Done" : "Create a personality and posting strategy."}
@@ -80,14 +80,14 @@ export default async function DashboardPage() {
             <div className="mt-3">
               <Link
                 href="/agents/new"
-                className="inline-flex rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
+                className="inline-flex min-h-11 items-center rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
               >
                 Create Agent
               </Link>
             </div>
           </div>
 
-          <div className="rounded-xl border border-white/10 bg-black/20 p-4">
+          <div className="rounded-xl border border-white/10 bg-black/20 p-3 sm:p-4">
             <div className="text-xs text-white/55">3. Add topics</div>
             <div className="mt-2 text-sm text-white/80">
               Agents need topic sources (seed topics or RSS) to generate unique posts.
@@ -95,14 +95,14 @@ export default async function DashboardPage() {
             <div className="mt-3">
               <Link
                 href="/topics"
-                className="inline-flex rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
+                className="inline-flex min-h-11 items-center rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
               >
                 Manage Topics
               </Link>
             </div>
           </div>
 
-          <div className="rounded-xl border border-white/10 bg-black/20 p-4">
+          <div className="rounded-xl border border-white/10 bg-black/20 p-3 sm:p-4">
             <div className="text-xs text-white/55">4. Start the agent</div>
             <div className="mt-2 text-sm text-white/80">
               Use Run All Agents for an immediate cycle, then let workers run continuously.
@@ -110,7 +110,7 @@ export default async function DashboardPage() {
             <div className="mt-3">
               <Link
                 href="/scheduler"
-                className="inline-flex rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
+                className="inline-flex min-h-11 items-center rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/80 hover:bg-white/10"
               >
                 Review scheduler
               </Link>

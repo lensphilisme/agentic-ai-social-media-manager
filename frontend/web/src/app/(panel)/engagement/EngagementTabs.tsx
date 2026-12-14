@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { TabScroller } from "@/components/TabScroller";
 
 export type EngagementTab = "queue" | "create" | "bulk";
 
@@ -40,7 +41,7 @@ export function EngagementTabs({ queue, create, bulk, initialTab }: Props) {
 
   return (
     <div className="space-y-5">
-      <div role="tablist" aria-label="Engagement sections" className="flex gap-2 overflow-x-auto pb-1">
+      <TabScroller label="Engagement sections">
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -58,7 +59,7 @@ export function EngagementTabs({ queue, create, bulk, initialTab }: Props) {
             {t.label}
           </button>
         ))}
-      </div>
+      </TabScroller>
 
       <div id="engagement-panel-queue" role="tabpanel" hidden={active !== "queue"}>
         {queue}

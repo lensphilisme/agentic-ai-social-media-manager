@@ -69,12 +69,12 @@ export function TopCommentsClient(props: { userId: number }) {
   return (
     <div className="rounded-2xl border border-white/10 bg-white/5">
       <div className="flex items-center justify-between gap-4 border-b border-white/10 px-5 py-4">
-        <div className="text-sm text-white/70">Top Comments (pin from dashboard)</div>
+        <div className="min-w-0 text-sm text-white/70">Top Comments (pin from dashboard)</div>
         <button
           type="button"
           onClick={() => void refresh()}
           disabled={loading}
-          className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/75 hover:bg-white/10 disabled:opacity-60"
+          className="min-h-11 shrink-0 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/75 hover:bg-white/10 disabled:opacity-60"
         >
           {loading ? "Refreshing..." : "Refresh"}
         </button>

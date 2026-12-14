@@ -100,7 +100,7 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
 
   return (
     <form
-      className="space-y-5"
+      className="space-y-5 pb-20 md:pb-0"
       onSubmit={(e) => {
         e.preventDefault();
         void save();
@@ -249,14 +249,14 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           <textarea className="field mt-1 font-mono text-xs" rows={10} value={advanced} onChange={(e) => setAdvanced(e.target.value)} />
         </label>
       </section>
-      <div className="sticky bottom-20 z-10 flex flex-wrap gap-3 rounded-xl border border-white/10 bg-[#101924] p-3 md:bottom-3">
-        <button className="action action-primary" disabled={busy}>
+      <div className="sticky bottom-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+0.5rem)] z-10 flex gap-2 rounded-xl border border-white/10 bg-[#101924]/95 p-2 backdrop-blur md:bottom-3 md:flex-wrap md:gap-3 md:p-3">
+        <button className="action action-primary flex-1 px-2 md:flex-none md:px-4" disabled={busy}>
           {busy ? "Saving…" : "Save configuration"}
         </button>
-        <Link className="action" href="/agents">
+        <Link className="action flex-1 px-2 md:flex-none md:px-4" href="/agents">
           Back to agents
         </Link>
-        <Link className="action" href="/account">
+        <Link className="action hidden px-2 min-[560px]:inline-flex md:px-4" href="/account">
           Account limits &amp; security
         </Link>
       </div>

@@ -57,7 +57,7 @@ export function WizardProgress({
                 onClick={() => onStep(i)}
                 aria-current={state === "current" ? "step" : undefined}
                 title={s.hint || s.label}
-                className={`flex min-h-8 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs disabled:cursor-default ${
+                className={`flex min-h-11 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs disabled:cursor-default ${
                   state === "current"
                     ? "border-emerald-400/60 bg-emerald-400/15 font-semibold text-emerald-100"
                     : state === "done"
@@ -67,7 +67,7 @@ export function WizardProgress({
               >
                 <span
                   aria-hidden="true"
-                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
                     state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-white/20 text-white" : "bg-white/10 text-white/50"
                   }`}
                 >

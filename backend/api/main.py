@@ -66,6 +66,10 @@ def create_app() -> FastAPI:
     shared_limits = settings.environment.lower() not in {"local", "development", "test"} and not settings.celery_always_eager
     limit_store = settings.redis_url if shared_limits else None
     limiter = FixedWindowRateLimiter(max_per_minute=settings.rate_limit_per_minute, redis_url=limit_store)
+    # Reads get a much larger budget: one server-rendered page fans out
+    # dozens of GETs (templates page ~49 thumbnails), so the 120/min
+    # write budget made normal browsing 429 — and look like a logout.
+    read_limiter = FixedWindowRateLimiter(max_per_minute=max(600, settings.rate_limit_per_minute), redis_url=limit_store)
     login_limiter = FixedWindowRateLimiter(max_per_minute=10, redis_url=limit_store)
     gateway_limiter = FixedWindowRateLimiter(max_per_minute=max(600, settings.rate_limit_per_minute), redis_url=limit_store)
     verification_limiter = FixedWindowRateLimiter(max_per_minute=8, redis_url=limit_store)
@@ -95,8 +99,10 @@ def create_app() -> FastAPI:
             except HTTPException:
                 pass
         # A global per-client bucket also bounds requests to arbitrary path IDs.
+        # GET/HEAD draw from the read budget; writes keep the strict one.
+        active_limiter = read_limiter if request.method in {"GET", "HEAD"} else limiter
         try:
-            if not await asyncio.to_thread(limiter.allow, f"global:{client_host}"):
+            if not await asyncio.to_thread(active_limiter.allow, f"global:{client_host}"):
                 return JSONResponse({"detail": "Rate limit exceeded"}, status_code=429)
             if request.method == 'POST' and (request.url.path == '/account/password' or request.url.path.startswith('/account/totp/')):
                 if not await asyncio.to_thread(verification_limiter.allow, f"verify:{client_host}"):

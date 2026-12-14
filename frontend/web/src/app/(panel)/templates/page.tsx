@@ -202,9 +202,9 @@ export default async function TemplatesPage() {
   );
   const families = [...new Set(templates.map((t) => t.family ?? "other"))];
   return (
-    <div className="space-y-7">
+    <div className="space-y-4 sm:space-y-7">
       <TopBar title="Templates" />
-      <p className="text-sm text-white/65">
+      <p className="line-clamp-2 text-sm text-white/65 sm:line-clamp-none">
         Quote-with-text posts are always rendered from these templates — never from an
         AI image generator. The AI picks the first preferred template that fits the channel form; an
         influencer with no preference gets the per-form default. {templates.length} quote templates

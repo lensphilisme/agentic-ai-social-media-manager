@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { apiPostJson } from "@/lib/api";
 import { CaptionStylesPanel } from "@/components/CaptionStylesPanel";
+import { TabScroller } from "@/components/TabScroller";
 
 type Page = { id: number; platform: string; page_name?: string; page_id: string };
 type Template = { id: string; name: string; form: string; description: string };
@@ -35,7 +36,7 @@ export function EditorTabBar({
   label: string;
 }) {
   return (
-    <div role="tablist" aria-label={label} className="flex gap-2 overflow-x-auto pb-1">
+    <TabScroller label={label}>
       {tabs.map((t) => (
         <button
           key={t.id}
@@ -52,7 +53,7 @@ export function EditorTabBar({
           {t.label}
         </button>
       ))}
-    </div>
+    </TabScroller>
   );
 }
 

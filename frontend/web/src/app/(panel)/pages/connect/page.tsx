@@ -204,7 +204,7 @@ export default function ConnectPage() {
                           : "border-white/10 text-white/40"
                     }`}
                   >
-                    <span aria-hidden="true" className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-white/20 text-white" : "bg-white/10 text-white/50"}`}>
+                    <span aria-hidden="true" className={`flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold ${state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-white/20 text-white" : "bg-white/10 text-white/50"}`}>
                       {state === "done" ? "✓" : i + 1}
                     </span>
                     {label}

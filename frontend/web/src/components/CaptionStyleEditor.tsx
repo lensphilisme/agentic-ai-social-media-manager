@@ -644,7 +644,7 @@ export function CaptionStyleEditor({
             </p>
           ) : null}
           {!disabled ? (
-            <div className="sticky bottom-20 z-10 flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-[#101924]/95 p-3 backdrop-blur md:bottom-3">
+            <div className="sticky bottom-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+0.5rem)] z-10 flex flex-wrap items-center gap-2 rounded-xl border border-white/10 bg-[#101924]/95 p-2 backdrop-blur md:bottom-3 md:gap-3 md:p-3">
               <button type="button" className="action action-primary" disabled={!dirty || busy !== ""} onClick={() => void save()}>
                 {busy === "save" ? "Saving…" : "Save style"}
               </button>

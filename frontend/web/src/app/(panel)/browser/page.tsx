@@ -132,7 +132,7 @@ export default function BrowserCapturePage() {
             {agents.length === 0 ? (
               <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-amber-200/90">
                 No agent exists yet — captures are saved under an agent.{" "}
-                <a href="/agents/new" className="underline">Create an agent</a> first.
+                <a href="/agents/new" className="inline-flex min-h-11 items-center px-1 align-middle underline">Create an agent</a> first.
               </div>
             ) : null}
             {err ? <div role="alert" className="text-sm text-rose-200">{err}</div> : null}
