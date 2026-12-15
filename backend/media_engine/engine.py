@@ -323,16 +323,35 @@ class MediaGenerationEngine:
             elif req.kind == "twitter_style":
                 if not req.text:
                     raise RuntimeError("twitter_style requires text")
-                result = self._renderer.render_twitter_style(
-                    text=req.text,
-                    title=req.title,
-                    display_name=req.display_name,
-                    handle=req.handle,
-                    verified=req.verified,
-                    template=req.template,
-                    timestamp_text=req.timestamp_text,
-                    size=(w, h),
+                # Story snapshot styles now include the phase2 story-form
+                # templates (picker, 2026-12-14): render those through the
+                # template registry; legacy card styles keep the twitter
+                # renderer. Existing agents are unaffected.
+                from backend.media_engine.providers.phase2_templates import (
+                    TEMPLATES as _PHASE2_TEMPLATES,
+                    render_template as _render_phase2,
                 )
+
+                if (req.template or "") in _PHASE2_TEMPLATES and (
+                    _PHASE2_TEMPLATES[req.template].get("form") == "story"
+                ):
+                    result = _render_phase2(
+                        req.template,
+                        text=req.text,
+                        display_name=req.display_name or req.title or "Influencer",
+                        handle=req.handle or "@influencer",
+                    )
+                else:
+                    result = self._renderer.render_twitter_style(
+                        text=req.text,
+                        title=req.title,
+                        display_name=req.display_name,
+                        handle=req.handle,
+                        verified=req.verified,
+                        template=req.template,
+                        timestamp_text=req.timestamp_text,
+                        size=(w, h),
+                    )
                 png_list = [result.png_bytes]
                 prompt = prompt or result.prompt_used
             elif req.kind == "carousel_slide":

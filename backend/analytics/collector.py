@@ -22,6 +22,37 @@ from backend.models.post import Post
 logger = logging.getLogger(__name__)
 
 
+def _is_deadlock(exc: BaseException) -> bool:
+    """Postgres deadlock (40P01) / serialization failure (40001)."""
+    orig = getattr(exc, "orig", None)
+    pgcode = getattr(orig, "pgcode", None) or getattr(exc, "pgcode", None)
+    if pgcode in {"40P01", "40001"}:
+        return True
+    text = f"{type(exc).__name__}: {exc}"
+    return "DeadlockDetected" in text or "deadlock detected" in text.lower()
+
+
+def _commit_with_deadlock_retry(db: Session, apply, *, retries: int = 2) -> None:
+    """Run ``apply()`` (stage writes) + commit, retrying deadlocks.
+
+    First live cron tick (2026-12-15) hit DeadlockDetected in the
+    analytics step: per-post UPDATEs locked rows in sampling-priority
+    order while a concurrent transaction locked them in another order.
+    Callers now also write in id order; this retry (fresh transaction
+    after rollback, ``apply`` re-stages the writes) absorbs the rest.
+    """
+    for attempt in range(retries + 1):
+        try:
+            apply()
+            db.commit()
+            return
+        except Exception as exc:
+            db.rollback()
+            if attempt >= retries or not _is_deadlock(exc):
+                raise
+            logger.warning("Analytics write deadlocked; retrying (%d)", attempt + 1)
+
+
 @dataclass(frozen=True)
 class CollectorResult:
     pages_sampled: int
@@ -40,7 +71,7 @@ def collect_page_fans(*, db: Session, user_id: int | None = None) -> int:
     q = db.query(Page)
     if user_id is not None:
         q = q.filter(Page.user_id == user_id)
-    pages = q.all()
+    pages = q.order_by(Page.id).all()
     sampled = 0
     for page in pages:
         if page.platform != "facebook" or page.credential_issue_at:
@@ -57,8 +88,14 @@ def collect_page_fans(*, db: Session, user_id: int | None = None) -> int:
             logger.warning("Page metrics collection failed for page %s (%s)", page.id, type(exc).__name__)
             continue
 
-        db.add(PageMetric(page_id=page.id, fan_count=fan_count, followers_count=audience.get('followers_count')))
-        db.commit()
+        def _stage(page_id=page.id, fans=fan_count, followers=audience.get('followers_count')):
+            db.add(PageMetric(page_id=page_id, fan_count=fans, followers_count=followers))
+
+        try:
+            _commit_with_deadlock_retry(db, _stage)
+        except Exception as exc:
+            logger.warning("Page metric write failed for page %s (%s)", page.id, type(exc).__name__)
+            continue
         sampled += 1
     return sampled
 
@@ -84,6 +121,10 @@ def collect_post_metrics(*, db: Session, lookback_days: int = 7, limit: int = 50
         .all()
     )
 
+    # Sampling priority chose WHICH posts; writes then run in id order so
+    # row locks are always taken in the same sequence (deadlock-safe
+    # against concurrent publishers/collectors locking by id).
+    posts = sorted(posts, key=lambda p: p.id)
     posts_sampled = 0
     rows_written = 0
     for post in posts:
@@ -141,20 +182,28 @@ def collect_post_metrics(*, db: Session, lookback_days: int = 7, limit: int = 50
         points = engagement_points(likes=likes, comments=comments, shares=shares)
         engagement_rate = float((likes + comments + shares) / impressions) if impressions > 0 else 0.0
 
-        db.add(
-            Analytics(
-                post_id=post.id,
-                likes=likes,
-                comments=comments,
-                shares=shares,
-                impressions=impressions,
-                engagement_rate=engagement_rate,
-                engagement_points=points,
+        def _stage(post_id=post.id):
+            db.add(
+                Analytics(
+                    post_id=post_id,
+                    likes=likes,
+                    comments=comments,
+                    shares=shares,
+                    impressions=impressions,
+                    engagement_rate=engagement_rate,
+                    engagement_points=points,
+                )
             )
-        )
-        post.engagement_score = engagement_rate
-        post.engagement_points = points
-        db.commit()
+            row = db.get(Post, post_id)
+            if row is not None:
+                row.engagement_score = engagement_rate
+                row.engagement_points = points
+
+        try:
+            _commit_with_deadlock_retry(db, _stage)
+        except Exception as exc:
+            logger.warning("Post metric write failed for post %s (%s)", post.id, type(exc).__name__)
+            continue
 
         posts_sampled += 1
         rows_written += 1
@@ -173,7 +222,7 @@ def run_collector(user_id: int | None = None) -> CollectorResult:
         try:
             from backend.orchestrator.ab_select import sync_ab_results_from_analytics
 
-            sync_ab_results_from_analytics(db)
+            _commit_with_deadlock_retry(db, lambda: sync_ab_results_from_analytics(db))
         except Exception as exc:  # noqa: BLE001 - collector must not fail on sync
             logger.warning("A/B results sync failed (%s)", type(exc).__name__)
         return CollectorResult(

@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { apiGetJson, apiPostJson } from "@/lib/api";
 import { WizardNav, WizardProgress, type WizardStepDef } from "@/components/Wizard";
+import { TemplatePicker, useTemplateCatalog } from "@/components/TemplatePicker";
 
 type Page = { id: number; platform: string; page_name?: string; page_id: string };
 type Template = { id: string; name: string; form: string; description: string };
@@ -30,7 +31,11 @@ const STEPS: WizardStepDef[] = [
   { id: "review", label: "Review", hint: "Check everything, then create the influencer." },
 ];
 
-export function InfluencerForm({ pages, templates }: { pages: Page[]; templates: Template[] }) {
+export function InfluencerForm({ pages }: { pages: Page[]; templates?: Template[] }) {
+  const { families: templateFamilies, catalogError } = useTemplateCatalog();
+  const catalogNames = new Map(
+    templateFamilies.flatMap((f) => f.templates.map((t) => [t.id, t.name] as const)),
+  );
   const router = useRouter();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -175,7 +180,7 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
     : "None selected";
   const templateSummary = selectedTemplates.length
     ? selectedTemplates
-        .map((id) => templates.find((t) => t.id === id)?.name || id)
+        .map((id) => catalogNames.get(id) || id)
         .join(", ")
     : "Defaults (none preferred)";
 
@@ -383,18 +388,12 @@ export function InfluencerForm({ pages, templates }: { pages: Page[]; templates:
         <section className="panel space-y-4">
           <h2 className="font-semibold">Preferred templates</h2>
           <p className="text-sm text-muted">The AI picks the first preferred template that fits the channel form. Leave all unchecked for the defaults.</p>
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {templates.map((t) => (
-              <label key={t.id} className="flex min-h-11 items-center gap-3 text-sm">
-                <input
-                  type="checkbox"
-                  checked={selectedTemplates.includes(t.id)}
-                  onChange={() => toggle(selectedTemplates, t.id, setSelectedTemplates)}
-                />
-                {t.name} ({t.form}) — {t.description}
-              </label>
-            ))}
-          </div>
+          <TemplatePicker
+            families={templateFamilies}
+            catalogError={catalogError}
+            selected={selectedTemplates}
+            onChange={setSelectedTemplates}
+          />
         </section>
       ) : null}
 

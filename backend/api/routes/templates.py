@@ -92,6 +92,53 @@ def _entry(tid: str, spec: dict) -> dict:
     }
 
 
+@router.get("/picker")
+def template_picker(request: Request) -> dict:
+    """Unified picker catalog: every family, human names, preview paths.
+
+    Quote/Image, Carousel, Video, Motion, Story — the Agent Builder,
+    agent editor and influencer wizards all render this one catalog.
+    """
+    require_user(request)
+    from backend.template_catalog import picker_families
+
+    return {"families": picker_families()}
+
+
+@router.get("/legacy/{template_id}/preview")
+def legacy_template_preview(template_id: str, request: Request) -> Response:
+    """Preview PNG for a legacy quote/story renderer style.
+
+    Legacy ids (``quote_1_*`` .. ``quote_9_*``, ``twitter_light``,
+    ``twitter_dark``, ``text_only``) predate the phase2 registry and have
+    no registry preview; render the same sample the picker shows for
+    every other family.
+    """
+    require_user(request)
+    from backend.media_engine.providers.renderer import PillowRenderer
+    from backend.template_catalog import LEGACY_QUOTE_LABELS, LEGACY_STORY_LABELS
+
+    if template_id not in LEGACY_QUOTE_LABELS and template_id not in LEGACY_STORY_LABELS:
+        raise HTTPException(status_code=404, detail=f"Unknown legacy template {template_id!r}")
+    renderer = PillowRenderer()
+    sample = "Every tune tells a story, but most analyzers never say a word."
+    if template_id in {"twitter_light", "twitter_dark", "text_only"}:
+        result = renderer.render_twitter_style(
+            text=sample,
+            title=None,
+            display_name="Influencer",
+            handle="@influencer",
+            verified=True,
+            template=template_id,
+            size=(1080, 1350),
+        )
+    else:
+        result = renderer.render_quote_image(
+            text=sample, attribution=None, size=(1080, 1350), template=template_id
+        )
+    return Response(content=result.png_bytes, media_type="image/png")
+
+
 @router.get("")
 def list_templates(request: Request) -> dict:
     require_user(request)

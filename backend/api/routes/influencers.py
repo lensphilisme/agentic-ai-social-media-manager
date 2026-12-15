@@ -34,6 +34,8 @@ from backend.models.page import Page
 from backend.models.post import Post
 from backend.security.auth import require_admin, require_user
 
+from backend.template_catalog import unknown_template_ids
+
 router = APIRouter()
 
 
@@ -122,9 +124,9 @@ def create_influencer(payload: InfluencerCreateRequest, request: Request, db: Se
     pages = _validate_pages(list(dict.fromkeys(payload.page_ids)), user.id, db)
     from backend.media_engine.providers.phase2_templates import TEMPLATES
 
-    unknown = [t for t in payload.preferred_templates if t not in TEMPLATES]
+    unknown = unknown_template_ids(list(payload.preferred_templates))
     if unknown:
-        raise HTTPException(status_code=400, detail=f"Unknown templates: {unknown} (known: {sorted(TEMPLATES)})")
+        raise HTTPException(status_code=400, detail=f"Unknown templates: {unknown}")
     # P4 niche bank: the niche is the user's choice, stored verbatim
     # (bank id or custom text, empty = no niche, global defaults).
     # A bank niche gets its pacing row seeded here so get_pacing /
@@ -244,7 +246,7 @@ def update_influencer(agent_id: int, payload: InfluencerUpdateRequest, request: 
     if "preferred_templates" in data and data["preferred_templates"] is not None:
         from backend.media_engine.providers.phase2_templates import TEMPLATES
 
-        unknown = [t for t in data["preferred_templates"] if t not in TEMPLATES]
+        unknown = unknown_template_ids(list(data["preferred_templates"]))
         if unknown:
             raise HTTPException(status_code=400, detail=f"Unknown templates: {unknown}")
     if "caption_styles" in data and data["caption_styles"] is not None:
@@ -307,9 +309,9 @@ def set_influencer_templates(agent_id: int, payload: TemplatesRequest, request: 
 
     user = require_admin(request)
     agent = _get_owned(agent_id, user.id, db)
-    unknown = [t for t in payload.preferred_templates if t not in TEMPLATES]
+    unknown = unknown_template_ids(list(payload.preferred_templates))
     if unknown:
-        raise HTTPException(status_code=400, detail=f"Unknown templates: {unknown} (known: {sorted(TEMPLATES)})")
+        raise HTTPException(status_code=400, detail=f"Unknown templates: {unknown}")
     agent.preferred_templates = list(payload.preferred_templates)
     db.commit()
     db.refresh(agent)

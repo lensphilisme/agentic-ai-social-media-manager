@@ -30,7 +30,7 @@ class _AgentInput(BaseModel):
             raise ValueError("Agent name must contain 1 to 255 characters")
         if "status" in values and values["status"] not in {"active", "paused", "inactive"}:
             raise ValueError("status must be active, paused, or inactive")
-        if "story_template" in values and values["story_template"] not in {"twitter_light", "twitter_dark", "text_only"}:
+        if "story_template" in values and values["story_template"] not in {"twitter_light", "twitter_dark", "text_only", "story_9_16", "story_headline"}:
             raise ValueError("Invalid story template")
         for field in ("content_mix", "content_types", "template_mix", "quote_template_mix"):
             mix = values.get(field)
@@ -130,6 +130,7 @@ class AgentCreateRequest(_AgentInput):
     pin_min_like_count: int = 3
     pin_top_n: int = 1
     guardrails: dict = Field(default_factory=dict)
+    preferred_templates: list[str] = Field(default_factory=list, description="Picker-selected template ids across all families (quote/carousel/video/motion/story)")
     template_mix: dict = Field(default_factory=dict, description="Weighted template mix for text posts")
     quote_template_mix: dict = Field(default_factory=dict, description="Weighted template mix for quote images")
     story_enabled: bool = Field(default=False, description="If true, this agent can publish Facebook Page Stories (photo stories).")
@@ -171,6 +172,7 @@ class AgentResponse(BaseModel):
     pin_min_like_count: int
     pin_top_n: int
     guardrails: dict
+    preferred_templates: list[str] = Field(default_factory=list)
     template_mix: dict
     quote_template_mix: dict
     story_enabled: bool
@@ -209,6 +211,7 @@ class AgentUpdateRequest(_AgentInput):
     pin_min_like_count: int | None = None
     pin_top_n: int | None = None
     guardrails: dict | None = None
+    preferred_templates: list[str] | None = None
     template_mix: dict | None = None
     quote_template_mix: dict | None = None
     story_enabled: bool | None = None

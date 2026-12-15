@@ -4,6 +4,7 @@ import { useState, type ReactNode } from "react";
 import { apiPostJson } from "@/lib/api";
 import { CaptionStylesPanel } from "@/components/CaptionStylesPanel";
 import { TabScroller } from "@/components/TabScroller";
+import { TemplatePicker, useTemplateCatalog } from "@/components/TemplatePicker";
 
 type Page = { id: number; platform: string; page_name?: string; page_id: string };
 type Template = { id: string; name: string; form: string; description: string };
@@ -107,6 +108,7 @@ export function InfluencerEditor({
 }) {
   const [pageIds, setPageIds] = useState<number[]>(currentPageIds);
   const [templateIds, setTemplateIds] = useState<string[]>(currentTemplates);
+  const { families: templateFamilies, catalogError } = useTemplateCatalog();
   const [frequency, setFrequency] = useState(postingFrequency);
   const [url, setUrl] = useState("");
   const [caption, setCaption] = useState("");
@@ -173,14 +175,16 @@ export function InfluencerEditor({
       </section>
       <section className={`panel space-y-4 ${activeTab === "templates" ? "" : "hidden"}`}>
         <h2 className="font-semibold">Preferred templates</h2>
-        <div className="grid gap-2 sm:grid-cols-2">
-          {templates.map((t) => (
-            <label key={t.id} className="flex min-h-11 items-center gap-3 text-sm">
-              <input type="checkbox" checked={templateIds.includes(t.id)} onChange={() => toggle(templateIds, t.id, setTemplateIds)} />
-              {t.name} ({t.form})
-            </label>
-          ))}
-        </div>
+        <p className="text-sm text-muted">
+          Pick the templates this influencer may use — quote/image, carousel, video, motion and
+          story. Leave a family empty for its defaults.
+        </p>
+        <TemplatePicker
+          families={templateFamilies}
+          catalogError={catalogError}
+          selected={templateIds}
+          onChange={setTemplateIds}
+        />
         <button
           className="action"
           disabled={busy !== ""}

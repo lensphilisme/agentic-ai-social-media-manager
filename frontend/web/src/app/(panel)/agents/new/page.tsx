@@ -5,6 +5,12 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { PageMultiSelect } from "@/components/PageMultiSelect";
+import {
+  TemplatePicker,
+  deriveTemplateCompat,
+  legacySelectionFromMix,
+  useTemplateCatalog,
+} from "@/components/TemplatePicker";
 import { TopBar } from "@/components/TopBar";
 import { WizardNav, WizardProgress, type WizardStepDef } from "@/components/Wizard";
 import { apiGetJson, apiPostJson } from "@/lib/api";
@@ -43,6 +49,7 @@ type AgentTemplate = {
   pin_top_n: number;
   guardrails: Record<string, unknown>;
   quote_template_mix?: Record<string, unknown>;
+  preferred_templates?: string[];
   story_enabled?: boolean;
   story_share_all_posts?: boolean;
   story_delay_seconds?: number;
@@ -52,7 +59,7 @@ type AgentTemplate = {
 
 const STEPS: WizardStepDef[] = [
   { id: "basics", label: "Basics", hint: "Name, pages, personality and voice." },
-  { id: "content", label: "Content", hint: "Quote templates and the content mix." },
+  { id: "content", label: "Content", hint: "Templates for every format, plus the content mix." },
   { id: "stories-hashtags", label: "Stories", hint: "Stories and how hashtags are used." },
   { id: "schedule-engagement", label: "Schedule", hint: "When it posts and how it engages." },
   { id: "safety-topics", label: "Safety & topics", hint: "Approval, limits and topic sources." },
@@ -99,22 +106,8 @@ export default function NewAgentPage() {
 
   // Feed text posts are always text-only. Twitter Light/Dark are image templates (quote/image + story snapshot).
 
-  const quoteTemplates = [
-    { id: "quote_1_black_serif_big", label: "1. Black serif (big)" },
-    { id: "quote_2_white_minimal_left", label: "2. White minimal (left)" },
-    { id: "quote_3_photo_bold_center", label: "3. Photo dark (center bold)" },
-    { id: "quote_4_photo_bottom_center", label: "4. Photo dark (bottom)" },
-    { id: "quote_5_paper_angle", label: "5. Paper angle" },
-    { id: "quote_6_sunset_serif", label: "6. Sunset serif" },
-    { id: "quote_7_handdrawn", label: "7. Handwritten" },
-    { id: "quote_8_black_center", label: "8. Black center" },
-    { id: "quote_9_white_center", label: "9. White center" },
-    { id: "twitter_light", label: "Twitter card (light)" },
-    { id: "twitter_dark", label: "Twitter card (dark)" },
-  ];
-  const [quoteEnabled, setQuoteEnabled] = useState<Record<string, boolean>>(
-    Object.fromEntries(quoteTemplates.map((t) => [t.id, true])),
-  );
+  const { families: templateFamilies, catalogError } = useTemplateCatalog();
+  const [preferredTemplates, setPreferredTemplates] = useState<string[]>([]);
 
   const [hashtagsStrategy, setHashtagsStrategy] = useState("light");
   const [permanentHashtags, setPermanentHashtags] = useState("#yourbrand");
@@ -126,7 +119,7 @@ export default function NewAgentPage() {
   const [storyEnabled, setStoryEnabled] = useState(false);
   const [storyShareAllPosts, setStoryShareAllPosts] = useState(false);
   const [storyDelaySeconds, setStoryDelaySeconds] = useState<number>(20);
-  const [storyTemplate, setStoryTemplate] = useState<"twitter_dark" | "twitter_light" | "text_only">("twitter_dark");
+  const [storyTemplate, setStoryTemplate] = useState<string>("twitter_dark");
   const [recentHeadlinesDays, setRecentHeadlinesDays] = useState<number>(10);
 
   const [scheduleType, setScheduleType] = useState<"frequency" | "custom">(
@@ -225,22 +218,17 @@ export default function NewAgentPage() {
     setHashtagsPerPost(Number(agent.hashtags_per_post ?? 4));
     setEngagementStyle(String(agent.engagement_style || ""));
 
-    const qm = (agent.quote_template_mix || {}) as Record<string, unknown>;
-    setQuoteEnabled((prev) => {
-      const out: Record<string, boolean> = { ...prev };
-      for (const t of quoteTemplates) {
-        const raw = qm[t.id];
-        const w = typeof raw === "number" ? raw : Number(raw ?? NaN);
-        out[t.id] = Number.isFinite(w) ? w > 0 : true;
-      }
-      return out;
-    });
+    const qm = (agent.quote_template_mix || {}) as Record<string, number>;
+    setPreferredTemplates(
+      agent.preferred_templates?.length
+        ? [...agent.preferred_templates]
+        : legacySelectionFromMix(qm),
+    );
 
     setStoryEnabled(Boolean(agent.story_enabled ?? false));
     setStoryShareAllPosts(Boolean(agent.story_share_all_posts ?? false));
     setStoryDelaySeconds(Number(agent.story_delay_seconds ?? 20));
-    const st = String(agent.story_template || "twitter_dark");
-    setStoryTemplate(st === "text_only" ? "text_only" : st === "twitter_light" ? "twitter_light" : "twitter_dark");
+    setStoryTemplate(String(agent.story_template || "twitter_dark"));
 
     setRecentHeadlinesDays(Number(agent.recent_headlines_days ?? 10));
   }
@@ -378,9 +366,8 @@ export default function NewAgentPage() {
         template_mix: {
           text_only: 100,
         },
-        quote_template_mix: Object.fromEntries(
-          quoteTemplates.map((t) => [t.id, quoteEnabled[t.id] ? 1 : 0]),
-        ),
+        preferred_templates: preferredTemplates,
+        quote_template_mix: deriveTemplateCompat(preferredTemplates).quote_template_mix,
         story_enabled: storyEnabled,
         story_share_all_posts: storyShareAllPosts,
         story_delay_seconds: Number(storyDelaySeconds),
@@ -597,41 +584,17 @@ export default function NewAgentPage() {
           <div className="space-y-3 rounded-2xl border border-stroke bg-surface p-5">
             <div className="text-sm text-muted">Content</div>
             <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
-              <div className="text-xs text-muted">Quote Image Templates</div>
-              <div className="mt-1 text-xs text-muted-2">Pick which quote templates this agent is allowed to use.</div>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setQuoteEnabled(Object.fromEntries(quoteTemplates.map((t) => [t.id, true])))}
-                  className="rounded-lg border border-stroke bg-surface px-2 py-1 text-xs text-foreground/75 hover:bg-surface-2"
-                >
-                  Select all
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setQuoteEnabled(Object.fromEntries(quoteTemplates.map((t) => [t.id, false])))}
-                  className="rounded-lg border border-stroke bg-surface px-2 py-1 text-xs text-foreground/75 hover:bg-surface-2"
-                >
-                  Clear
-                </button>
+              <div className="text-xs text-muted">Templates</div>
+              <div className="mb-2 mt-1 text-xs text-muted-2">
+                Pick the templates this agent may use — quote/image, carousel, video, motion and
+                story. Leave a family empty for its defaults.
               </div>
-              <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-2">
-                {quoteTemplates.map((t) => (
-                  <label key={t.id} className="flex items-center gap-2 text-xs text-foreground/70">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(quoteEnabled[t.id])}
-                      onChange={(e) =>
-                        setQuoteEnabled((s) => ({
-                          ...s,
-                          [t.id]: e.target.checked,
-                        }))
-                      }
-                    />
-                    {t.label}
-                  </label>
-                ))}
-              </div>
+              <TemplatePicker
+                families={templateFamilies}
+                catalogError={catalogError}
+                selected={preferredTemplates}
+                onChange={setPreferredTemplates}
+              />
             </div>
 
             <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
@@ -733,13 +696,17 @@ export default function NewAgentPage() {
                   Story template
                   <select
                     value={storyTemplate}
-                    onChange={(e) => setStoryTemplate(e.target.value as "twitter_dark" | "twitter_light" | "text_only")}
-                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-sm text-foreground outline-none"
+                    onChange={(e) => setStoryTemplate(e.target.value)}
+                    className="mt-1 min-h-11 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-sm text-foreground outline-none"
                     disabled={!storyEnabled}
                   >
-                    <option value="twitter_dark">Twitter Dark</option>
-                    <option value="twitter_light">Twitter Light</option>
-                    <option value="text_only">Text only</option>
+                    {(templateFamilies.find((f) => f.id === "story")?.templates ?? [
+                      { id: "twitter_dark", name: "Dark card" },
+                      { id: "twitter_light", name: "Light card" },
+                      { id: "text_only", name: "Text only" },
+                    ]).map((t) => (
+                      <option key={t.id} value={t.id}>{t.name}</option>
+                    ))}
                   </select>
                 </label>
                 <label>
@@ -1024,6 +991,10 @@ export default function NewAgentPage() {
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
                 <dt className="w-36 shrink-0 text-muted">Content mix</dt>
                 <dd>{mixSummary}</dd>
+              </div>
+              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
+                <dt className="w-36 shrink-0 text-muted">Templates</dt>
+                <dd>{preferredTemplates.length ? `${preferredTemplates.length} selected` : "Defaults"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
                 <dt className="w-36 shrink-0 text-muted">Schedule</dt>

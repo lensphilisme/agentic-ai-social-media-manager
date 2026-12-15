@@ -3,6 +3,12 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { apiGetJson, apiPatchJson } from "@/lib/api";
 import { PageMultiSelect, type SelectablePage } from "@/components/PageMultiSelect";
+import {
+  TemplatePicker,
+  deriveTemplateCompat,
+  legacySelectionFromMix,
+  useTemplateCatalog,
+} from "@/components/TemplatePicker";
 import type { ManagedAgent } from "@/lib/agent-types";
 import { EditorTabBar } from "@/components/InfluencerEditor";
 
@@ -14,6 +20,7 @@ const TABS = [
   { id: "identity", label: "Identity & writing" },
   { id: "schedule", label: "Posting schedule" },
   { id: "mix", label: "Content mix" },
+  { id: "templates", label: "Templates" },
   { id: "review", label: "Review & engagement" },
   { id: "hashtags", label: "Hashtags & Stories" },
   { id: "advanced", label: "Advanced template weights" },
@@ -37,6 +44,12 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
   const [pagesLoaded, setPagesLoaded] = useState(false);
   const [selectedPageIds, setSelectedPageIds] = useState<number[]>(
     agent.page_ids?.length ? agent.page_ids : [agent.page_id],
+  );
+  const { families: templateFamilies, catalogError } = useTemplateCatalog();
+  const [preferredTemplates, setPreferredTemplates] = useState<string[]>(
+    agent.preferred_templates?.length
+      ? [...agent.preferred_templates]
+      : legacySelectionFromMix(agent.quote_template_mix),
   );
 
   useEffect(() => {
@@ -106,8 +119,13 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
       await apiPatchJson("/agents/" + agent.id, {
         ...editable,
         page_ids: selectedPageIds,
+        preferred_templates: preferredTemplates,
         template_mix: extras.template_mix,
-        quote_template_mix: extras.quote_template_mix,
+        quote_template_mix:
+          JSON.stringify(extras.quote_template_mix) ===
+          JSON.stringify(agent.quote_template_mix || {})
+            ? deriveTemplateCompat(preferredTemplates).quote_template_mix
+            : extras.quote_template_mix,
         posting_schedule: scheduleType === "custom" ? { type: "custom", ...zoneOverride, times: customTimes } : { type: "frequency", ...zoneOverride, posts_per_day: draft.posting_frequency },
         guardrails: { ...draft.guardrails, forbidden_words: forbidden.split(",").map((x) => x.trim()).filter(Boolean), allow_domains: domains.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean) },
       });
@@ -274,13 +292,30 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           {numberFields([["story_delay_seconds", "Story delay after feed post (seconds)", 0, 300]])}
           <label className="text-sm">
             Story appearance
-            <select className="field mt-1" value={draft.story_template || "twitter_dark"} onChange={(e) => setDraft((d) => ({ ...d, story_template: e.target.value }))}>
-              <option value="twitter_dark">Dark card</option>
-              <option value="twitter_light">Light card</option>
-              <option value="text_only">Text only</option>
+            <select className="field mt-1 min-h-11" value={draft.story_template || "twitter_dark"} onChange={(e) => setDraft((d) => ({ ...d, story_template: e.target.value }))}>
+              {(templateFamilies.find((f) => f.id === "story")?.templates ?? [
+                { id: "twitter_dark", name: "Dark card" },
+                { id: "twitter_light", name: "Light card" },
+                { id: "text_only", name: "Text only" },
+              ]).map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
             </select>
           </label>
         </div>
+      </section>
+      <section className={`panel space-y-4 ${hidden("templates")}`}>
+        <h2 className="font-semibold">Templates</h2>
+        <p className="text-sm text-muted">
+          Pick the templates this agent may use — quote/image, carousel, video, motion and story.
+          Leave a family empty for its defaults.
+        </p>
+        <TemplatePicker
+          families={templateFamilies}
+          catalogError={catalogError}
+          selected={preferredTemplates}
+          onChange={setPreferredTemplates}
+        />
       </section>
       <section className={`panel space-y-4 ${hidden("advanced")}`}>
         <h2 className="font-semibold">Advanced template weights</h2>

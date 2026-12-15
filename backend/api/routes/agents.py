@@ -16,10 +16,32 @@ from config.settings import settings
 router = APIRouter()
 
 
+def _validated_preferred(selected) -> list[str]:
+    """Picker selections must exist in some registry (all families)."""
+    from backend.template_catalog import unknown_template_ids
+
+    chosen = [str(t) for t in (selected or [])]
+    unknown = unknown_template_ids(chosen)
+    if unknown:
+        raise HTTPException(status_code=400, detail=f"Unknown templates: {', '.join(unknown)}")
+    return chosen
+
+
 
 @router.post("", response_model=AgentResponse)
 def create_agent(payload: AgentCreateRequest, db: Session = Depends(get_db)) -> AgentResponse:
     pages = validate_agent_pages(db, payload.selected_page_ids(), payload.user_id)
+    preferred = _validated_preferred(getattr(payload, "preferred_templates", None))
+    quote_mix = getattr(payload, "quote_template_mix", None) or {}
+    story_template = str(getattr(payload, "story_template", "twitter_dark") or "twitter_dark")
+    if preferred:
+        from backend.template_catalog import derive_compat
+
+        derived_mix, derived_story = derive_compat(preferred)
+        if not quote_mix:
+            quote_mix = derived_mix
+        if derived_story and story_template == "twitter_dark":
+            story_template = derived_story
     schedule = dict(payload.posting_schedule)
     if 'timezone' not in schedule:
         schedule['timezone_mode'] = 'account'
@@ -53,11 +75,12 @@ def create_agent(payload: AgentCreateRequest, db: Session = Depends(get_db)) -> 
         pin_top_n=payload.pin_top_n,
         guardrails={"preview_mode": False, **payload.guardrails},
         template_mix=payload.template_mix,
-        quote_template_mix=getattr(payload, "quote_template_mix", None) or {},
+        preferred_templates=preferred,
+        quote_template_mix=quote_mix,
         story_enabled=bool(getattr(payload, "story_enabled", False)),
         story_share_all_posts=bool(getattr(payload, "story_share_all_posts", False)),
         story_delay_seconds=int(payload.story_delay_seconds if getattr(payload, "story_delay_seconds", None) is not None else 20),
-        story_template=str(getattr(payload, "story_template", "twitter_dark") or "twitter_dark"),
+        story_template=story_template,
         recent_headlines_days=int(getattr(payload, "recent_headlines_days", 10) or 10),
         status="paused",
     )
@@ -99,6 +122,7 @@ def create_agent(payload: AgentCreateRequest, db: Session = Depends(get_db)) -> 
         pin_min_like_count=int(agent.pin_min_like_count),
         pin_top_n=int(agent.pin_top_n),
         guardrails=agent.guardrails or {},
+        preferred_templates=[str(t) for t in (getattr(agent, "preferred_templates", None) or [])],
         template_mix=agent.template_mix or {},
         quote_template_mix=getattr(agent, "quote_template_mix", None) or {},
         story_enabled=bool(getattr(agent, "story_enabled", False)),
@@ -144,6 +168,7 @@ def list_agents(user_id: int, db: Session = Depends(get_db)) -> list[AgentRespon
             pin_min_like_count=int(a.pin_min_like_count),
             pin_top_n=int(a.pin_top_n),
             guardrails=a.guardrails or {},
+            preferred_templates=[str(t) for t in (getattr(a, "preferred_templates", None) or [])],
             template_mix=a.template_mix or {},
             quote_template_mix=getattr(a, "quote_template_mix", None) or {},
             story_enabled=bool(getattr(a, "story_enabled", False)),
@@ -200,6 +225,15 @@ def update_agent(agent_id: int, payload: AgentUpdateRequest, db: Session = Depen
             raise HTTPException(400, "Complete Page connection and daily generation limits before starting")
         if not any((settings.openai_api_key, settings.anthropic_api_key, settings.gemini_api_key)):
             raise HTTPException(409, 'Configure a text generation provider before starting the agent')
+    if "preferred_templates" in data:
+        data["preferred_templates"] = _validated_preferred(data["preferred_templates"])
+        if "quote_template_mix" not in data or "story_template" not in data:
+            from backend.template_catalog import derive_compat
+
+            derived_mix, derived_story = derive_compat(data["preferred_templates"])
+            data.setdefault("quote_template_mix", derived_mix)
+            if derived_story:
+                data.setdefault("story_template", derived_story)
     if 'posting_schedule' in data and 'timezone' not in data['posting_schedule']:
         data['posting_schedule']['timezone_mode'] = 'account'
     for k, v in data.items():
@@ -244,6 +278,7 @@ def update_agent(agent_id: int, payload: AgentUpdateRequest, db: Session = Depen
         pin_min_like_count=int(agent.pin_min_like_count),
         pin_top_n=int(agent.pin_top_n),
         guardrails=agent.guardrails or {},
+        preferred_templates=[str(t) for t in (getattr(agent, "preferred_templates", None) or [])],
         template_mix=agent.template_mix or {},
         quote_template_mix=getattr(agent, "quote_template_mix", None) or {},
         story_enabled=bool(getattr(agent, "story_enabled", False)),

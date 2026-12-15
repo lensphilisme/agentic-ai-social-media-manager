@@ -1,0 +1,245 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { apiGetJson } from "@/lib/api";
+import { cleanDescription } from "@/lib/template-names";
+
+export type PickerTemplate = {
+  id: string;
+  name: string;
+  description: string;
+  preview_path: string;
+};
+export type PickerFamily = { id: string; label: string; templates: PickerTemplate[] };
+
+/** Legacy quote/story ids, for deriving compat fields from a selection. */
+export const LEGACY_QUOTE_IDS = [
+  "quote_1_black_serif_big",
+  "quote_2_white_minimal_left",
+  "quote_3_photo_bold_center",
+  "quote_4_photo_bottom_center",
+  "quote_5_paper_angle",
+  "quote_6_sunset_serif",
+  "quote_7_handdrawn",
+  "quote_8_black_center",
+  "quote_9_white_center",
+  "twitter_light",
+  "twitter_dark",
+];
+export const STORY_TEMPLATE_IDS = [
+  "twitter_dark",
+  "twitter_light",
+  "text_only",
+  "story_9_16",
+  "story_headline",
+];
+
+/** Map a picker selection onto the legacy renderer fields. */
+export function deriveTemplateCompat(selected: string[]): {
+  quote_template_mix: Record<string, number>;
+  story_template: string | null;
+} {
+  const quote_template_mix = Object.fromEntries(
+    LEGACY_QUOTE_IDS.map((id) => [id, selected.includes(id) ? 1 : 0]),
+  );
+  const story_template = selected.find((id) => STORY_TEMPLATE_IDS.includes(id)) ?? null;
+  return { quote_template_mix, story_template };
+}
+
+/** Preselect legacy quote ids from an existing agent's quote mix. */
+export function legacySelectionFromMix(mix: Record<string, number> | undefined): string[] {
+  if (!mix) return [];
+  return LEGACY_QUOTE_IDS.filter((id) => Number(mix[id] ?? 0) > 0);
+}
+
+export function useTemplateCatalog() {
+  const [families, setFamilies] = useState<PickerFamily[]>([]);
+  const [catalogError, setCatalogError] = useState("");
+  useEffect(() => {
+    let mounted = true;
+    apiGetJson<{ families: PickerFamily[] }>("/templates/picker")
+      .then((data) => {
+        if (mounted) setFamilies(data.families || []);
+      })
+      .catch((cause: unknown) => {
+        if (mounted) {
+          setCatalogError(
+            cause instanceof Error ? cause.message : "Could not load the template catalog.",
+          );
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+  return { families, catalogError };
+}
+
+/**
+ * Registry-driven template picker (2026-12-14 audit item 2): every
+ * family — Quote/Image, Carousel, Video, Motion, Story — with previews
+ * and human names, grouped in collapsible sections. Previews load lazily
+ * per expanded family through the same-origin proxy (session cookie).
+ */
+export function TemplatePicker({
+  families,
+  catalogError,
+  selected,
+  onChange,
+}: {
+  families: PickerFamily[];
+  catalogError?: string;
+  selected: string[];
+  onChange: (next: string[]) => void;
+}) {
+  const [openFamily, setOpenFamily] = useState<string>("quote");
+  const [previews, setPreviews] = useState<Record<string, string | null>>({});
+  const previewsRef = useRef<Record<string, string | null>>({});
+  const failedRef = useRef<Set<string>>(new Set());
+  const objectUrls = useRef<string[]>([]);
+
+  useEffect(() => {
+    const urls = objectUrls.current;
+    return () => urls.forEach((u) => URL.revokeObjectURL(u));
+  }, []);
+
+  const loadPreviews = useCallback((family: PickerFamily) => {
+    for (const t of family.templates) {
+      if (t.id in previewsRef.current) continue;
+      previewsRef.current[t.id] = null;
+      fetch(`/api/backend${t.preview_path}`, { credentials: "same-origin", cache: "no-store" })
+        .then((res) => (res.ok ? res.blob() : Promise.reject(new Error(String(res.status)))))
+        .then((blob) => {
+          const url = URL.createObjectURL(blob);
+          objectUrls.current.push(url);
+          previewsRef.current[t.id] = url;
+          setPreviews({ ...previewsRef.current });
+        })
+        .catch(() => {
+          failedRef.current.add(t.id);
+          previewsRef.current[t.id] = null;
+          setPreviews({ ...previewsRef.current });
+        });
+    }
+  }, []);
+
+  useEffect(() => {
+    const family = families.find((f) => f.id === openFamily);
+    if (family) loadPreviews(family);
+  }, [families, openFamily, loadPreviews]);
+
+  function toggle(id: string) {
+    onChange(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
+  }
+
+  if (catalogError) {
+    return (
+      <p role="alert" className="rounded-xl border border-rose-400/40 bg-rose-400/10 px-3 py-2 text-sm text-danger">
+        Template catalog failed to load ({catalogError}). You can continue — defaults will be used.
+      </p>
+    );
+  }
+  if (!families.length) {
+    return <p className="text-sm text-muted">Loading templates…</p>;
+  }
+
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-muted">
+        {selected.length
+          ? `${selected.length} template${selected.length === 1 ? "" : "s"} selected. The AI picks from these; leave a family empty for its defaults.`
+          : "Nothing selected — the AI uses the default template for each form."}
+      </p>
+      {families.map((family) => {
+        const open = openFamily === family.id;
+        const chosen = family.templates.filter((t) => selected.includes(t.id)).length;
+        return (
+          <div key={family.id} className="rounded-xl border border-stroke bg-surface-2/40">
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => setOpenFamily(open ? "" : family.id)}
+              className="flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm font-medium text-foreground"
+            >
+              <span>
+                {family.label}
+                <span className="ml-2 text-xs font-normal text-muted">
+                  {family.templates.length} templates{chosen ? ` · ${chosen} selected` : ""}
+                </span>
+              </span>
+              <span aria-hidden="true" className="text-muted">{open ? "▾" : "▸"}</span>
+            </button>
+            {open ? (
+              <div className="space-y-2 px-3 pb-3">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    className="min-h-11 rounded-lg border border-stroke bg-surface px-3 py-1 text-xs text-foreground/80 hover:bg-surface-2"
+                    onClick={() =>
+                      onChange([...new Set([...selected, ...family.templates.map((t) => t.id)])])
+                    }
+                  >
+                    Select all {family.label}
+                  </button>
+                  <button
+                    type="button"
+                    className="min-h-11 rounded-lg border border-stroke bg-surface px-3 py-1 text-xs text-foreground/80 hover:bg-surface-2"
+                    onClick={() =>
+                      onChange(selected.filter((id) => !family.templates.some((t) => t.id === id)))
+                    }
+                  >
+                    Clear {family.label}
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+                  {family.templates.map((t) => {
+                    const checked = selected.includes(t.id);
+                    const preview = previews[t.id];
+                    return (
+                      <label
+                        key={t.id}
+                        className={`flex cursor-pointer flex-col gap-1 rounded-xl border p-2 text-xs transition ${
+                          checked
+                            ? "border-emerald-400/70 bg-emerald-400/10"
+                            : "border-stroke bg-surface hover:bg-surface-2"
+                        }`}
+                      >
+                        <span className="flex min-h-11 items-start gap-2">
+                          <input
+                            type="checkbox"
+                            className="mt-0.5 h-5 w-5 shrink-0"
+                            checked={checked}
+                            onChange={() => toggle(t.id)}
+                          />
+                          <span className="min-w-0">
+                            <span className="block font-medium text-foreground">{t.name}</span>
+                            <span className="mt-0.5 line-clamp-2 block text-muted">
+                              {cleanDescription(t.description || "")}
+                            </span>
+                          </span>
+                        </span>
+                        {preview ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={preview}
+                            alt={`${t.name} preview`}
+                            className="aspect-[4/5] w-full rounded-lg border border-stroke object-cover"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <span className="flex aspect-[4/5] w-full items-center justify-center rounded-lg border border-stroke bg-inset px-2 text-center text-muted">
+                            {failedRef.current.has(t.id) ? "Preview unavailable" : "Loading preview…"}
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
