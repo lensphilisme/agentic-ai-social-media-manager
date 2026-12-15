@@ -1,0 +1,47 @@
+name: Cron tick (autonomous agents)
+
+# Free external clock for the backend: production has no Celery
+# worker/beat, so this schedule POSTs /internal/cron/tick every
+# 5 minutes and the backend runs the orchestrator/scheduler work
+# in-process. Requires the CRON_SECRET repository secret, matching
+# CRON_SECRET in the backend (Render) environment.
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: cron-tick
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: POST cron tick (retry once for cold start)
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "CRON_SECRET repository secret is not set" >&2
+            exit 1
+          fi
+          # Free backend sleeps when idle; first request can take ~40s
+          # to wake, and a tick that generates content can run minutes.
+          for attempt in 1 2; do
+            if curl -fsS --max-time 300 -X POST \
+              "https://agentic-ai-backend-nffo.onrender.com/internal/cron/tick" \
+              -H "X-Cron-Secret: $CRON_SECRET"; then
+              echo
+              echo "tick ok (attempt $attempt)"
+              exit 0
+            fi
+            echo "attempt $attempt failed; retrying in 30s" >&2
+            sleep 30
+          done
+          echo "cron tick failed after retry" >&2
+          exit 1
