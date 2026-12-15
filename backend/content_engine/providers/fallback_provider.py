@@ -17,6 +17,7 @@ def _should_fallback(err: RuntimeError) -> bool:
             "429",
             "temporarily",
             "timeout",
+            "gateway",
             "model error",
             "model_not_found",
             "invalid_model",

@@ -9,6 +9,7 @@ from backend.models.orchestrator_run import OrchestratorRun
 from backend.models.comment import Comment
 from backend.models.keyword_action import KeywordAction
 from backend.models.media_asset import MediaAsset
+from backend.models.gateway_request import GatewayRequest
 from backend.models.niche_pacing import NichePacing
 from backend.models.pacing_log import PacingLog
 from backend.models.page import Page
@@ -31,6 +32,7 @@ __all__ = [
     "ChannelAsset",
     "Comment",
     "MediaAsset",
+    "GatewayRequest",
     "NichePacing",
     "OrchestratorRun",
     "PacingLog",

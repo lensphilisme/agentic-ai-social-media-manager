@@ -30,6 +30,7 @@ def run_migrations() -> None:
         from backend.models.post import Post  # noqa: F401
         from backend.models.user import User  # noqa: F401
         from backend.models.media_asset import MediaAsset  # noqa: F401
+        from backend.models.gateway_request import GatewayRequest  # noqa: F401
         from backend.models.page_metric import PageMetric  # noqa: F401
         from backend.models.topic_source import TopicSource  # noqa: F401
         from backend.models.topic import Topic  # noqa: F401
@@ -418,6 +419,26 @@ def run_migrations() -> None:
         """,
         "CREATE INDEX IF NOT EXISTS idx_orchestrator_runs_user_id ON orchestrator_runs(user_id);",
         "CREATE INDEX IF NOT EXISTS idx_orchestrator_runs_thread_id ON orchestrator_runs(thread_id);",
+        # Live Muse gateway queue (text/image/video model calls)
+        """
+        CREATE TABLE IF NOT EXISTS gateway_requests (
+          id VARCHAR(36) PRIMARY KEY,
+          kind VARCHAR(16) NOT NULL DEFAULT 'text',
+          status VARCHAR(16) NOT NULL DEFAULT 'pending',
+          user_id INTEGER,
+          prompt_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          params_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+          response_text TEXT,
+          media_url TEXT,
+          error TEXT,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          expires_at TIMESTAMPTZ,
+          claimed_at TIMESTAMPTZ,
+          completed_at TIMESTAMPTZ
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_gateway_requests_status ON gateway_requests(status);",
+        "CREATE INDEX IF NOT EXISTS idx_gateway_requests_kind ON gateway_requests(kind);",
     ]
 
     with engine.begin() as conn:

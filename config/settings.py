@@ -63,7 +63,14 @@ class Settings(BaseSettings):
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None
     gemini_api_key: str | None = None
-    ai_provider: str = "openai"  # openai|anthropic
+    ai_provider: str = "openai"  # openai|anthropic|gemini|muse (live gateway to the user's personal agent)
+    # Live Muse gateway (AI_PROVIDER=muse): model calls queue in the DB
+    # and the user's personal agent answers them. Latency is
+    # seconds-to-minutes per call; on timeout the provider falls
+    # through to Gemini/OpenAI/Anthropic when a key is configured.
+    muse_gateway_timeout_s: int = 240
+    muse_gateway_max_pending: int = 20
+    muse_gateway_max_prompt_chars: int = 60000
     # Per OpenAI model selection guidance, start with gpt-5.4 for complex reasoning/coding/agentic workflows.
     # If your account doesn't have access, the OpenAIProvider will automatically fall back to smaller models.
     openai_text_model: str = "gpt-5.4"

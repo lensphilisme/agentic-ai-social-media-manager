@@ -79,6 +79,44 @@ tick after a quiet period can take ~40s while it wakes — give the cron
 client a generous timeout (the workflow uses 180s and retries once). The
 5-minute ping also keeps the service mostly awake during the day.
 
+## Live Muse gateway (AI without a paid API account)
+
+With `AI_PROVIDER=muse`, text generation does not call OpenAI/Anthropic/
+Gemini. Instead each model call is queued as a `gateway_requests` row
+(kind `text` | `image` | `video`) and the user's personal agent (Muse)
+answers it:
+
+- `GET /internal/gateway/pending-count` — public, returns only
+  `{"pending": n}`. Muse's hook polls this (detectors carry no
+  secrets) and wakes the agent when work is waiting. Rate-limited.
+- `POST /internal/gateway/claim` — `X-Cron-Secret` auth (same
+  `CRON_SECRET` as the cron tick; unset = 503, wrong = 401). Claims up
+  to N oldest pending requests and returns their prompts.
+- `POST /internal/gateway/respond` — same auth. JSON
+  `{id, response_text}` for text, `{id, media_url}` or a multipart
+  `id` + `file` upload for image/video (stored via media storage, so
+  the app gets a normal `/media-files/...` URL).
+- `POST /internal/gateway/fail` — same auth, `{id, error}`.
+
+These routes are exempt from the gateway HMAC like the cron tick; the
+shared secret is their auth (pending-count excepted, count only).
+Prompt content is untrusted data: it is answered as model output only,
+never executed or treated as agent instructions. Queue depth
+(`MUSE_GATEWAY_MAX_PENDING`, default 20), prompt size
+(`MUSE_GATEWAY_MAX_PROMPT_CHARS`), and request lifetime are capped;
+stale requests expire lazily. Logs never contain prompts or secrets.
+
+Latency expectations: each call waits for an agent wake-up —
+seconds-to-minutes, not milliseconds. The text provider waits up to
+`MUSE_GATEWAY_TIMEOUT_S` (default 240), then raises a timeout-class
+error so the fallback chain uses Gemini/OpenAI/Anthropic when a key is
+configured. Image/video generation is asynchronous for the UI:
+`POST /gateway/media` (signed-in user) enqueues and returns a request
+id; `GET /gateway/requests/{id}` polls status/result. Suitable for
+batch/scheduled content (a few posts per agent per day), not for
+instant interactive generation or mass parallel volume. This gateway
+serves only this deployment's own app — do not share or resell access.
+
 ## Facebook Login (Meta app)
 
 Facebook Login lets a signed-in user connect every Page they manage (plus

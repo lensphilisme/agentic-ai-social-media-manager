@@ -39,10 +39,12 @@ from backend.api.routes.learning import router as learning_router
 from backend.api.routes.pacing import router as pacing_router
 from backend.api.routes.ab import router as ab_router
 from backend.api.routes.niches import router as niches_router
+from backend.api.routes.gateway import app_router as gateway_app_router
 from backend.security.quotas import guard_legacy_generation
 
 api_router = APIRouter(dependencies=[Depends(require_user)])
 api_router.include_router(account_router, prefix="/account", tags=["account"])
+api_router.include_router(gateway_app_router, prefix="/gateway", tags=["gateway"])
 api_router.include_router(jobs_router, prefix="/jobs", tags=["jobs"])
 api_router.include_router(operations_router, prefix="/operations", tags=["operations"])
 api_router.include_router(private_media_router, prefix="/media-files", tags=["private media"])

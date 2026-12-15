@@ -12,6 +12,7 @@ from backend.content_engine.providers.anthropic_provider import AnthropicProvide
 from backend.content_engine.providers.fallback_provider import FallbackProvider
 from backend.content_engine.providers.gemini_provider import GeminiProvider
 from backend.content_engine.providers.openai_provider import OpenAIProvider
+from backend.content_engine.providers.muse_provider import MuseGatewayProvider
 from backend.models.agent import Agent
 from backend.db.session import SessionLocal
 from backend.models.post import Post
@@ -35,7 +36,14 @@ def _build_provider() -> LLMProvider:
         if settings.gemini_api_key:
             providers.append(GeminiProvider(api_key=settings.gemini_api_key, model=settings.gemini_text_model))
 
-    if provider == "openai":
+    if provider == "muse":
+        # Live gateway first; paid/free API providers remain as
+        # fallback when their keys are configured.
+        providers.append(MuseGatewayProvider())
+        _maybe_add_gemini()
+        _maybe_add_openai()
+        _maybe_add_anthropic()
+    elif provider == "openai":
         _maybe_add_openai()
         _maybe_add_anthropic()
         _maybe_add_gemini()
@@ -48,11 +56,11 @@ def _build_provider() -> LLMProvider:
         _maybe_add_openai()
         _maybe_add_anthropic()
     else:
-        raise RuntimeError("AI_PROVIDER must be 'openai', 'anthropic', or 'gemini'")
+        raise RuntimeError("AI_PROVIDER must be 'openai', 'anthropic', 'gemini', or 'muse'")
 
     if not providers:
         raise RuntimeError(
-            "No AI providers configured. Set one of: OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY."
+            "No AI providers configured. Set AI_PROVIDER=muse (live gateway) or one of: OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY."
         )
 
     # If multiple keys are configured, automatically fall back when quota/rate/model errors occur.

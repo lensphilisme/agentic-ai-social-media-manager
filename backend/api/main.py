@@ -11,6 +11,7 @@ from backend.api.router import api_router
 from backend.api.routes.auth import router as auth_router
 from backend.api.routes.health import router as health_router
 from backend.api.routes.cron import router as cron_router
+from backend.api.routes.gateway import internal_router as gateway_internal_router
 from config.settings import settings
 from backend.security.rate_limit import FixedWindowRateLimiter
 from backend.db.migrate import run_migrations
@@ -55,6 +56,9 @@ def create_app() -> FastAPI:
     app.include_router(health_router, tags=["health"])
     # Outside api_router: no user session; X-Cron-Secret is its auth.
     app.include_router(cron_router, tags=["cron"])
+    # Outside api_router: pending-count is public (count only);
+    # claim/respond/fail authenticate with X-Cron-Secret.
+    app.include_router(gateway_internal_router, tags=["gateway"])
 
     origins = [o.strip() for o in (settings.cors_allow_origins or "").split(",") if o.strip()]
     if origins:
@@ -89,11 +93,12 @@ def create_app() -> FastAPI:
         # The cron tick authenticates with its own shared secret
         # (X-Cron-Secret); an external free cron cannot sign gateway HMAC.
         is_cron_tick = request.url.path == "/internal/cron/tick"
-        if settings.proxy_shared_secret and identity is None and not is_cron_tick:
+        is_gateway_internal = request.url.path.startswith("/internal/gateway/")
+        if settings.proxy_shared_secret and identity is None and not is_cron_tick and not is_gateway_internal:
             return JSONResponse({'detail': 'Verified gateway required'}, status_code=403)
         client_host = identity or client_host
         try:
-            if is_cron_tick and not await asyncio.to_thread(cron_limiter.allow, f"cron:{client_host}"):
+            if (is_cron_tick or request.url.path == "/internal/gateway/pending-count") and not await asyncio.to_thread(cron_limiter.allow, f"cron:{client_host}"):
                 return JSONResponse({"detail": "Too many cron tick attempts"}, status_code=429)
             if not await asyncio.to_thread(gateway_limiter.allow, f"gateway:{client_host}"):
                 return JSONResponse({"detail": "Too many requests from this gateway client"}, status_code=429)
