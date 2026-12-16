@@ -285,5 +285,66 @@ def carousel_text_for_judge(carousel: Carousel) -> str:
 __all__ = [
     "CAROUSEL_SIZE", "BODY_MAX_CHARS", "STYLE_LIMITS", "ONE_IDEA_ROLES",
     "ROLE_TEMPLATE", "CarouselSlide", "Carousel", "build_carousel",
-    "render_carousel", "carousel_text_for_judge",
+    "render_carousel", "carousel_text_for_judge", "carousel_from_slides",
+    "MAX_CAROUSEL_SLIDES",
 ]
+
+
+MAX_CAROUSEL_SLIDES = 10  # Facebook carousel cap (post_carousel_to_facebook)
+
+
+def carousel_from_slides(
+    *,
+    topic: str,
+    slides: list,
+    style: str = "general",
+    keyword: str | None = "GUIDE",
+    hook_formula: str = "numbered",
+    caption: str | None = None,
+) -> Carousel:
+    """Build a Carousel from edited draft slides, verbatim.
+
+    This is the publish-the-draft path: the user's edited headings/bodies
+    are used exactly as saved — no formula text is regenerated. Roles are
+    kept when valid, otherwise inferred from position (first=cover,
+    last=end, middle=body). 2-10 slides (Facebook carousel cap).
+    """
+    topic = (topic or "").strip()
+    if not topic:
+        raise ValueError("Carousel topic is required")
+    style_key = (style or "general").strip().lower()
+    if style_key not in STYLE_LIMITS:
+        style_key = "general"
+    keyword = normalize_keyword(keyword or "GUIDE")
+    rows = list(slides or [])
+    if not 2 <= len(rows) <= MAX_CAROUSEL_SLIDES:
+        raise ValueError(
+            f"A carousel needs 2 to {MAX_CAROUSEL_SLIDES} slides, got {len(rows)}"
+        )
+    built: list[CarouselSlide] = []
+    for i, row in enumerate(rows, start=1):
+        if isinstance(row, dict):
+            heading = str(row.get("heading") or row.get("title") or "").strip()
+            body = str(row.get("body") or row.get("text") or "").strip()
+            role = str(row.get("role") or "").strip()
+        else:
+            heading, body, role = str(row or "").strip(), "", ""
+        if not heading:
+            raise ValueError(f"Slide {i} needs a heading")
+        if role not in ROLE_TEMPLATE:
+            role = "cover" if i == 1 else ("end" if i == len(rows) else "body")
+        text = f"{heading}\n\n{body}".strip()
+        built.append(CarouselSlide(
+            index=i, role=role, template_id=ROLE_TEMPLATE[role],
+            heading=heading, body=body,
+            word_count=len(text.split()), char_count=len(text),
+        ))
+    if caption is None or not str(caption).strip():
+        lines = "\n".join(
+            f"{i}. {s.heading}" for i, s in enumerate(built[1:-1], start=1)
+        )
+        caption = f"{built[0].heading}\n\n{lines}".strip()
+    return Carousel(
+        topic=topic, style=style_key, keyword=keyword,
+        hook_formula=hook_formula, slides=built, caption=str(caption).strip(),
+    )

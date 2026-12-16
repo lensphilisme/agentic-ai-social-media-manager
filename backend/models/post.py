@@ -41,6 +41,12 @@ class Post(Base):
     # P3 learning loop: which template rendered this post (caption template
     # key, "carousel_cover:<hook formula>", or quote template key) and the
     # A/B test it belongs to, if any. Nullable: older posts predate this.
+    # Structured draft payload (carousel slides/caption/topic) so an edited
+    # draft is saved exactly as reviewed and published without regeneration.
+    content_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # Per-post Story cross-post choice: True/False overrides the agent
+    # default (story_enabled + story_share_all_posts); None = agent default.
+    story_share: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     template_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     ab_test_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 

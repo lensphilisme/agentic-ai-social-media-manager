@@ -35,6 +35,8 @@ class PostResponse(BaseModel):
     content: str
     media_url: str | None = None
     media_urls: list[str] = Field(default_factory=list)
+    content_json: dict | None = None
+    story_share: bool | None = None
     content_type: str
     post_status: str
     error_message: str | None = None

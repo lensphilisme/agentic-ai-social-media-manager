@@ -122,6 +122,8 @@ def run_migrations() -> None:
 
             # P3 learning loop — A/B template selection
             _sqlite_add_column_if_missing(conn, "draft_variants", "template_key", "VARCHAR(128)")
+            _sqlite_add_column_if_missing(conn, "posts", "content_json", "TEXT")
+            _sqlite_add_column_if_missing(conn, "posts", "story_share", "INTEGER")
             _sqlite_add_column_if_missing(conn, "posts", "template_key", "VARCHAR(128)")
             _sqlite_add_column_if_missing(conn, "posts", "ab_test_id", "INTEGER")
             try:
@@ -237,6 +239,8 @@ def run_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS idx_channel_assets_series_id ON channel_assets(series_id);",
         # P3 learning loop — A/B template selection (tables via create_all)
         "ALTER TABLE draft_variants ADD COLUMN IF NOT EXISTS template_key VARCHAR(128);",
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS content_json JSONB;",
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS story_share BOOLEAN;",
         "ALTER TABLE posts ADD COLUMN IF NOT EXISTS template_key VARCHAR(128);",
         "ALTER TABLE posts ADD COLUMN IF NOT EXISTS ab_test_id INTEGER;",
         # Posts approval fields

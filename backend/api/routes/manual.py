@@ -157,6 +157,12 @@ class CarouselIdea(BaseModel):
     body: str = ""
 
 
+class CarouselSlideIn(BaseModel):
+    role: str = "body"
+    heading: str
+    body: str = ""
+
+
 class CarouselRequest(BaseModel):
     agent_id: int
     topic: str
@@ -167,9 +173,46 @@ class CarouselRequest(BaseModel):
     hook_text: str | None = None
     # typed=True: the slides are the user's own words — no judge gate.
     typed: bool = False
+    # Edited draft slides: used verbatim (publish-the-draft), never rebuilt
+    # from the formula. caption overrides the generated caption/intro.
+    slides: list[CarouselSlideIn] | None = None
+    caption: str | None = None
+    # Per-post Story cross-post: None = agent default.
+    story_share: bool | None = None
+    # save_draft: persist draft Post rows (content_json) for page_ids
+    # without publishing, so edits survive and publish uses the draft.
+    save_draft: bool = False
     page_ids: list[int] | None = None
     scheduled_time: datetime | None = None
     publish_now: bool = False
+
+
+class CarouselAiWriteRequest(BaseModel):
+    agent_id: int
+    topic: str
+    count: int = Field(default=7, ge=2, le=10)
+
+
+class CarouselAiRewriteRequest(BaseModel):
+    agent_id: int
+    topic: str = ""
+    kind: str = "slide"  # slide | intro
+    heading: str = ""
+    body: str = ""
+    caption: str = ""
+
+
+class CarouselPublishDraftRequest(BaseModel):
+    agent_id: int
+    post_ids: list[int]
+    publish_now: bool = False
+    scheduled_time: datetime | None = None
+
+
+class CarouselDraftUpdate(BaseModel):
+    slides: list[CarouselSlideIn]
+    caption: str | None = None
+    story_share: bool | None = None
 
 
 class KeywordActionRequest(BaseModel):
@@ -597,15 +640,29 @@ def manual_carousel(payload: CarouselRequest, request: Request, db: Session = De
         ({"heading": i.heading, "body": i.body} if isinstance(i, CarouselIdea) else str(i))
         for i in (payload.ideas or [])
     ]
+    edited = [sl.model_dump() for sl in payload.slides] if payload.slides else None
     try:
         drafted = manual.carousel_draft(
             agent=agent, topic=payload.topic, ideas=ideas, style=payload.style,
             keyword=payload.keyword, hook_formula=payload.hook_formula,
             hook_text=payload.hook_text, typed=payload.typed,
+            slides=edited, caption=payload.caption,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     slides = manual.render_carousel_slides(agent, user.id, drafted["carousel"])
+    content_json = {
+        "kind": "carousel",
+        "topic": drafted["topic"],
+        "style": drafted["style"],
+        "keyword": drafted["keyword"],
+        "hook_formula": drafted["hook_formula"],
+        "caption": drafted["caption"],
+        "slides": [
+            {"role": sl["role"], "heading": sl["heading"], "body": sl["body"]}
+            for sl in slides
+        ],
+    }
     response = {
         "ok": True,
         "judged": not payload.typed,
@@ -617,13 +674,14 @@ def manual_carousel(payload: CarouselRequest, request: Request, db: Session = De
         "hook_formula": drafted["hook_formula"],
         "caption": drafted["caption"],
         "slides": slides,
+        "story_share": payload.story_share,
         "posts": [],
     }
-    if not payload.publish_now and payload.scheduled_time is None:
+    if not payload.publish_now and payload.scheduled_time is None and not payload.save_draft:
         # Draft only: the Studio UI shows the slides + judge score and
-        # calls back with publish_now / scheduled_time to post.
+        # calls back with save_draft / publish_now / scheduled_time.
         return response
-    if not drafted["publishable"]:
+    if (payload.publish_now or payload.scheduled_time is not None) and not drafted["publishable"]:
         judge = drafted["judge"] or {}
         raise HTTPException(
             status_code=422,
@@ -634,11 +692,12 @@ def manual_carousel(payload: CarouselRequest, request: Request, db: Session = De
             },
         )
     pages = manual.validate_page_selection(db, agent, payload.page_ids, user.id)
-    media_urls = [s["media_url"] for s in slides if s.get("media_url")]
+    media_urls = [sl["media_url"] for sl in slides if sl.get("media_url")]
     posts = manual.create_posts_for_pages(
         db, agent=agent, pages=pages, content=drafted["caption"],
         content_type="carousel", media_urls=media_urls,
         scheduled_time=payload.scheduled_time, publish_now=payload.publish_now,
+        content_json=content_json, story_share=payload.story_share,
     )
     # P3 learning loop: stamp each post with the cover-hook formula that
     # rendered it, so later Analytics rows can feed A/B selection.
@@ -646,6 +705,91 @@ def manual_carousel(payload: CarouselRequest, request: Request, db: Session = De
         record_post_template(db, post, f"carousel_cover:{drafted['hook_formula']}")
     response["posts"] = [post_response(p).model_dump(mode="json") for p in posts]
     return response
+
+
+@router.post("/carousel/ai-write")
+def manual_carousel_ai_write(payload: CarouselAiWriteRequest, request: Request, db: Session = Depends(get_db)) -> dict:
+    """AI-write all slides for a topic (provider-agnostic, gateway included)."""
+    user = require_user(request)
+    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    slides = manual.ai_write_carousel_slides(agent=agent, topic=payload.topic, count=payload.count)
+    return {"ok": True, "slides": slides}
+
+
+@router.post("/carousel/ai-rewrite")
+def manual_carousel_ai_rewrite(payload: CarouselAiRewriteRequest, request: Request, db: Session = Depends(get_db)) -> dict:
+    """AI-rewrite one slide (kind=slide) or the intro/caption (kind=intro)."""
+    user = require_user(request)
+    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    if payload.kind not in ("slide", "intro"):
+        raise HTTPException(status_code=400, detail="kind must be slide or intro")
+    result = manual.ai_rewrite_carousel_text(
+        agent=agent, topic=payload.topic, kind=payload.kind,
+        heading=payload.heading, body=payload.body, caption=payload.caption,
+    )
+    return {"ok": True, **result}
+
+
+@router.post("/carousel/publish-draft")
+def manual_carousel_publish_draft(payload: CarouselPublishDraftRequest, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Publish/schedule saved carousel drafts exactly as saved."""
+    user = require_user(request)
+    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    if not payload.publish_now and payload.scheduled_time is None:
+        raise HTTPException(status_code=400, detail="Choose publish now or a scheduled time")
+    posts = manual.publish_draft_posts(
+        db, agent=agent, post_ids=payload.post_ids,
+        publish_now=payload.publish_now, scheduled_time=payload.scheduled_time,
+    )
+    return {"ok": True, "posts": [post_response(p).model_dump(mode="json") for p in posts]}
+
+
+@router.patch("/carousel/{post_id}")
+def manual_carousel_update_draft(post_id: int, payload: CarouselDraftUpdate, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Save edited slides/caption/story choice onto a draft post and re-render.
+
+    Only draft/scheduled carousel posts can be edited; published or queued
+    posts are a 409 so a live post is never silently changed.
+    """
+    from backend.models.post import Post
+
+    user = require_user(request)
+    post = db.get(Post, post_id)
+    if post is None:
+        raise HTTPException(status_code=404, detail="Post not found")
+    agent = manual.get_owned_agent(db, post.agent_id, user.id)
+    if post.content_type != "carousel":
+        raise HTTPException(status_code=400, detail="Only carousel posts have editable slides")
+    if post.post_status not in ("draft", "scheduled") or post.platform_post_id:
+        raise HTTPException(status_code=409, detail=f"Post is {post.post_status} — slides can no longer be edited")
+    saved = post.content_json or {}
+    try:
+        drafted = manual.carousel_draft(
+            agent=agent, topic=saved.get("topic") or post.content[:80],
+            ideas=[], style=saved.get("style") or "general",
+            keyword=saved.get("keyword"), hook_formula=saved.get("hook_formula") or "numbered",
+            typed=True, slides=[sl.model_dump() for sl in payload.slides],
+            caption=payload.caption,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    slides = manual.render_carousel_slides(agent, user.id, drafted["carousel"])
+    post.content = drafted["caption"]
+    post.media_urls = [sl["media_url"] for sl in slides if sl.get("media_url")]
+    post.content_json = {
+        **saved,
+        "kind": "carousel",
+        "caption": drafted["caption"],
+        "slides": [
+            {"role": sl["role"], "heading": sl["heading"], "body": sl["body"]}
+            for sl in slides
+        ],
+    }
+    if payload.story_share is not None:
+        post.story_share = payload.story_share
+    db.commit()
+    db.refresh(post)
+    return {"ok": True, "post": post_response(post).model_dump(mode="json"), "slides": slides}
 
 
 # ---------------------------------------------------------------------------

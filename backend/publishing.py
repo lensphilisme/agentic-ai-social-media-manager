@@ -170,7 +170,12 @@ def publish_prepared_post(post_id: int) -> dict:
         # Save feed success before optional Story work so a Story failure cannot
         # cause the feed to be sent again.
         db.commit()
-        if agent.story_enabled and agent.story_share_all_posts and not post.content_type.startswith("story"):
+        # Per-post choice wins; None falls back to the agent default.
+        # Facebook photo Stories take no caption/link, so the Story is the
+        # cover image only (the feed post carries the caption).
+        share_to_story = post.story_share if getattr(post, "story_share", None) is not None else (
+            agent.story_enabled and agent.story_share_all_posts)
+        if share_to_story and not post.content_type.startswith("story"):
             try:
                 story_url = urls[0] if urls else None
                 if not story_url:

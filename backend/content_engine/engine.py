@@ -75,6 +75,17 @@ class ContentGenerationEngine:
     def provider_name(self) -> str:
         return self._provider.name
 
+    def generate_json(self, *, agent: Agent, system_prompt: str, user_prompt: str) -> dict:
+        """Raw provider JSON call (carousel AI write/rewrite) with the same
+        quota accounting as generate(). Works with any configured provider,
+        including the live Muse gateway."""
+        from backend.security.quotas import reserve_generation, generation_slot
+        with generation_slot(agent.user_id):
+            reserve_generation(agent.user_id, 'text')
+            output = self._provider.generate_json(
+                system_prompt=system_prompt, user_prompt=user_prompt)
+        return output if isinstance(output, dict) else {"value": output}
+
     def generate(self, *, agent: Agent, req: ContentRequest) -> ContentResponse:
         from backend.security.quotas import reserve_generation, generation_slot
         with generation_slot(agent.user_id):

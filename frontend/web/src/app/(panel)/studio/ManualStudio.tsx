@@ -154,6 +154,13 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   const [carouselHook, setCarouselHook] = useState("numbered");
   const [carouselTyped, setCarouselTyped] = useState(false);
   const [carousel, setCarousel] = useState<CarouselResult | null>(null);
+  // Phase C: editable draft slides/caption, saved draft post ids, story toggle.
+  type EditSlide = { role: string; heading: string; body: string; media_url?: string | null };
+  const [editSlides, setEditSlides] = useState<EditSlide[]>([]);
+  const [editCaption, setEditCaption] = useState("");
+  const [carouselDirty, setCarouselDirty] = useState(false);
+  const [draftPostIds, setDraftPostIds] = useState<number[]>([]);
+  const [storyShare, setStoryShare] = useState<boolean | null>(null);
 
   // Screenshot-repost state
   const [shotUrl, setShotUrl] = useState("");
@@ -218,27 +225,129 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
     };
   }
 
+  const agentStoryDefault = Boolean(selectedAgent?.story_enabled && selectedAgent?.story_share_all_posts);
+  const effectiveStoryShare = storyShare ?? agentStoryDefault;
+
+  function applyCarouselResult(res: CarouselResult & { posts?: CreatedPost[] }) {
+    setCarousel(res);
+    setEditSlides(res.slides.map((sl) => ({ role: sl.role, heading: sl.heading, body: sl.body, media_url: sl.media_url })));
+    setEditCaption(res.caption);
+    setCarouselDirty(false);
+    if (res.posts?.length) setDraftPostIds(res.posts.map((x) => x.id));
+  }
+
   async function draftCarousel() {
-    setBusy(true); setErr(null); setDone(null); setCarousel(null);
+    setBusy(true); setErr(null); setDone(null); setCarousel(null); setDraftPostIds([]);
     try {
       const res = await apiPostJson<CarouselResult>("/manual/carousel", carouselBody(false));
-      setCarousel(res);
+      applyCarouselResult(res);
       if (!res.publishable && res.judge) {
-        setErr(`Carousel failed the judge (${res.judge.score}/100): ${res.judge.reasons.join(" ")} — held, nothing posted. Fix the topic or ideas and draft again.`);
+        setErr(`Carousel failed the judge (${res.judge.score}/100): ${res.judge.reasons.join(" ")} — held, nothing posted. Edit the slides below or draft again.`);
       }
     } catch (e: unknown) { fail(e, "Failed to draft carousel"); } finally { setBusy(false); }
+  }
+
+  function editedSlidesPayload() {
+    return editSlides.map((sl) => ({ role: sl.role, heading: sl.heading.trim(), body: sl.body.trim() }));
+  }
+
+  async function saveCarouselDraft(): Promise<{ publishable: boolean; ids: number[] }> {
+    if (!selectedAgent) throw new Error("Select an agent / influencer first.");
+    if (!checkedPageIds.length) throw new Error("Pick at least one page (Setup step).");
+    if (editSlides.length < 2) throw new Error("A carousel needs at least 2 slides.");
+    if (editSlides.some((sl) => !sl.heading.trim())) throw new Error("Every slide needs a heading.");
+    const res = await apiPostJson<CarouselResult & { posts: CreatedPost[] }>("/manual/carousel", {
+      agent_id: Number(agentId),
+      topic: carouselTopic.trim() || "Carousel",
+      style: carouselStyle,
+      keyword: carouselKeyword.trim() || undefined,
+      hook_formula: carouselHook,
+      typed: carouselTyped,
+      slides: editedSlidesPayload(),
+      caption: editCaption,
+      story_share: effectiveStoryShare,
+      save_draft: true,
+      page_ids: checkedPageIds,
+    });
+    applyCarouselResult(res);
+    return { publishable: res.publishable, ids: res.posts.map((x) => x.id) };
+  }
+
+  async function onSaveCarouselDraft() {
+    setBusy(true); setErr(null); setDone(null);
+    try {
+      const { ids } = await saveCarouselDraft();
+      setDone(`Draft saved (${ids.length} post${ids.length === 1 ? "" : "s"}: ${ids.map((i) => `#${i}`).join(", ")}). Publishing will use these exact slides.`);
+    } catch (e: unknown) { fail(e, "Failed to save carousel draft"); } finally { setBusy(false); }
+  }
+
+  async function aiWriteAllSlides() {
+    setBusy(true); setErr(null); setDone(null);
+    try {
+      if (!carouselTopic.trim()) throw new Error("Give the carousel a topic first (previous step).");
+      const count = carouselStyle === "general" ? 7 : carouselStyle === "tutorial" ? 10 : 9;
+      const res = await apiPostJson<{ slides: EditSlide[] }>("/manual/carousel/ai-write", {
+        agent_id: Number(agentId), topic: carouselTopic.trim(), count,
+      });
+      setEditSlides(res.slides);
+      setCarousel((cur) => cur ?? {
+        slides: [], judge: null, publishable: true, caption: editCaption,
+        topic: carouselTopic.trim(), style: carouselStyle,
+        keyword: carouselKeyword, hook_formula: carouselHook,
+      });
+      setCarouselDirty(true);
+      setDraftPostIds([]);
+      setDone("AI wrote the slides — edit any of them, then Save draft to preview and judge-score.");
+    } catch (e: unknown) { fail(e, "AI could not write the slides — your text is unchanged"); } finally { setBusy(false); }
+  }
+
+  async function aiRewriteSlide(i: number) {
+    setBusy(true); setErr(null);
+    try {
+      const sl = editSlides[i];
+      const res = await apiPostJson<{ heading: string; body: string }>("/manual/carousel/ai-rewrite", {
+        agent_id: Number(agentId), topic: carouselTopic.trim(), kind: "slide",
+        heading: sl.heading, body: sl.body,
+      });
+      setEditSlides((cur) => cur.map((row, k) => k === i ? { ...row, heading: res.heading, body: res.body } : row));
+      setCarouselDirty(true);
+    } catch (e: unknown) { fail(e, "AI rewrite failed — slide unchanged"); } finally { setBusy(false); }
+  }
+
+  async function aiRewriteIntro() {
+    setBusy(true); setErr(null);
+    try {
+      const res = await apiPostJson<{ caption: string }>("/manual/carousel/ai-rewrite", {
+        agent_id: Number(agentId), topic: carouselTopic.trim(), kind: "intro", caption: editCaption,
+      });
+      setEditCaption(res.caption);
+      setCarouselDirty(true);
+    } catch (e: unknown) { fail(e, "AI rewrite failed — caption unchanged"); } finally { setBusy(false); }
   }
 
   async function publishCarousel(publishNow: boolean) {
     setBusy(true); setErr(null); setDone(null);
     try {
-      if (!carousel) throw new Error("Draft the slides first.");
+      if (!carousel && editSlides.length < 2) throw new Error("Draft the slides first.");
       if (!checkedPageIds.length) throw new Error("Pick at least one page.");
-      if (!carousel.publishable) throw new Error("This carousel failed the judge — it cannot be posted. Fix it and draft again.");
-      const res = await apiPostJson<{ posts: CreatedPost[]; judge: Judge | null }>("/manual/carousel", carouselBody(publishNow));
+      // Publish-the-draft: save edits first (re-judges unless typed), then
+      // publish those exact saved posts — nothing is regenerated.
+      let ids = draftPostIds;
+      let publishable = carousel?.publishable ?? true;
+      if (carouselDirty || !ids.length) {
+        const saved = await saveCarouselDraft();
+        ids = saved.ids;
+        publishable = saved.publishable;
+      }
+      if (!publishable) throw new Error("This carousel failed the judge — it cannot be posted. Edit the slides and save again.");
+      const { scheduled_time } = scheduleArg();
+      const res = await apiPostJson<{ posts: CreatedPost[] }>("/manual/carousel/publish-draft", {
+        agent_id: Number(agentId), post_ids: ids,
+        publish_now: publishNow, scheduled_time: publishNow ? null : scheduled_time,
+      });
       complete(publishNow
-        ? `Carousel published to ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id} (${p.post_status})`).join(", ")}.`
-        : `Carousel scheduled for ${scheduledLocal}: ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id}`).join(", ")}.`);
+        ? `Carousel published to ${res.posts.length} post(s): ${res.posts.map((x) => `#${x.id} (${x.post_status})`).join(", ")}.`
+        : `Carousel scheduled for ${scheduledLocal}: ${res.posts.length} post(s): ${res.posts.map((x) => `#${x.id}`).join(", ")}.`);
     } catch (e: unknown) { fail(e, "Failed to publish carousel"); } finally { setBusy(false); }
   }
 
@@ -756,8 +865,8 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
     else nextHidden = true;
   } else if (mode === "carousel") {
     if (modeStep === 0) nextDisabled = !carouselTopic.trim();
-    else if (modeStep === 1) nextDisabled = carouselIdeasPayload().length === 0;
-    else if (modeStep === 2) nextDisabled = !carousel;
+    else if (modeStep === 1) nextDisabled = carouselIdeasPayload().length === 0 && editSlides.length < 2;
+    else if (modeStep === 2) nextDisabled = !carousel && editSlides.length < 2;
     else nextHidden = true;
   } else if (mode === "screenshot") {
     if (modeStep === 0) nextDisabled = !shotUrl.trim() || !shotCaption.trim();
@@ -1131,6 +1240,15 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                   <button type="button" onClick={() => setCarouselIdeas((cur) => cur.filter((_, k) => k !== i))} disabled={carouselIdeas.length <= 1} className="min-h-11 rounded-xl border border-stroke bg-inset px-3 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">Remove</button>
                 </div>
               ))}
+              <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void aiWriteAllSlides()}
+                disabled={busy || !carouselTopic.trim()}
+                className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50"
+              >
+                {busy ? "AI writing…" : "AI write all slides"}
+              </button>
               <button
                 type="button"
                 onClick={() => setCarouselIdeas((cur) => [...cur, { heading: "", body: "" }])}
@@ -1139,35 +1257,64 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
               >
                 Add idea
               </button>
+              </div>
+              {editSlides.length >= 2 ? <p className="text-xs text-success">AI slides ready ({editSlides.length}) — continue to Draft &amp; review to edit them.</p> : null}
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "carousel" && modeStep === 2 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Draft &amp; review</div>
-              <button type="button" onClick={() => void draftCarousel()} disabled={busy || !carouselTopic.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Drafting slides…" : "Draft slides"}</button>
-              {carousel ? (
+              <div className="text-sm text-muted">Draft, edit &amp; review</div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => void draftCarousel()} disabled={busy || !carouselTopic.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Working…" : "Draft slides from ideas"}</button>
+                <button type="button" onClick={() => void aiWriteAllSlides()} disabled={busy || !carouselTopic.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">AI write all slides</button>
+                {editSlides.length >= 2 ? (
+                  <button type="button" onClick={() => void onSaveCarouselDraft()} disabled={busy} className="min-h-11 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">
+                    {carouselDirty ? "Save draft (unsaved edits)" : draftPostIds.length ? "Draft saved ✓ — save again" : "Save draft"}
+                  </button>
+                ) : null}
+              </div>
+              {carouselJudgeBox}
+              {editSlides.length ? (
                 <>
-                  {carouselJudgeBox}
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    {carousel.slides.map((s) => (
-                      <figure key={s.index} className="space-y-1">
-                        {s.media_url ? (
+                  <p className="text-xs text-muted-2">Edit any slide, reorder, add or remove (2–10 slides). Save draft to re-render previews; publishing uses the saved slides exactly.</p>
+                  <div className="space-y-3">
+                    {editSlides.map((sl, i) => (
+                      <div key={i} className="rounded-xl border border-stroke bg-inset p-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-medium text-foreground/85">Slide {i + 1} · {sl.role}</span>
+                          <span className="ml-auto flex flex-wrap gap-1">
+                            <button type="button" aria-label={`Move slide ${i + 1} up`} disabled={busy || i === 0} onClick={() => { setEditSlides((cur) => { const n = [...cur]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; return n; }); setCarouselDirty(true); }} className="min-h-11 min-w-11 rounded-lg border border-stroke bg-inset-2 px-2 text-sm disabled:opacity-50">↑</button>
+                            <button type="button" aria-label={`Move slide ${i + 1} down`} disabled={busy || i === editSlides.length - 1} onClick={() => { setEditSlides((cur) => { const n = [...cur]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; return n; }); setCarouselDirty(true); }} className="min-h-11 min-w-11 rounded-lg border border-stroke bg-inset-2 px-2 text-sm disabled:opacity-50">↓</button>
+                            <button type="button" disabled={busy} onClick={() => void aiRewriteSlide(i)} className="min-h-11 rounded-lg border border-stroke bg-inset-2 px-3 text-xs disabled:opacity-50">AI rewrite</button>
+                            <button type="button" disabled={busy || editSlides.length <= 2} onClick={() => { setEditSlides((cur) => cur.filter((_, k) => k !== i)); setCarouselDirty(true); }} className="min-h-11 rounded-lg border border-stroke bg-inset-2 px-3 text-xs disabled:opacity-50">Remove</button>
+                          </span>
+                        </div>
+                        {sl.media_url && !carouselDirty ? (
                           // eslint-disable-next-line @next/next/no-img-element
-                          <img src={mediaPreviewUrl(s.media_url)} alt={`${s.role} slide`} className="w-full rounded-xl border border-stroke" />
-                        ) : (
-                          <div className="rounded-xl border border-stroke p-4 text-xs text-muted-2">No preview</div>
-                        )}
-                        <figcaption className="text-xs text-muted">
-                          Slide {s.index} · <span className="font-mono">{s.role}</span> — {s.heading}
-                          {s.body ? <span className="block text-muted">{s.body}</span> : null}
-                        </figcaption>
-                      </figure>
+                          <img src={mediaPreviewUrl(sl.media_url)} alt={`${sl.role} slide preview`} className="mt-2 w-full max-w-xs rounded-xl border border-stroke" />
+                        ) : null}
+                        <label className="mt-2 block text-xs text-muted">
+                          Heading
+                          <input value={sl.heading} onChange={(e) => { setEditSlides((cur) => cur.map((row, k) => k === i ? { ...row, heading: e.target.value } : row)); setCarouselDirty(true); }} className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
+                        </label>
+                        <label className="mt-2 block text-xs text-muted">
+                          Body
+                          <textarea value={sl.body} rows={2} onChange={(e) => { setEditSlides((cur) => cur.map((row, k) => k === i ? { ...row, body: e.target.value } : row)); setCarouselDirty(true); }} className="mt-1 w-full resize-y rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
+                        </label>
+                      </div>
                     ))}
                   </div>
+                  <button type="button" disabled={busy || editSlides.length >= 10} onClick={() => { setEditSlides((cur) => [...cur, { role: "body", heading: "", body: "" }]); setCarouselDirty(true); }} className="min-h-11 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">Add slide</button>
                   <label className="block text-xs text-muted">
-                    Caption (posted with the carousel)
-                    <textarea value={carousel.caption} readOnly rows={4} className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground/80 outline-none" />
+                    Caption / intro (posted with the carousel)
+                    <textarea value={editCaption} rows={4} onChange={(e) => { setEditCaption(e.target.value); setCarouselDirty(true); }} className="mt-1 w-full resize-y rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
+                  </label>
+                  <button type="button" disabled={busy} onClick={() => void aiRewriteIntro()} className="min-h-11 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">AI rewrite intro</button>
+                  <label className="flex min-h-11 items-center gap-2 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-xs text-foreground/70">
+                    <input type="checkbox" checked={effectiveStoryShare} onChange={(e) => { setStoryShare(e.target.checked); setCarouselDirty(true); }} />
+                    Also share cover to Story
+                    <span className="text-muted-2">(agent default: {agentStoryDefault ? "on" : "off"}; Facebook Stories show the cover image only — no caption or link back)</span>
                   </label>
                 </>
               ) : null}
@@ -1180,13 +1327,15 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
               <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
                 <div className="font-medium text-foreground/85">Summary</div>
                 <p className="mt-1">Topic: {carouselTopic}</p>
-                <p>Style: {carouselStyle} · Slides: {carousel ? carousel.slides.length : 0} · {carousel?.publishable ? "Passed the judge" : "Not yet drafted / held by the judge"}</p>
+                <p>Style: {carouselStyle} · Slides: {editSlides.length} · {carousel?.publishable ? "Passed the judge" : "Not yet drafted / held by the judge"}</p>
+                <p>Draft: {draftPostIds.length && !carouselDirty ? `saved (${draftPostIds.map((i) => `#${i}`).join(", ")}) — these exact slides will post` : "unsaved edits will be saved first, then posted exactly as saved"}</p>
+                <p>Story: {effectiveStoryShare ? "cover also shared to Story" : "feed only"}</p>
                 <p>Pages: {summaryPages}</p>
                 <p>Schedule: {summarySchedule}</p>
               </div>
               <div className="flex flex-col gap-2 sm:flex-row">
-                <button type="button" onClick={() => void publishCarousel(false)} disabled={busy || !carousel?.publishable || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Schedule carousel</button>
-                <button type="button" onClick={() => { if (window.confirm("Publish this carousel now?")) void publishCarousel(true); }} disabled={busy || !carousel?.publishable} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
+                <button type="button" onClick={() => void publishCarousel(false)} disabled={busy || editSlides.length < 2 || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Schedule carousel</button>
+                <button type="button" onClick={() => { if (window.confirm("Publish this carousel now?")) void publishCarousel(true); }} disabled={busy || editSlides.length < 2} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
               </div>
               {carousel && !carousel.publishable ? <p className="text-xs text-warning">Held by the judge — fix the topic or ideas and draft again. Nothing was posted.</p> : null}
             </div>

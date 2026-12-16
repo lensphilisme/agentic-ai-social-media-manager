@@ -120,6 +120,8 @@ def create_posts_for_pages(
     media_urls: list[str] | None = None,
     scheduled_time: datetime | None = None,
     publish_now: bool = False,
+    content_json: dict | None = None,
+    story_share: bool | None = None,
 ) -> list[Post]:
     """Create one Post per page via the existing Post/scheduler mechanism.
 
@@ -152,6 +154,8 @@ def create_posts_for_pages(
             post_status="queued" if publish_now else ("scheduled" if scheduled_time else "draft"),
             approved=approved,
             approved_at=datetime.now(timezone.utc) if approved else None,
+            content_json=content_json,
+            story_share=story_share,
         )
         db.add(post)
         created.append(post)
@@ -228,6 +232,8 @@ def carousel_draft(
     hook_formula: str = "numbered",
     hook_text: str | None = None,
     typed: bool = False,
+    slides: list | None = None,
+    caption: str | None = None,
 ) -> dict:
     """Build a P2 carousel (slides + caption) and judge-score it.
 
@@ -238,12 +244,21 @@ def carousel_draft(
     failing score and the caller must hold it (422 at publish time).
     Rendering is done by the route (it owns media storage).
     """
-    from backend.orchestrator.carousel import build_carousel as _build
+    if slides:
+        # Edited draft: use the saved slides exactly as reviewed.
+        from backend.orchestrator.carousel import carousel_from_slides
 
-    carousel = _build(
-        topic=topic, ideas=list(ideas or []), keyword=keyword,
-        style=style, hook_formula=hook_formula, hook_text=hook_text,
-    )
+        carousel = carousel_from_slides(
+            topic=topic, slides=slides, style=style, keyword=keyword,
+            hook_formula=hook_formula, caption=caption,
+        )
+    else:
+        from backend.orchestrator.carousel import build_carousel as _build
+
+        carousel = _build(
+            topic=topic, ideas=list(ideas or []), keyword=keyword,
+            style=style, hook_formula=hook_formula, hook_text=hook_text,
+        )
     if typed:
         judge = None
         publishable = True
@@ -450,3 +465,142 @@ def screenshot_repost(
         "posts": posts,
         "assets": assets,
     }
+
+
+# ---------------------------------------------------------------------------
+# Carousel AI write / rewrite + publish-the-draft
+# ---------------------------------------------------------------------------
+
+def _ai_json(agent: Agent, system_prompt: str, user_prompt: str) -> dict:
+    """One provider JSON call; failures surface as a clear 502, never fake text."""
+    try:
+        engine = ContentGenerationEngine()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    try:
+        return engine.generate_json(
+            agent=agent, system_prompt=system_prompt, user_prompt=user_prompt)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="AI provider did not answer — your text is unchanged. Try again.",
+        ) from exc
+
+
+def ai_write_carousel_slides(*, agent: Agent, topic: str, count: int) -> list[dict]:
+    """AI-write a full slide set (cover + body slides + end) for a topic."""
+    topic = (topic or "").strip()
+    if not topic:
+        raise HTTPException(status_code=400, detail="Topic is required")
+    count = max(2, min(10, int(count or 7)))
+    niche = (getattr(agent, "niche", "") or "").strip()
+    out = _ai_json(
+        agent,
+        "You write short social-media carousel slides. Reply with JSON only.",
+        f"Write a {count}-slide carousel about: {topic}"
+        + (f" (niche: {niche})" if niche else "")
+        + f". Voice: {agent.tone or 'clear and direct'}. "
+        'Return {"slides":[{"role":"cover|body|end","heading":"<=8 words",'
+        '"body":"<=140 characters"}]} — first slide role cover with a strong '
+        "hook heading and empty body, last slide role end with one comment "
+        "call-to-action heading and empty body, middle slides role body, "
+        "one idea each.",
+    )
+    raw = out.get("slides") if isinstance(out, dict) else None
+    slides: list[dict] = []
+    for row in raw or []:
+        if not isinstance(row, dict):
+            continue
+        heading = str(row.get("heading") or row.get("title") or "").strip()
+        if not heading:
+            continue
+        role = str(row.get("role") or "body").strip()
+        slides.append({
+            "role": role if role in ("cover", "body", "end") else "body",
+            "heading": heading,
+            "body": str(row.get("body") or "").strip()[:280],
+        })
+    if len(slides) < 2:
+        raise HTTPException(
+            status_code=502,
+            detail="AI did not return usable slides — your text is unchanged. Try again.",
+        )
+    slides[0]["role"] = "cover"
+    slides[-1]["role"] = "end"
+    return slides[:10]
+
+
+def ai_rewrite_carousel_text(
+    *, agent: Agent, topic: str, kind: str, heading: str = "", body: str = "",
+    caption: str = "",
+) -> dict:
+    """AI-rewrite one slide, or the intro/caption. Returns the new text only;
+    the caller keeps the old text if this raises."""
+    if kind == "intro":
+        current = (caption or "").strip()
+        out = _ai_json(
+            agent,
+            "You rewrite social-media captions. Reply with JSON only.",
+            f"Rewrite this carousel caption/intro about '{topic}' so it hooks "
+            f"in the first line and stays under 600 characters. "
+            f'Current: """{current}"""\nReturn {{"caption":"..."}}.',
+        )
+        text = str(out.get("caption") or "").strip()
+        if not text:
+            raise HTTPException(status_code=502, detail="AI returned no caption — your text is unchanged.")
+        return {"caption": text[:2000]}
+    out = _ai_json(
+        agent,
+        "You rewrite social-media carousel slides. Reply with JSON only.",
+        f"Rewrite this carousel slide about '{topic}' to be sharper and clearer. "
+        f'Heading: "{heading}" Body: "{body}". '
+        'Return {"heading":"<=8 words","body":"<=140 characters"}.',
+    )
+    new_heading = str(out.get("heading") or "").strip()
+    if not new_heading:
+        raise HTTPException(status_code=502, detail="AI returned no slide — your text is unchanged.")
+    return {"heading": new_heading, "body": str(out.get("body") or "").strip()[:280]}
+
+
+def publish_draft_posts(
+    db: Session, *, agent: Agent, post_ids: list[int],
+    publish_now: bool, scheduled_time: datetime | None,
+) -> list[Post]:
+    """Publish/schedule saved draft posts exactly as saved — no regeneration.
+
+    Only this agent's carousel drafts (or scheduled posts being moved) are
+    accepted; anything already published/queued is a 409, never re-sent.
+    """
+    if publish_now and scheduled_time is not None:
+        raise HTTPException(status_code=400, detail="Choose either publish now or a scheduled time, not both")
+    if scheduled_time is not None and scheduled_time <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="scheduled_time must be in the future")
+    posts: list[Post] = []
+    for post_id in dict.fromkeys(int(i) for i in (post_ids or [])):
+        post = db.get(Post, post_id)
+        if post is None or post.agent_id != agent.id:
+            raise HTTPException(status_code=404, detail=f"Draft post {post_id} not found")
+        if post.post_status not in ("draft", "scheduled") or post.platform_post_id:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Post {post_id} is {post.post_status} — only a saved draft can be published this way",
+            )
+        if not (post.media_urls or []):
+            raise HTTPException(status_code=400, detail=f"Draft post {post_id} has no rendered slides — save it again")
+        posts.append(post)
+    if not posts:
+        raise HTTPException(status_code=400, detail="No draft posts given")
+    for post in posts:
+        post.approved = True
+        post.approved_at = datetime.now(timezone.utc)
+        post.scheduled_time = None if publish_now else scheduled_time
+        post.post_status = "queued" if publish_now else "scheduled"
+        post.error_message = None
+    db.commit()
+    if publish_now:
+        for post in posts:
+            dispatch_post(post.id)
+            db.refresh(post)
+    return posts
