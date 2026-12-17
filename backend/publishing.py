@@ -165,8 +165,9 @@ def publish_prepared_post(post_id: int) -> dict:
             result = anyio.run(send)
             platform_id = require_object_id(result)
         except Exception as exc:
-            post.post_status = "failed" if isinstance(exc, FacebookAPIError) else "uncertain"
-            post.error_message = 'Facebook rejected this post. Check the Page connection and post format.' if isinstance(exc, FacebookAPIError) else 'Delivery could not be confirmed. Check Facebook before reconciling.'
+            media_missing = isinstance(exc, FileNotFoundError) or getattr(exc, "status_code", None) == 404
+            post.post_status = "failed" if isinstance(exc, FacebookAPIError) or media_missing else "uncertain"
+            post.error_message = ('The media file is missing on the server (uploads do not survive redeploys). Re-upload it, then publish again.' if media_missing else 'Facebook rejected this post. Check the Page connection and post format.' if isinstance(exc, FacebookAPIError) else 'Delivery could not be confirmed. Check Facebook before reconciling.')
             db.commit()
             logger.warning("Publishing post %s ended in %s", post_id, post.post_status)
             return {"ok": False, "error": post.error_message, "status": post.post_status}
