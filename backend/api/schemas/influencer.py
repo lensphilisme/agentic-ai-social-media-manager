@@ -42,11 +42,11 @@ class InfluencerCreateRequest(BaseModel):
 
 
 class InfluencerUpdateRequest(BaseModel):
-    name: str | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
     niche: str | None = None
     persona: dict | None = None
-    page_ids: list[int] | None = None
+    page_ids: list[int] | None = Field(default=None, min_length=1)
     preferred_templates: list[str] | None = None
     template_colors: dict | None = None
     caption_styles: dict | None = None

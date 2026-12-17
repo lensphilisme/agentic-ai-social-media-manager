@@ -166,7 +166,8 @@ def recycle_due_evergreen(
             skip("variant_already_pending")
             continue
 
-        recycle_number = int(source.evergreen_recycle_count or 0) + 1
+        existing_variants = db.query(Post.id).filter(Post.evergreen_source_id == source.id).count()
+        recycle_number = int(source.evergreen_recycle_count or 0) + existing_variants + 1
         content = _varied_caption(agent, source) if source.evergreen_vary_caption else source.content
         preview = bool((agent.guardrails or {}).get("preview_mode"))
         variant = Post(
@@ -187,8 +188,9 @@ def recycle_due_evergreen(
             approved=not preview,
             approved_at=None if preview else now,
         )
-        source.evergreen_recycle_count = recycle_number
-        source.evergreen_last_recycled_at = now
+        # Cap/cooldown are consumed when the variant actually publishes
+        # (see publishing.py), not when it is created — a deleted or
+        # failed variant must not burn the recycle budget.
         db.add(variant)
         try:
             db.commit()

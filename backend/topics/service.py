@@ -28,7 +28,7 @@ def ingest_for_influencer(*, db: Session, agent_id: int, max_items: int = 40) ->
     sources themselves are the niche (the user picks feeds per influencer).
     Returns {agent_id, sources, topics_added}.
     """
-    from backend.topics.rss import ingest_rss_for_source
+    from backend.topics.rss import feed_error_message, ingest_rss_for_source
 
     agent = db.get(Agent, agent_id)
     if not agent:
@@ -45,11 +45,11 @@ def ingest_for_influencer(*, db: Session, agent_id: int, max_items: int = 40) ->
     for source in sources:
         url = str((source.config or {}).get("url") or "")
         try:
-            inserted = ingest_rss_for_source(db=db, source=source, max_items=max_items)
+            inserted = ingest_rss_for_source(db=db, source=source, max_items=max_items, force=True)
         except Exception as exc:  # one bad feed never blocks the rest
             db.rollback()
             results.append({"source_id": source.id, "url": url, "ok": False,
-                            "inserted": 0, "error": str(exc)[:300] or type(exc).__name__})
+                            "inserted": 0, "error": feed_error_message(exc)})
             continue
         total += inserted
         results.append({"source_id": source.id, "url": url, "ok": True,

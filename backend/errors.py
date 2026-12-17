@@ -16,7 +16,8 @@ import re
 logger = logging.getLogger(__name__)
 
 _UNSAFE = re.compile(
-    r"(/home/|/Users/|[A-Za-z]:\\|Traceback|File \"|https?://\S*\?|"
+    r"(/home/|/Users/|[A-Za-z]:\\|Traceback|File \"|https?://|"
+    r"\b(Client|Server) Error\b|for url:|"
     r"(api[_-]?key|access[_-]?token|secret|password|bearer)\s*[:=]|"
     r"^\s*[\[{]|<html|sqlalchemy|psycopg|sqlite3|OperationalError|IntegrityError)",
     re.IGNORECASE,
@@ -29,6 +30,8 @@ def safe_error_message(exc: BaseException | str, fallback: str) -> str:
     detail = getattr(exc, "detail", None)
     if isinstance(detail, str) and detail.strip():
         text = detail.strip()
+    if "requires login" in text.lower():
+        return "That page requires login — only public posts can be reposted."
     if not text or len(text) > 240 or _UNSAFE.search(text) or "\n" in text:
         if not isinstance(exc, str):
             logger.warning("Sanitized error for user response: %s", type(exc).__name__)

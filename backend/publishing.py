@@ -144,10 +144,17 @@ def publish_prepared_post(post_id: int) -> dict:
             db.commit()
             return {"ok": False, "error": post.error_message}
 
+        is_video = bool(urls) and (
+            post.content_type.startswith("video")
+            or urls[0].split("?")[0].lower().endswith((".mp4", ".mov", ".webm"))
+        )
+
         async def send():
             client = build_facebook_mcp_client(page)
             if post.content_type.startswith("story"):
                 return await client.post_photo_story_to_facebook(urls[0])
+            if is_video:
+                return await client.post_video_to_facebook(urls[0], post.content)
             if len(urls) > 1:
                 return await client.post_carousel_to_facebook(urls, post.content)
             if urls:
@@ -166,6 +173,11 @@ def publish_prepared_post(post_id: int) -> dict:
         post.platform_post_id = platform_id
         post.post_status = "published"
         post.published_time = datetime.now(timezone.utc)
+        if getattr(post, "evergreen_source_id", None):
+            source = db.get(Post, post.evergreen_source_id)
+            if source is not None:
+                source.evergreen_recycle_count = int(source.evergreen_recycle_count or 0) + 1
+                source.evergreen_last_recycled_at = post.published_time
         post.error_message = None
         db.add(AgentActionLog(agent_id=agent.id, action_type="publish_post", target_id=str(post.id)))
         # Save feed success before optional Story work so a Story failure cannot
@@ -251,7 +263,9 @@ def publish_prepared_post(post_id: int) -> dict:
             story_url = media_urls[0] if media_urls else None
             if not story_url:
                 failures.append("Story share failed: no image could be rendered")
-            if story_url:
+            if story_url and is_video:
+                failures.append("Facebook Story share skipped: photo Stories cannot use a video")
+            elif story_url:
                 try:
                     async def send_story():
                         if agent.story_delay_seconds > 0:

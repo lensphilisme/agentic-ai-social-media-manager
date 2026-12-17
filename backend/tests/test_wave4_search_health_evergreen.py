@@ -218,10 +218,12 @@ class EvergreenTests(Wave4Base):
         self.assertGreater(
             variant.scheduled_time.replace(tzinfo=timezone.utc), NOW)
         self.assertEqual(variant.content, self.post.content)
-        # Second tick in cooldown: nothing new.
+        # Cap/cooldown are consumed on publish, not creation: a pending
+        # variant dedupes the second tick, status stays due.
         again = recycle_due_evergreen(self.db, user_id=2, now=NOW)
         self.assertEqual(again["created_post_ids"], [])
-        self.assertEqual(evergreen_status(self.post, now=NOW), "cooling_down")
+        self.assertEqual(again["skipped"].get("variant_already_pending"), 1)
+        self.assertEqual(self.post.evergreen_recycle_count, 0)
         # After cooldown but variant still pending: dedupe holds.
         later = NOW + timedelta(days=31)
         blocked = recycle_due_evergreen(self.db, user_id=2, now=later)
@@ -232,7 +234,9 @@ class EvergreenTests(Wave4Base):
         self.db.commit()
         third = recycle_due_evergreen(self.db, user_id=2, now=later)
         self.assertEqual(len(third["created_post_ids"]), 1)
-        self.assertEqual(self.post.evergreen_recycle_count, 2)
+        # Count increments in publishing.py when a variant publishes;
+        # manual status flip here bypasses that hook.
+        self.assertEqual(self.post.evergreen_recycle_count, 0)
 
     def test_cap_and_paused_agent_and_owner_scope(self):
         self._mark(evergreen_cooldown_days=1, evergreen_max_recycles=1,

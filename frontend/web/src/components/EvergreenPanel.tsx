@@ -88,14 +88,15 @@ export function EvergreenPanel({ zone }: { zone: string }) {
     setError("");
     setNotice("");
     try {
-      const result = await apiPostJson<{ created_post_ids: number[] }>(
+      const result = await apiPostJson<{ created_post_ids: number[]; skipped?: Record<string, number> }>(
         "/evergreen/run",
         {},
       );
+      const skipped = Object.entries(result.skipped || {}).map(([reason, count]) => `${count} ${reason.replaceAll("_", " ")}`).join(", ");
       setNotice(
         result.created_post_ids.length
-          ? `Recycled ${result.created_post_ids.length} post(s) into the schedule.`
-          : "Nothing was due to recycle right now.",
+          ? `Recycled ${result.created_post_ids.length} post(s) into the schedule.${skipped ? ` Skipped: ${skipped}.` : ""}`
+          : skipped ? `Nothing recycled — skipped: ${skipped}.` : "Nothing was due to recycle right now.",
       );
       await load();
     } catch (e) {

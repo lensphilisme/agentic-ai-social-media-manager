@@ -19,6 +19,14 @@ class TopicSourceResponse(BaseModel):
     config: dict
     enabled: bool
     created_at: datetime
+    last_success_at: datetime | None = None
+    last_error: str | None = None
+    consecutive_failures: int = 0
+    next_retry_at: datetime | None = None
+
+
+class TopicSourceUpdateRequest(BaseModel):
+    enabled: bool
 
 
 class TopicCreateRequest(BaseModel):

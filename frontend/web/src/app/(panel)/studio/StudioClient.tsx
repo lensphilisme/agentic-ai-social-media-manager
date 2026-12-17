@@ -100,9 +100,9 @@ function composeDraft(res: ContentGenerateResponse) {
   return JSON.stringify(out, null, 2);
 }
 
-type Props = { agents: WorkspaceAgent[]; pages: WorkspacePage[]; accountZone: string; onCreated: () => void };
+type Props = { agents: WorkspaceAgent[]; pages: WorkspacePage[]; accountZone: string; onCreated: () => void; onOpenSaved?: () => void };
 
-export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
+export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSaved }: Props) {
   const [job,setJob]=useState<Job|null>(null);
   const createKeys = useRef(new Map<string, string>());
   const storyPreview = useRef<{ input: string; url: string } | null>(null);
@@ -721,7 +721,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
         {step === 2 && created ? (
           <WizardDone title="Post created" message={`Created post #${created.id} (${created.post_status}).`}>
             <button type="button" onClick={createAnother} className="action action-primary">Create another</button>
-            <Link href="#saved" className="action">Open saved content</Link>
+            <button type="button" onClick={() => onOpenSaved?.()} className="action">Open saved content</button>
           </WizardDone>
         ) : null}
 

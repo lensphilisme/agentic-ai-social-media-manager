@@ -190,9 +190,14 @@ def _alert_sources(user_id: int):
 
 
 def _activity_sources(user_id: int):
+    # Only publish_post-style actions carry a Post id in target_id; other
+    # actions carry platform ids. Joining the agent's primary Page here
+    # mislabeled multi-page agents (Lisays action shown as Sofia).
     actions = select(*_columns(literal("action:") + cast(AgentActionLog.id, String), literal("action"), literal("completed"),
         AgentActionLog.action_type, literal("Agent action recorded"), AgentActionLog.created_at, AgentActionLog.target_id,
-        Agent.name, Page.page_name, Agent.id, Page.id)).select_from(AgentActionLog).join(Agent, Agent.id == AgentActionLog.agent_id).join(Page, Page.id == Agent.page_id).where(Agent.user_id == user_id, Page.user_id == user_id)
+        Agent.name, Page.page_name, Agent.id, Page.id)).select_from(AgentActionLog).join(Agent, Agent.id == AgentActionLog.agent_id).outerjoin(
+            Post, and_(AgentActionLog.action_type.in_(["publish_post", "publish_instagram_failed"]), cast(Post.id, String) == AgentActionLog.target_id, Post.agent_id == Agent.id)).outerjoin(
+            Page, and_(Page.id == Post.page_id, Page.user_id == user_id)).where(Agent.user_id == user_id)
     attempts = select(*_columns(literal("reply-attempt:") + ReplyAttempt.id, literal("reply_attempt"), ReplyAttempt.status,
         literal("Reply delivery attempt"), literal("Durable delivery record"), func.coalesce(ReplyAttempt.finished_at, ReplyAttempt.created_at),
         Comment.id, Agent.name, Page.page_name, Agent.id, Page.id)).select_from(ReplyAttempt).join(Comment, Comment.id == ReplyAttempt.comment_id).join(

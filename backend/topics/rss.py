@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import feedparser
@@ -50,7 +50,7 @@ def _parse_dt(entry: dict) -> datetime | None:
         return None
 
 
-def ingest_rss_for_source(*, db: Session, source: TopicSource, max_items: int = 30) -> int:
+def _ingest_rss_for_source(*, db: Session, source: TopicSource, max_items: int = 30) -> int:
     """
     Fetch an RSS/Atom feed and insert new topics for the agent.
 
@@ -150,4 +150,57 @@ def ingest_rss_for_source(*, db: Session, source: TopicSource, max_items: int = 
 
     if inserted:
         db.commit()
+    return inserted
+
+
+def feed_error_message(exc: Exception) -> str:
+    """Plain, actionable feed error — never a raw HTTP exception/URL."""
+    text = str(exc)
+    if "403" in text:
+        return "This feed blocked our reader (403). Try the publisher's RSS link or another source."
+    if "404" in text:
+        return "This feed was not found (404). Check the RSS link."
+    if "402" in text:
+        return "This feed requires payment or sign-in (402), so it cannot be read automatically."
+    if "429" in text:
+        return "This feed is rate-limiting readers (429). It will be retried later."
+    if isinstance(exc, FeedIngestError):
+        return text
+    return "That feed could not be fetched. Check the link and try again."
+
+
+def ingest_rss_for_source(*, db: Session, source: TopicSource, max_items: int = 30,
+                          force: bool = False) -> int:
+    """Ingest with persistent health/backoff.
+
+    Automatic ticks skip a feed until ``next_retry_at``; a manual ingest
+    (``force=True``) retries immediately. Five consecutive failures
+    auto-disable the source so dead feeds stop eating the cron budget;
+    the user can re-enable it from Topics.
+    """
+    now = datetime.now(timezone.utc)
+    retry_at = getattr(source, "next_retry_at", None)
+    if retry_at is not None and retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=timezone.utc)
+    if not force and retry_at is not None and retry_at > now:
+        return 0
+    try:
+        inserted = _ingest_rss_for_source(db=db, source=source, max_items=max_items)
+    except Exception as exc:
+        db.rollback()
+        failures = int(getattr(source, "consecutive_failures", 0) or 0) + 1
+        source.consecutive_failures = failures
+        source.last_error = feed_error_message(exc)
+        source.next_retry_at = now + timedelta(minutes=min(15 * (2 ** (failures - 1)), 24 * 60))
+        if failures >= 5:
+            source.enabled = False
+        db.add(source)
+        db.commit()
+        raise
+    source.last_success_at = now
+    source.last_error = None
+    source.consecutive_failures = 0
+    source.next_retry_at = None
+    db.add(source)
+    db.commit()
     return inserted

@@ -131,7 +131,7 @@ class CarouselBuilderTests(unittest.TestCase):
         self.assertEqual(carousel.keyword, "GUIDE")
         self.assertTrue(5 <= len(carousel.cover_hook.split()) <= 10)
         end = carousel.slides[-1]
-        self.assertEqual(end.heading, "Comment 'GUIDE' and I'll DM you the guide")
+        self.assertEqual(end.heading, "Save this for later.")
         summary = carousel.slides[-2]
         for heading in ("Rice and beans", "Pasta night", "Egg fried rice"):
             self.assertIn(heading, summary.body)
@@ -292,7 +292,7 @@ class KeywordActionTests(unittest.TestCase):
             create_keyword_action(db, agent_id=1, keyword="GUIDE", dm_text="guide")
             agent = db.get(Agent, 1)
             ready, reason = check_keyword_reply_ready(db, agent=agent)
-            self.assertTrue(ready)  # page + token present
+            self.assertFalse(ready)  # page + token present but no DM sender wired
             self.assertIn("no live DM sender", reason)
             with self.assertRaises(RuntimeError):
                 attempt_keyword_reply(db, agent=agent, keyword="GUIDE")
@@ -387,7 +387,7 @@ class GraphCarouselTests(unittest.TestCase):
             carousel_slides=[s.to_dict() for s in carousel.slides],
             carousel_keyword="GUIDE",
         )
-        self.assertEqual(result["status"], "published", result["state"])
+        self.assertEqual(result["status"], "queued", result["state"])  # queued for publishing tick, not yet live
         self.assertTrue(result["state"]["judge_passed"], result["state"])
         self.assertTrue(any("live keywords" in s for s in result["state"]["steps"]))
         with self.sessions() as db:

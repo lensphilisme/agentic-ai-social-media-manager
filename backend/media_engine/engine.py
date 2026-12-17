@@ -242,15 +242,32 @@ class MediaGenerationEngine:
                         db2 = SessionLocal()
                         try:
                             agent = db2.get(Agent, int(req.agent_id))
-                            tpl = pick_quote_template((getattr(agent, "quote_template_mix", None) or {}) if agent else {})
+                            # Explicit picker selections win. Phase-2 ids
+                            # are not in the legacy mix; without this, an
+                            # all-zero legacy mix meant "random legacy".
+                            from backend.media_engine.providers.phase2_templates import TEMPLATES as PHASE2_TEMPLATES
+                            from backend.orchestrator.adapt import TEMPLATE_FORMS
+                            preferred = [str(t) for t in (getattr(agent, "preferred_templates", None) or [])] if agent else []
+                            phase2 = [t for t in preferred if t in PHASE2_TEMPLATES and TEMPLATE_FORMS.get(t) == "quote_image"]
+                            if phase2:
+                                import hashlib
+                                tpl = phase2[int(hashlib.sha256(req.text.encode()).hexdigest(), 16) % len(phase2)]
+                            else:
+                                tpl = pick_quote_template((getattr(agent, "quote_template_mix", None) or {}) if agent else {})
                         finally:
                             db2.close()
                     except Exception:
                         tpl = "quote_8_black_center"
 
+                from backend.media_engine.providers.phase2_templates import TEMPLATES as _PHASE2_TEMPLATES
+                if tpl in _PHASE2_TEMPLATES:
+                    from backend.media_engine.providers.phase2_templates import render_template as _render_phase2
+                    _result = _render_phase2(tpl, text=req.text, display_name=req.display_name or req.title or "Influencer", handle=req.handle or "@influencer")
+                    png_list = [_result.png_bytes]
+                    prompt = prompt or _result.prompt_used
                 # Allow twitter-style quote cards to be selected from the quote template list.
                 # (These are rendered by the twitter_style renderer, not the quote renderer.)
-                if tpl in {"twitter_light", "twitter_dark"}:
+                elif tpl in {"twitter_light", "twitter_dark"}:
                     tweet_text = str(req.text or "").strip()
                     attrib = str(req.attribution or "").strip()
                     if attrib:

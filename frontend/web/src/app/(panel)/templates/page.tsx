@@ -94,7 +94,7 @@ function sampleSlideText(role: string, bodyIndex: number, coverHook: string): st
     case "summary":
       return `The short version\n\n${CAROUSEL_SAMPLE.ideas.map((i, k) => `${k + 1}. ${i.heading}`).join("; ")}`;
     case "end":
-      return `Comment '${CAROUSEL_SAMPLE.keyword}' and I'll DM you the guide`;
+      return "Save this for later.";
     default:
       return "";
   }

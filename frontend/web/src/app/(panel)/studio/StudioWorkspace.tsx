@@ -74,13 +74,13 @@ export function StudioWorkspace({ agents, pages, zone, agentNames, pageNames, in
       </div>
 
       <div id="studio-panel-manual" role="tabpanel" hidden={active !== "manual"}>
-        <ManualStudio agents={agents} pages={pages} accountZone={zone} />
+        <ManualStudio agents={agents} pages={pages} accountZone={zone} onCreated={() => setRevision((v) => v + 1)} />
       </div>
 
       <div id="studio-panel-ai" role="tabpanel" hidden={active !== "ai"}>
         <section id="generate" className="scroll-mt-12 space-y-4">
           <h2 className="text-lg font-semibold">Create new content</h2>
-          <StudioClient agents={agents} pages={pages} accountZone={zone} onCreated={() => setRevision((value) => value + 1)} />
+          <StudioClient agents={agents} pages={pages} accountZone={zone} onCreated={() => setRevision((value) => value + 1)} onOpenSaved={() => selectTab("saved")} />
         </section>
       </div>
     </div>

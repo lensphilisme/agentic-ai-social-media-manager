@@ -61,6 +61,8 @@ class ManualPostRequest(BaseModel):
     scheduled_time: datetime | None = None
     _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
     publish_now: bool = False
+    # Per-post Story cross-post: None = agent default, True/False explicit.
+    story_share: bool | None = None
 
 
 class DraftRequest(BaseModel):
@@ -263,6 +265,24 @@ def _render_template_media(agent: Agent, user_id: int, template_id: str, text: s
     )
 
 
+def _resolve_manual_media(agent: Agent, user_id: int, payload: ManualPostRequest) -> tuple[str | None, str]:
+    """Template vs upload precedence is explicit, never silent."""
+    if payload.template_id and (payload.media_url or payload.media_urls):
+        raise HTTPException(status_code=400, detail="Choose either a template image or your uploaded media, not both")
+    if payload.template_id:
+        return _render_template_media(agent, user_id, payload.template_id, payload.text), "image_post"
+    media_url = payload.media_url
+    content_type = payload.content_type or "text_post"
+    urls = [media_url] if media_url else list(payload.media_urls or [])
+    if urls and all(Path(u.split("?")[0]).suffix.lower() in {".mp4", ".mov", ".webm"} for u in urls):
+        if len(urls) > 1:
+            raise HTTPException(status_code=400, detail="Publish one video at a time")
+        content_type = "video_post"
+    elif urls and content_type == "text_post":
+        content_type = "image_post"
+    return media_url, content_type
+
+
 def _pages_response(agent: Agent, db: Session) -> dict:
     pages = manual.selected_pages(db, agent)
     return {
@@ -299,16 +319,13 @@ def manual_typed(payload: ManualPostRequest, request: Request, db: Session = Dep
     user = require_user(request)
     agent = manual.get_owned_agent(db, payload.agent_id, user.id)
     pages = manual.validate_page_selection(db, agent, payload.page_ids, user.id)
-    media_url = payload.media_url
-    content_type = payload.content_type or "text_post"
-    if payload.template_id:
-        media_url = _render_template_media(agent, user.id, payload.template_id, payload.text)
-        content_type = "image_post"
+    media_url, content_type = _resolve_manual_media(agent, user.id, payload)
     posts = manual.create_posts_for_pages(
         db, agent=agent, pages=pages, content=payload.text,
         content_type=content_type, media_url=media_url,
         media_urls=payload.media_urls,
         scheduled_time=payload.scheduled_time, publish_now=payload.publish_now,
+        story_share=payload.story_share,
     )
     return {
         "ok": True, "judged": False, "judge": None,
@@ -348,16 +365,13 @@ def manual_draft_approve(payload: ManualPostRequest, request: Request, db: Sessi
             },
         )
     pages = manual.validate_page_selection(db, agent, payload.page_ids, user.id)
-    media_url = payload.media_url
-    content_type = payload.content_type or "text_post"
-    if payload.template_id:
-        media_url = _render_template_media(agent, user.id, payload.template_id, payload.text)
-        content_type = "image_post"
+    media_url, content_type = _resolve_manual_media(agent, user.id, payload)
     posts = manual.create_posts_for_pages(
         db, agent=agent, pages=pages, content=payload.text,
         content_type=content_type, media_url=media_url,
         media_urls=payload.media_urls,
         scheduled_time=payload.scheduled_time, publish_now=payload.publish_now,
+        story_share=payload.story_share,
     )
     return {
         "ok": True, "judged": True, "judge": result,

@@ -110,8 +110,8 @@ export default function NewAgentPage() {
   const [preferredTemplates, setPreferredTemplates] = useState<string[]>([]);
 
   const [hashtagsStrategy, setHashtagsStrategy] = useState("light");
-  const [permanentHashtags, setPermanentHashtags] = useState("#yourbrand");
-  const [hashtagBank, setHashtagBank] = useState("#viral\n#facebook\n#growth\n#motivation");
+  const [permanentHashtags, setPermanentHashtags] = useState("");
+  const [hashtagBank, setHashtagBank] = useState("");
   const [hashtagsPerPost, setHashtagsPerPost] = useState<number>(4);
   const [engagementStyle, setEngagementStyle] = useState(
     "friendly, quick replies, asks follow-up questions",
@@ -377,22 +377,30 @@ export default function NewAgentPage() {
       });
 
       const agentId = (created as { id?: number }).id;
+      const warnings: string[] = [];
       if (agentId) {
         const seedTopics = seedTopicsText
           .split("\n")
           .map((s) => s.trim())
           .filter(Boolean);
         if (seedTopics.length) {
-          await apiPostJson("/topics/seed", { agent_id: agentId, topics: seedTopics }).catch(() => null);
+          try { await apiPostJson("/topics/seed", { agent_id: agentId, topics: seedTopics }); }
+          catch (e: unknown) { warnings.push(`seed topics were not added (${e instanceof Error ? e.message : "unknown error"})`); }
         }
         if (rssUrl.trim()) {
-          await apiPostJson("/topics/sources", {
-            agent_id: agentId,
-            kind: "rss",
-            config: { url: rssUrl.trim() },
-            enabled: true,
-          }).catch(() => null);
+          try {
+            await apiPostJson("/topics/sources", {
+              agent_id: agentId,
+              kind: "rss",
+              config: { url: rssUrl.trim() },
+              enabled: true,
+            });
+          } catch (e: unknown) { warnings.push(`RSS feed was not added (${e instanceof Error ? e.message : "unknown error"})`); }
         }
+      }
+      if (warnings.length) {
+        setErr(`Agent created${agentId ? ` (#${agentId})` : ""}, but ${warnings.join(" and ")}. Fix it in Topics — do not create the agent again.`);
+        return;
       }
       router.push("/agents");
       router.refresh();
@@ -792,7 +800,7 @@ export default function NewAgentPage() {
                   checked={autoReplyEnabled}
                   onChange={(e) => setAutoReplyEnabled(e.target.checked)}
                 />
-                Auto Reply Enabled
+                Allow comment auto-reply (also enable auto-send rules in Comments)
               </label>
             </div>
 
@@ -1006,7 +1014,19 @@ export default function NewAgentPage() {
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
                 <dt className="w-36 shrink-0 text-muted">Auto-reply</dt>
-                <dd>{autoReplyEnabled ? "On" : "Off"}</dd>
+                <dd>{autoReplyEnabled ? "Allowed — enable auto-send rules in Comments" : "Off"}</dd>
+              </div>
+              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
+                <dt className="w-36 shrink-0 text-muted">Approval</dt>
+                <dd>{previewMode ? "Review before posting" : "Autonomous — posts without approval"}</dd>
+              </div>
+              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
+                <dt className="w-36 shrink-0 text-muted">Stories</dt>
+                <dd>{storyEnabled ? (storyShareAllPosts ? "Share every post" : "On") : "Off"}</dd>
+              </div>
+              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
+                <dt className="w-36 shrink-0 text-muted">Permanent hashtags</dt>
+                <dd>{permanentHashtags.trim() || "None"}</dd>
               </div>
               <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
                 <dt className="w-36 shrink-0 text-muted">Hashtags strategy</dt>

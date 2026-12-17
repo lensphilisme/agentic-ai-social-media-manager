@@ -242,11 +242,23 @@ def update_influencer(agent_id: int, payload: InfluencerUpdateRequest, request: 
     user = require_user(request)
     agent = _get_owned(agent_id, user.id, db)
     data = payload.model_dump(exclude_unset=True)
+    new_pages = None
     if "page_ids" in data and data["page_ids"] is not None:
-        pages = _validate_pages(list(dict.fromkeys(data["page_ids"])), user.id, db)
-        agent.pages = pages
-        agent.page_id = int(pages[0].id)
+        new_pages = _validate_pages(list(dict.fromkeys(data["page_ids"])), user.id, db)
         del data["page_ids"]
+    if data.get("status") == "active":
+        from backend.models.user import User
+        owner = db.get(User, agent.user_id)
+        effective_pages = new_pages if new_pages is not None else list(agent.pages or [])
+        usable = [p for p in effective_pages if p.platform == "facebook" and not p.credential_issue_at]
+        if not owner or owner.daily_text_limit <= 0 or not usable:
+            raise HTTPException(400, "Complete Page connection and daily generation limits before starting")
+        from backend.user_ai import provider_configured
+        if not provider_configured(db, agent.user_id):
+            raise HTTPException(409, "Configure a text generation provider before starting the agent (Account -> AI provider)")
+    if new_pages is not None:
+        agent.pages = new_pages
+        agent.page_id = int(new_pages[0].id)
     if "preferred_templates" in data and data["preferred_templates"] is not None:
         from backend.media_engine.providers.phase2_templates import TEMPLATES
 

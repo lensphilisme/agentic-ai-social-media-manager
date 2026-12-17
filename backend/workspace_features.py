@@ -469,8 +469,11 @@ ONBOARDING_STEPS = [
      "description": "Give an agent a niche, personality, and posting strategy.",
      "href": "/agents/new", "action": "Create an agent"},
     {"key": "pick_templates", "label": "Pick templates",
-     "description": "Choose the visual templates your agent should use.",
-     "href": "/templates", "action": "Pick templates"},
+     "description": "Choose templates in an agent or influencer editor.",
+     "href": "/agents", "action": "Open an agent"},
+    {"key": "configure_ai", "label": "Configure AI provider",
+     "description": "Choose Muse, Gemini, Groq, or another provider before activating an agent.",
+     "href": "/account", "action": "Configure AI"},
     {"key": "first_post", "label": "Make your first post",
      "description": "Create a draft or post in the Studio and review it.",
      "href": "/studio?tab=manual", "action": "Open the Studio"},
@@ -481,21 +484,26 @@ ONBOARDING_STEPS = [
 
 
 def compute_onboarding(db: Session, user: User) -> dict:
-    pages = db.query(Page).filter(Page.user_id == user.id).count()
+    pages = db.query(Page).filter(Page.user_id == user.id, Page.credential_issue_at.is_(None)).count()
     agents = db.query(Agent).filter(Agent.user_id == user.id).all()
     posts = (
         db.query(Post).join(Agent, Post.agent_id == Agent.id)
         .filter(Agent.user_id == user.id).count()
     )
+    # template_mix is hardcoded by the wizard ({text_only: 100}) and
+    # quote_template_mix is derived — neither proves a human picked
+    # anything. Only explicit preferred_templates / caption styles count.
     templates_picked = any(
-        (a.preferred_templates or []) or (a.template_mix or {})
-        or (a.quote_template_mix or {}) or (a.caption_styles or {})
+        (a.preferred_templates or []) or (a.caption_styles or {})
         for a in agents
     )
+    from backend.user_ai import provider_configured
+    ai_configured = provider_configured(db, user.id)
     done = {
         "connect_page": pages > 0,
         "create_agent": len(agents) > 0,
         "pick_templates": templates_picked,
+        "configure_ai": ai_configured,
         "first_post": posts > 0,
         "enable_schedule": any((a.status or "") == "active" for a in agents),
     }

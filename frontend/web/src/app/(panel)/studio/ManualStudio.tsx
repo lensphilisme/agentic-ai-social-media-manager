@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import { apiGetJson, apiPatchJson, apiPostJson, mediaPreviewUrl } from "@/lib/api";
+import { apiGetJson, apiPatchJson, apiPostJson, friendlyApiError, mediaPreviewUrl } from "@/lib/api";
 import { WizardDone, WizardNav, WizardProgress, type WizardStepDef } from "@/components/Wizard";
 import { HashtagSuggestions } from "@/components/HashtagSuggestions";
 import { localInputToUtc } from "@/lib/display-time";
@@ -76,7 +76,7 @@ function readableError(e: unknown, fallback: string): string {
   return raw && !raw.startsWith("API ") ? raw : fallback;
 }
 
-type Props = { agents: WorkspaceAgent[]; pages: WorkspacePage[]; accountZone: string };
+type Props = { agents: WorkspaceAgent[]; pages: WorkspacePage[]; accountZone: string; onCreated?: () => void };
 
 const MODES: { id: Mode; label: string; hint: string }[] = [
   { id: "type", label: "Type a post", hint: "Your own words — no quality check." },
@@ -89,7 +89,7 @@ const MODES: { id: Mode; label: string; hint: string }[] = [
   { id: "keywords", label: "Comment keywords", hint: "Keyword → reply + DM. Replies are not sending yet." },
 ];
 
-export function ManualStudio({ agents, pages, accountZone }: Props) {
+export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   const [agentId, setAgentId] = useState(agents[0] ? String(agents[0].id) : "");
   const [mode, setMode] = useState<Mode>("type");
   const [selectedPages, setSelectedPages] = useState<PageRef[]>([]);
@@ -101,7 +101,8 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   const [done, setDone] = useState<string | null>(null);
   const [step, setStep] = useState(0);
   const [furthest, setFurthest] = useState(0);
-  const [completed, setCompleted] = useState<string | null>(null);
+  const [completed, setCompletedState] = useState<string | null>(null);
+  const setCompleted = (v: string | null) => { setCompletedState(v); if (v) onCreated?.(); };
 
   // Per-mode state
   const [typedText, setTypedText] = useState("");
@@ -128,7 +129,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   const [aiVideoJob, setAiVideoJob] = useState<AiVideoJobStatus | null>(null);
   const [shortsSource, setShortsSource] = useState("");
   const [shortsIsUrl, setShortsIsUrl] = useState(false);
-  const [shortsOwn, setShortsOwn] = useState(true);
+  const [shortsOwn, setShortsOwn] = useState(false);
   const [shortsTaskId, setShortsTaskId] = useState<string | null>(null);
   const [shortsStatus, setShortsStatus] = useState<{ state: string; result?: { ok?: boolean; clips?: { index: number; path?: string; error?: string }[]; note?: string; error?: string } } | null>(null);
 
@@ -469,12 +470,14 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
     return { scheduled_time: utc };
   }
 
-  async function submitManualPost(text: string, opts: { publishNow: boolean }) {
+  async function submitManualPost(text: string, opts: { publishNow: boolean; draft?: boolean }) {
     if (!selectedAgent) throw new Error("Select an agent / influencer first.");
     if (!checkedPageIds.length) throw new Error("Pick at least one page.");
     if (!text.trim()) throw new Error("Write some text first.");
-    const { scheduled_time } = scheduleArg();
-    if (!opts.publishNow && scheduled_time === null && !window.confirm("Save as a draft (not scheduled, not published)?")) return null;
+    if (templateId && uploadedUrl) throw new Error("Choose either a template image or your uploaded media, not both.");
+    // Save Draft means draft — a schedule time left in Setup must not
+    // silently turn it into a scheduled post.
+    const { scheduled_time } = opts.draft ? { scheduled_time: null } : scheduleArg();
     const body = {
       agent_id: Number(agentId),
       page_ids: checkedPageIds,
@@ -483,6 +486,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
       media_url: uploadedUrl || undefined,
       scheduled_time,
       publish_now: opts.publishNow,
+      story_share: effectiveStoryShare,
     };
     const res = await apiPostJson<{ posts: CreatedPost[] }>("/manual/typed", body);
     return res;
@@ -491,7 +495,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   async function createTyped(kind: "draft" | "schedule" | "publish") {
     setBusy(true); setErr(null); setDone(null);
     try {
-      const res = await submitManualPost(typedText, { publishNow: kind === "publish" });
+      const res = await submitManualPost(typedText, { publishNow: kind === "publish", draft: kind === "draft" });
       if (res) {
         complete(kind === "schedule"
           ? `Scheduled ${res.posts.length} post(s) for ${scheduledLocal}: ${res.posts.map((p) => `#${p.id}`).join(", ")}.`
@@ -514,6 +518,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
         media_url: uploadedUrl || undefined,
         scheduled_time,
         publish_now: publishNow,
+        story_share: effectiveStoryShare,
       });
       complete(`Approved (quality score ${res.judge.score}/100) — ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id} (${p.post_status})`).join(", ")}.`);
     } catch (e: unknown) { fail(e, "Failed to approve draft"); } finally { setBusy(false); }
@@ -542,8 +547,10 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   async function generateVideo() {
     setBusy(true); setErr(null); setDone(null); setVideoResult(null);
     try {
+      if (!checkedPageIds.length) throw new Error("Pick a Page first — the finished video becomes a draft post for that Page.");
       const res = await apiPostJson<VideoResult>("/manual/ai-video", {
         agent_id: Number(agentId),
+        page_id: checkedPageIds[0],
         prompt: videoPrompt.trim() || undefined,
         url: mode === "video" && linkUrl.trim() ? linkUrl.trim() : undefined,
         video_template: videoTemplate,
@@ -562,8 +569,10 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
     setBusy(true); setErr(null); setDone(null); setVideoResult(null);
     setAiVideoJobId(null); setAiVideoJob(null);
     try {
+      if (!checkedPageIds.length) throw new Error("Pick a Page first — the finished video becomes a draft post for that Page.");
       const res = await apiPostJson<{ job_id: number; status: string }>(`/manual/ai-video/jobs`, {
         agent_id: Number(agentId),
+        page_id: checkedPageIds[0],
         prompt: videoPrompt.trim() || undefined,
         url: mode === "video" && linkUrl.trim() ? linkUrl.trim() : undefined,
         video_template: videoTemplate,
@@ -647,7 +656,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
       const form = new FormData();
       form.append("file", file);
       const res = await fetch("/api/backend/manual/upload", { method: "POST", credentials: "same-origin", body: form, signal: AbortSignal.timeout(120000) });
-      if (!res.ok) throw new Error(`Upload ${res.status}: ${await res.text()}`);
+      if (!res.ok) throw new Error(friendlyApiError(res.status, await res.text()));
       const body = (await res.json()) as { url: string };
       setUploadedUrl(body.url);
       setDone(`Uploaded: ${body.url}`);
@@ -878,6 +887,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
       <p className="mt-1 whitespace-pre-wrap break-words">{text || "(empty)"}</p>
       <p className="mt-2">Pages: {summaryPages}</p>
       <p>Schedule: {summarySchedule}</p>
+      <p>Story: {effectiveStoryShare ? "also share to Story" : "feed only"}</p>
     </div>
   );
 
@@ -914,6 +924,10 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
               </label>
               {pageCheckboxes}
               {scheduleField}
+              <label className="flex min-h-11 items-center gap-2 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-xs text-foreground/70">
+                <input type="checkbox" checked={effectiveStoryShare} onChange={(e) => setStoryShare(e.target.checked)} />
+                Also share to Story (feed post still carries the caption)
+              </label>
             </div>
           ) : null}
 
@@ -1331,6 +1345,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                 <p>Story: {effectiveStoryShare ? "cover also shared to Story" : "feed only"}</p>
                 <p>Pages: {summaryPages}</p>
                 <p>Schedule: {summarySchedule}</p>
+      <p>Story: {effectiveStoryShare ? "also share to Story" : "feed only"}</p>
               </div>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <button type="button" onClick={() => void publishCarousel(false)} disabled={busy || editSlides.length < 2 || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Schedule carousel</button>
@@ -1399,6 +1414,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                   <p>Source: <span className="break-all">{repost.source_url}</span></p>
                   <p>Pages: {summaryPages}</p>
                   <p>Schedule: {summarySchedule}</p>
+      <p>Story: {effectiveStoryShare ? "also share to Story" : "feed only"}</p>
                 </div>
               ) : null}
               <div className="flex flex-col gap-2 sm:flex-row">

@@ -189,8 +189,8 @@ export function TemplatePicker({
     <div className="space-y-2">
       <p className="text-xs text-muted">
         {selected.length
-          ? `${selected.length} template${selected.length === 1 ? "" : "s"} selected. The AI picks from these; leave a family empty for its defaults.`
-          : "Nothing selected — the AI uses the default template for each form."}
+          ? `${selected.length} template${selected.length === 1 ? "" : "s"} selected. Quote/carousel/story picks guide autonomous posts; video/motion picks are Studio templates. Leave a family empty for defaults.`
+          : "Nothing selected — autonomous posts use default quote/carousel/story templates. Video and motion templates are made in Studio."}
       </p>
       {shortcutRow("★ Favourites", favorites)}
       {shortcutRow("Recently used", recent)}
@@ -215,6 +215,9 @@ export function TemplatePicker({
             </button>
             {open ? (
               <div className="space-y-2 px-3 pb-3">
+                {family.id === "video" || family.id === "motion" ? (
+                  <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">Studio template — select it here as a preference, then create the video in Content Studio. Autonomous scheduling does not render this family yet.</p>
+                ) : null}
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"

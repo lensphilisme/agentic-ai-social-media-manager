@@ -245,7 +245,7 @@ class IngestTests(unittest.TestCase):
         by_id = {r["source_id"]: r for r in res["results"]}
         self.assertTrue(by_id[good.id]["ok"])
         self.assertFalse(by_id[bad.id]["ok"])
-        self.assertIn("connection refused", by_id[bad.id]["error"])
+        self.assertIn("could not be fetched", by_id[bad.id]["error"])
         self.assertTrue(by_id[good2.id]["ok"])
 
 

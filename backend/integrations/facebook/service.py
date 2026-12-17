@@ -68,6 +68,30 @@ async def _graph_post_photo_bytes(*, page: Page, image_bytes: bytes, mime_type: 
     return await anyio.to_thread.run_sync(_do)
 
 
+async def _graph_post_video(*, page: Page, video_url: str, caption: str,
+                            video_bytes: bytes | None = None, mime_type: str | None = None) -> dict:
+    """Publish a Page video via Graph /{page}/videos (bytes or file_url)."""
+    import anyio
+    import requests
+
+    encrypted_token = page.access_token
+    access_token = decrypt_token(encrypted_token)
+    version = (settings.facebook_graph_api_version or "v23.0").strip()
+    url = f"https://graph.facebook.com/{version}/{page.page_id}/videos"
+
+    def _do() -> dict:
+        data = {"description": caption, "access_token": access_token}
+        files = None
+        if video_bytes is not None:
+            files = {"source": ("video.mp4", video_bytes, mime_type or "video/mp4")}
+        else:
+            data["file_url"] = video_url
+        resp = requests.post(url, data=data, files=files, timeout=180, allow_redirects=False)
+        return _decode_graph_write(resp, page.id, encrypted_token)
+
+    return await anyio.to_thread.run_sync(_do)
+
+
 async def _graph_upload_photo_unpublished(
     *,
     page: Page,
@@ -167,6 +191,13 @@ class FacebookHybridClient:
             data, mime = self._private_bytes(image_url)
             return await _graph_post_photo_bytes(page=self._page, image_bytes=data, mime_type=mime, caption=caption)
         return await self._mcp.post_image_to_facebook(image_url, caption)
+
+    async def post_video_to_facebook(self, video_url: str, caption: str) -> dict:
+        if _is_local_media_url(video_url):
+            data, mime = self._private_bytes(video_url)
+            return await _graph_post_video(page=self._page, video_url=video_url, caption=caption,
+                                           video_bytes=data, mime_type=mime)
+        return await _graph_post_video(page=self._page, video_url=video_url, caption=caption)
 
     async def post_carousel_to_facebook(self, image_urls: list[str], caption: str) -> dict:
         import anyio

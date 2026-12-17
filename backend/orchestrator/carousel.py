@@ -210,7 +210,7 @@ def build_carousel(
         "; ".join(f"{i + 1}. {h}" for i, (h, _b) in enumerate(parsed)),
         limit=SUMMARY_MAX_CHARS,
     )
-    end_text = f"Comment '{keyword}' and I'll DM you the guide"
+    end_text = "Save this for later."  # keyword DM sending is not wired; never promise it
 
     raw: list[tuple[str, str, str]] = [
         ("cover", hook, ""),

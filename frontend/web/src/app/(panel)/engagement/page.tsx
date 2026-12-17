@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
 import { TopBar } from "@/components/TopBar";
 import { apiGetJson, apiPostJson } from "@/lib/server-api";
 import { EngagementTabs, type EngagementTab } from "./EngagementTabs";
@@ -8,7 +10,7 @@ type AgentRow = { id: number; name: string; page_id: number };
 
 const VALID_TABS: EngagementTab[] = ["queue", "create", "bulk"];
 
-export default async function EngagementPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
+export default async function EngagementPage({ searchParams }: { searchParams: Promise<{ tab?: string; notice?: string; error?: string }> }) {
   const userId = Number(process.env.NEXT_PUBLIC_DEMO_USER_ID || 1);
 
   const [agents, params] = await Promise.all([
@@ -26,8 +28,8 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
     const url = String(formData.get("target_url") || "").trim();
     const label = String(formData.get("target_label") || "").trim();
     const priority = Number(formData.get("priority") || 1);
-    if (!agentId || !url) return;
-    await apiPostJson("/engagement/tasks", {
+    if (!agentId || !url) redirect("/engagement?tab=create&error=" + encodeURIComponent("Pick an agent and enter a target URL."));
+    try { await apiPostJson("/engagement/tasks", {
       user_id: userId,
       agent_id: agentId,
       platform: "facebook",
@@ -35,7 +37,9 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
       target_url: url,
       target_label: label || null,
       priority: [0, 1, 2, 3].includes(priority) ? priority : 1,
-    });
+    }); } catch (e) { redirect("/engagement?tab=create&error=" + encodeURIComponent(e instanceof Error ? e.message : "Could not add the task.")); }
+    revalidatePath("/engagement");
+    redirect("/engagement?tab=queue&notice=" + encodeURIComponent("Task added to the queue."));
   }
 
   async function bulkSchedule(formData: FormData) {
@@ -44,13 +48,13 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
     const urlsRaw = String(formData.get("target_urls") || "");
     const intervalMinutes = Number(formData.get("interval_minutes") || 60);
     const priority = Number(formData.get("bulk_priority") || 1);
-    if (!agentId) return;
+    if (!agentId) redirect("/engagement?tab=bulk&error=" + encodeURIComponent("Pick an agent first."));
     const targetUrls = urlsRaw
       .split(/\r?\n/g)
       .map((l) => l.trim())
       .filter(Boolean);
-    if (!targetUrls.length) return;
-    await apiPostJson("/engagement/tasks/bulk-schedule", {
+    if (!targetUrls.length) redirect("/engagement?tab=bulk&error=" + encodeURIComponent("Enter at least one target URL."));
+    try { await apiPostJson("/engagement/tasks/bulk-schedule", {
       user_id: userId,
       agent_id: agentId,
       platform: "facebook",
@@ -58,7 +62,9 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
       target_urls: targetUrls,
       interval_minutes: intervalMinutes,
       priority: [0, 1, 2, 3].includes(priority) ? priority : 1,
-    });
+    }); } catch (e) { redirect("/engagement?tab=bulk&error=" + encodeURIComponent(e instanceof Error ? e.message : "Could not schedule those tasks.")); }
+    revalidatePath("/engagement");
+    redirect("/engagement?tab=queue&notice=" + encodeURIComponent(`Scheduled ${targetUrls.length} task(s).`));
   }
 
   // One walkthrough per tab. Queue is a client component (priority
@@ -115,7 +121,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
           <label className="block text-xs text-muted">
             Target URL
             <input
-              name="target_url"
+              name="target_url" required type="url"
               className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               placeholder="https://www.facebook.com/..."
             />
@@ -204,7 +210,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
           <label className="block text-xs text-muted">
             Target URLs (one per line)
             <textarea
-              name="target_urls"
+              name="target_urls" required
               rows={8}
               className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               placeholder={"https://www.facebook.com/somepage\nhttps://www.facebook.com/profile.php?id=..."}
@@ -247,6 +253,8 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
         This queue prepares outreach for you to review and execute in Facebook. Group posting is not supported.
       </div>
 
+      {params.notice ? <div className="rounded-xl border border-emerald-300/20 bg-emerald-300/10 p-3 text-sm text-success">{params.notice}</div> : null}
+      {params.error ? <div className="rounded-xl border border-rose-300/20 bg-rose-300/10 p-3 text-sm text-danger">{params.error}</div> : null}
       <EngagementTabs queue={queuePanel} create={createPanel} bulk={bulkPanel} initialTab={initialTab} />
 
       <div className="rounded-2xl border border-stroke bg-surface p-5 text-sm text-foreground/70">

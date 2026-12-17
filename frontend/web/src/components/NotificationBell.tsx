@@ -118,7 +118,7 @@ export function NotificationBell({ zone }: { zone: string }) {
         <div
           role="menu"
           aria-label="Notifications"
-          className="absolute right-0 top-[calc(100%+0.5rem)] z-50 max-h-[70dvh] w-[min(92vw,24rem)] overflow-y-auto rounded-2xl border border-stroke bg-popover p-3 text-left shadow-xl"
+          className="fixed inset-x-4 top-16 z-50 max-h-[70dvh] overflow-y-auto rounded-2xl border border-stroke bg-popover p-3 text-left shadow-xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-[calc(100%+0.5rem)] sm:w-[min(92vw,24rem)]"
         >
           <div className="mb-2 flex items-center justify-between gap-2">
             <h2 className="text-sm font-semibold">

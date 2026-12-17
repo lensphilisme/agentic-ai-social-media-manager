@@ -103,20 +103,26 @@ def forms_for_platform(platform: str) -> list[str]:
     return list(CHANNEL_FORM_MATRIX.get((platform or "").lower(), ["text", "quote_image"]))
 
 
-def pick_template(*, form: str, preferred_templates: list[str] | None) -> str:
+def pick_template(*, form: str, preferred_templates: list[str] | None, seed: str = "") -> str:
     """Pick a template for a form from the influencer's preferences.
 
-    First preferred template that belongs to the form wins; otherwise the
-    per-form default. Text posts need no template ("" is returned).
+    All preferred templates matching the form rotate deterministically
+    by seed (draft text), so multi-select actually varies per post.
+    Otherwise the per-form default. Text posts need no template.
     """
     if form == "text":
         return ""
+    matches = []
     for template_id in (preferred_templates or []):
         template_id = str(template_id)
-        # Wave 4 user styles: user_style:<id>:<base> takes the base's form.
         base = template_id.split(":", 2)[2] if template_id.startswith("user_style:") and template_id.count(":") >= 2 else template_id
-        if TEMPLATE_FORMS.get(base) == form:
-            return template_id
+        if TEMPLATE_FORMS.get(base) == form and template_id not in matches:
+            matches.append(template_id)
+    if matches:
+        if len(matches) == 1 or not seed:
+            return matches[0]
+        import hashlib
+        return matches[int(hashlib.sha256(seed.encode()).hexdigest(), 16) % len(matches)]
     return DEFAULT_TEMPLATE.get(form, "")
 
 
@@ -151,7 +157,7 @@ def adapt_draft(
                     platform=platform,
                     page_id=page_id,
                     form=form,
-                    template_id=pick_template(form=form, preferred_templates=preferred_templates),
+                    template_id=pick_template(form=form, preferred_templates=preferred_templates, seed=text),
                     text=text,
                     series_id=series_id,
                     series_part=series_part,

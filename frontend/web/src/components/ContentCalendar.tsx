@@ -110,10 +110,10 @@ export function ContentCalendar({ zone }: { zone: string }) {
     try {
       assertFutureSchedule(iso);
       await apiPatchJson("/posts/" + item.id, {
-        scheduled_time: iso, post_status: "scheduled", approved: true,
+        scheduled_time: iso, post_status: "scheduled", approved: item.approved,
         expected_revision: item.revision,
       });
-      setNotice(`Post #${item.id} moved to ${formatWhen(iso, zone)} (${zone}).`);
+      setNotice(`Post #${item.id} moved to ${formatWhen(iso, zone)} (${zone}).${item.approved ? "" : " It is still awaiting approval."}`);
       setSelectedId(null);
       await refresh();
     } catch (cause) {

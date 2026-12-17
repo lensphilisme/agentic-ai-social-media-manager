@@ -437,17 +437,13 @@ class AdaptGraphTests(Phase2TestBase):
         result = run_cycle_v2(1, 1, draft_text=GOOD_DRAFT, require_approval=False)
         self.assertEqual(result["status"], "published", result["state"])
         assets = result["state"].get("adapted_assets") or []
-        # facebook: text + quote_image + story; instagram: quote_image + story.
-        self.assertEqual(len(assets), 5)
-        by_platform = {}
-        for a in assets:
-            by_platform.setdefault(a["platform"], set()).add(a["form"])
-        self.assertEqual(by_platform["facebook"], {"text", "quote_image", "story"})
-        self.assertEqual(by_platform["instagram"], {"quote_image", "story"})
+        # One primary feed post per Page (acceptance fix: no triple-post);
+        # story form rides story_share on the same post.
+        self.assertEqual(len(assets), 2)
+        self.assertEqual({a["platform"] for a in assets}, {"facebook", "instagram"})
         with self.sessions() as db:
-            self.assertEqual(db.query(ChannelAsset).filter(ChannelAsset.agent_id == 1).count(), 5)
-            # 1 publish text post + 4 adapt posts (fb text links to the publish post).
-            self.assertEqual(db.query(Post).filter(Post.agent_id == 1).count(), 5)
+            self.assertEqual(db.query(ChannelAsset).filter(ChannelAsset.agent_id == 1).count(), 2)
+            self.assertEqual(db.query(Post).filter(Post.agent_id == 1).count(), 2)
             image_assets = db.query(ChannelAsset).filter(
                 ChannelAsset.agent_id == 1, ChannelAsset.form.in_(["quote_image", "story"])
             ).all()
@@ -471,7 +467,7 @@ class AdaptGraphTests(Phase2TestBase):
             self.assertTrue(all(a.series_id == series_id for a in assets))
             parts = sorted({a.series_part for a in assets if a.series_part})
             self.assertEqual(parts, list(range(1, max(parts) + 1)))
-            texts = {a.text for a in assets if a.form == "text"}
+            texts = {a.text for a in assets}
             self.assertTrue(any(t.startswith("Part 1 of") for t in texts))
 
 

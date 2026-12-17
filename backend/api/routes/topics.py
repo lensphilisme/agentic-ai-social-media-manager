@@ -17,12 +17,13 @@ from backend.api.schemas.topic import (
     TopicResponse,
     TopicSourceCreateRequest,
     TopicSourceResponse,
+    TopicSourceUpdateRequest,
 )
 from backend.db.session import get_db
 from backend.models.agent import Agent
 from backend.models.topic import Topic
 from backend.models.topic_source import TopicSource
-from backend.topics.rss import ingest_rss_for_source
+from backend.topics.rss import feed_error_message, ingest_rss_for_source
 from backend.topics.urls import FeedUrlError, feed_url_key, normalize_feed_url
 
 router = APIRouter()
@@ -54,6 +55,10 @@ def _source_response(src: TopicSource) -> TopicSourceResponse:
         id=src.id, agent_id=src.agent_id, kind=src.kind,
         config=src.config or {}, enabled=bool(src.enabled),
         created_at=src.created_at,
+        last_success_at=getattr(src, "last_success_at", None),
+        last_error=getattr(src, "last_error", None),
+        consecutive_failures=int(getattr(src, "consecutive_failures", 0) or 0),
+        next_retry_at=getattr(src, "next_retry_at", None),
     )
 
 
@@ -168,17 +173,26 @@ def discover_rss(payload: DiscoverRssRequest) -> DiscoverRssResponse:
 @router.get("/sources", response_model=list[TopicSourceResponse])
 def list_sources(agent_id: int, db: Session = Depends(get_db)) -> list[TopicSourceResponse]:
     rows = db.query(TopicSource).filter(TopicSource.agent_id == agent_id).order_by(TopicSource.id.desc()).all()
-    return [
-        TopicSourceResponse(
-            id=s.id,
-            agent_id=s.agent_id,
-            kind=s.kind,
-            config=s.config or {},
-            enabled=bool(s.enabled),
-            created_at=s.created_at,
-        )
-        for s in rows
-    ]
+    return [_source_response(s) for s in rows]
+
+
+@router.patch("/sources/{source_id}", response_model=TopicSourceResponse)
+def update_source(source_id: int, payload: TopicSourceUpdateRequest, agent_id: int | None = None, db: Session = Depends(get_db)) -> TopicSourceResponse:
+    q = db.query(TopicSource).filter(TopicSource.id == source_id)
+    if agent_id is not None:
+        q = q.filter(TopicSource.agent_id == agent_id)
+    row = q.first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Source not found")
+    row.enabled = bool(payload.enabled)
+    if row.enabled:
+        # Re-enabling is the user's explicit retry: clear backoff/failures.
+        row.consecutive_failures = 0
+        row.next_retry_at = None
+        row.last_error = None
+    db.commit()
+    db.refresh(row)
+    return _source_response(row)
 
 
 @router.delete("/sources/{source_id}")
@@ -260,7 +274,7 @@ def ingest_rss(agent_id: int | None = None, db: Session = Depends(get_db)) -> di
     for s in sources:
         url = str((s.config or {}).get("url") or "")
         try:
-            inserted = ingest_rss_for_source(db=db, source=s, max_items=40)
+            inserted = ingest_rss_for_source(db=db, source=s, max_items=40, force=True)
         except Exception as exc:  # per-feed error state, keep going
             db.rollback()
             results.append({"source_id": s.id, "url": url, "ok": False,
@@ -275,7 +289,7 @@ def ingest_rss(agent_id: int | None = None, db: Session = Depends(get_db)) -> di
 
 
 def _feed_error_message(exc: Exception) -> str:
-    return safe_error_message(exc, "That feed could not be fetched. Check the link and try again.")
+    return feed_error_message(exc)
 
 
 @router.delete("/{topic_id}")

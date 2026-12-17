@@ -153,7 +153,7 @@ def check_keyword_reply_ready(db: Session, *, agent: Agent) -> tuple[bool, str]:
             "no selected Facebook/Instagram Page with an access token — "
             "connect a Business/Creator account to a Facebook Page first"
         )
-    return True, (
+    return False, (
         "Page + token present, but no live DM sender is wired in this "
         "build: Instagram Messages access ('Allow access to messages') "
         "must be ON and a platform DM sender must be connected before "

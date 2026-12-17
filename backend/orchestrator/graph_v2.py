@@ -356,6 +356,9 @@ def publish_node(state: OrchestratorState) -> OrchestratorState:
         # P2 screenshot-repost mode: the 1-in-5 frequency guard runs here
         # (after the judge + approval gate, before anything is created).
         # A blocked repost is held, never published.
+        if state.get("media_kind") == "carousel" and state.get("carousel_slides"):
+            state["publish_decision"] = "queued by carousel adapt (one post per selected Page)"
+            return _steps(state, "publish: carousel — adapt creates the Page posts")
         content_type = "text"
         if state.get("screenshot_url"):
             from backend.orchestrator.screenshot_repost import (
@@ -375,7 +378,7 @@ def publish_node(state: OrchestratorState) -> OrchestratorState:
             page_id=agent.page_id,
             content=state.get("draft_text") or "",
             content_type=content_type,
-            post_status="scheduled",
+            post_status="queued",
             approved=True,
             approved_at=_utcnow(),
         )
@@ -383,12 +386,8 @@ def publish_node(state: OrchestratorState) -> OrchestratorState:
         db.commit()
         db.refresh(post)
         state["post_id"] = post.id
-        # Phase 1: no platform call. The row is queued/scheduled; the
-        # existing Facebook publishing path (Phase 2) picks it up.
-        state["publish_decision"] = (
-            "scheduled (Phase 1: no platform call — publishing to Facebook is Phase 2)"
-        )
-        return _steps(state, f"publish: Post {post.id} created (scheduled, approved)")
+        state["publish_decision"] = "queued for the next publishing tick"
+        return _steps(state, f"publish: Post {post.id} created (queued, approved)")
     finally:
         db.close()
 
@@ -455,8 +454,17 @@ def _screenshot_adapt_node(state: OrchestratorState, db, agent, pages: list[dict
     if not specs:
         return _steps(state, "adapt: screenshot — no selected channel accepts image posts or stories")
     created: list[dict] = []
+    feed_posts: dict[int, object] = {}
     for spec in specs:
         try:
+            if spec.form == "story":
+                # Story rides on the feed post (story_share), never a
+                # second post with the same content.
+                post = feed_posts.get(spec.page_id)
+                if post is not None and getattr(agent, "story_enabled", False):
+                    post.story_share = True
+                    db.commit()
+                continue
             if spec.form == "quote_image" and spec.page_id == agent.page_id and state.get("post_id"):
                 post = db.get(Post, state["post_id"])
                 post.media_url = preview_url
@@ -469,12 +477,13 @@ def _screenshot_adapt_node(state: OrchestratorState, db, agent, pages: list[dict
                     content_type=SCREENSHOT_CONTENT_TYPE,
                     media_url=preview_url,
                     media_urls=[preview_url],
-                    post_status="scheduled",
+                    post_status="queued",
                     approved=True,
                     approved_at=_utcnow(),
                 )
                 db.add(post)
                 db.flush()
+            feed_posts[spec.page_id] = post
             asset = ChannelAsset(
                 user_id=agent.user_id,
                 agent_id=agent.id,
@@ -487,7 +496,7 @@ def _screenshot_adapt_node(state: OrchestratorState, db, agent, pages: list[dict
                 text=spec.text,
                 source="screenshot",
                 source_url=url,
-                status="scheduled",
+                status="queued",
             )
             db.add(asset)
             db.commit()
@@ -610,7 +619,7 @@ def adapt_node(state: OrchestratorState) -> OrchestratorState:
                         content=state.get("draft_text") or "",
                         content_type="carousel",
                         media_urls=media_paths,
-                        post_status="scheduled", approved=True,
+                        post_status="queued", approved=True,
                         approved_at=_utcnow(),
                     )
                     db.add(post)
@@ -622,7 +631,7 @@ def adapt_node(state: OrchestratorState) -> OrchestratorState:
                             page_id=page_id, form="quote_image",
                             template_id=spec.template_id or None,
                             media_path=media_path, text=spec.text,
-                            source="carousel", status="scheduled",
+                            source="carousel", status="queued",
                         )
                         db.add(asset)
                     db.commit()
@@ -667,42 +676,67 @@ def adapt_node(state: OrchestratorState) -> OrchestratorState:
         # default and falls back to the persona handle.
         style_kwargs = style_kwargs_for_agent(agent)
         created: list[dict] = []
-        for idx, spec in enumerate(specs):
+        # One primary feed post per Page (per series part). Quote/story
+        # forms are variants of that post, not extra posts with the same
+        # text: a preferred quote template becomes the feed image and a
+        # story form becomes story_share on the same row.
+        from datetime import timedelta
+
+        from backend.orchestrator.adapt import TEMPLATE_FORMS
+
+        wants_quote = any(TEMPLATE_FORMS.get(str(t).split(":")[-1]) == "quote_image" for t in preferred)
+        groups: dict[tuple[int, int | None], list] = {}
+        for spec in specs:
+            groups.setdefault((spec.page_id, spec.series_part), []).append(spec)
+        for (page_id, series_part), group in groups.items():
+            primary = next((x for x in group if x.form == "quote_image"), None) if wants_quote else None
+            if primary is None:
+                primary = next((x for x in group if x.form == "text"), group[0])
+            story_spec = next((x for x in group if x.form == "story"), None)
             try:
                 media_path: str | None = None
-                if spec.form in {"quote_image", "story"}:
-                    # Wave 4: a user_style:<id>:<base> preference renders the
-                    # base template with the owner's saved colours (foreign
-                    # or deleted styles fall back to the plain base).
+                if primary.form in {"quote_image", "story"}:
                     from backend.wave4 import resolve_render_style
 
                     base_template, user_style_kwargs = resolve_render_style(
                         db, user_id=agent.user_id,
-                        template_id=spec.template_id or "quote")
+                        template_id=primary.template_id or "quote")
                     result = render_template(
                         base_template,
-                        text=spec.text,
+                        text=primary.text,
                         display_name=agent.name,
                         handle=(getattr(agent, "persona", None) or {}).get("username") or f"@{agent.name}",
                         **{**style_kwargs, **user_style_kwargs},
                     )
-                    media_path = f"{run_dir}/{spec.platform}-{spec.page_id}-{spec.form}-{idx}.png"
+                    media_path = f"{run_dir}/{primary.platform}-{primary.page_id}-{primary.form}.png"
                     with open(media_path, "wb") as fh:
                         fh.write(result.png_bytes)
-                # The publish node already created the text Post for the
-                # primary page — link the asset to it instead of duplicating.
-                if spec.form == "text" and spec.page_id == agent.page_id and state.get("post_id"):
+                part = int(series_part or 1)
+                scheduled_time = _utcnow() + timedelta(hours=6 * (part - 1)) if part > 1 else None
+                status = "scheduled" if scheduled_time else "queued"
+                story_share = bool(story_spec and getattr(agent, "story_enabled", False))
+                if page_id == agent.page_id and part == 1 and state.get("post_id"):
                     post = db.get(Post, state["post_id"])
+                    post.content = primary.text
+                    post.content_type = primary.form
+                    post.media_urls = [media_path] if media_path else []
+                    post.media_url = media_path
+                    post.post_status = status
+                    post.scheduled_time = scheduled_time
+                    post.story_share = story_share
                 else:
                     post = Post(
                         agent_id=agent.id,
-                        page_id=spec.page_id,
-                        content=spec.text,
-                        content_type=spec.form,
+                        page_id=page_id,
+                        content=primary.text,
+                        content_type=primary.form,
+                        media_url=media_path,
                         media_urls=[media_path] if media_path else [],
-                        post_status="scheduled",
+                        post_status=status,
+                        scheduled_time=scheduled_time,
                         approved=True,
                         approved_at=_utcnow(),
+                        story_share=story_share,
                     )
                     db.add(post)
                     db.flush()
@@ -710,32 +744,33 @@ def adapt_node(state: OrchestratorState) -> OrchestratorState:
                     user_id=agent.user_id,
                     agent_id=agent.id,
                     post_id=post.id if post else None,
-                    platform=spec.platform,
-                    page_id=spec.page_id,
-                    form=spec.form,
-                    template_id=spec.template_id or None,
+                    platform=primary.platform,
+                    page_id=page_id,
+                    form=primary.form,
+                    template_id=primary.template_id or None,
                     media_path=media_path,
-                    text=spec.text,
-                    series_id=spec.series_id,
-                    series_part=spec.series_part,
-                    series_total=spec.series_total,
+                    text=primary.text,
+                    series_id=primary.series_id,
+                    series_part=primary.series_part,
+                    series_total=primary.series_total,
                     source="draft",
-                    status="scheduled",
+                    status=status,
                 )
                 db.add(asset)
                 db.commit()
                 created.append(
                     {
-                        "platform": spec.platform, "page_id": spec.page_id,
-                        "form": spec.form, "template_id": spec.template_id,
+                        "platform": primary.platform, "page_id": page_id,
+                        "form": primary.form, "template_id": primary.template_id,
                         "post_id": post.id if post else None,
                         "media_path": media_path,
-                        "series_id": spec.series_id, "series_part": spec.series_part,
+                        "series_id": primary.series_id, "series_part": primary.series_part,
+                        "story_share": story_share,
                     }
                 )
-            except Exception as exc:  # one bad asset must not fail the run
+            except Exception as exc:  # one bad page must not fail the run
                 db.rollback()
-                state = _errors(state, f"adapt: {spec.platform}/{spec.form} failed: {exc}")
+                state = _errors(state, f"adapt: {primary.platform}/{primary.form} failed: {exc}")
         state["adapted_assets"] = created
         return _steps(state, f"adapt: {len(created)} asset(s) across {len(pages)} page(s)")
     finally:
@@ -910,6 +945,8 @@ def _derive_status(state: dict, *, interrupted: bool, error: str | None = None) 
         return "failed"
     if interrupted:
         return "awaiting_approval"
+    if str(state.get("publish_decision") or "").startswith("queued by carousel"):
+        return "queued"
     if state.get("post_id"):
         return "published"
     if state.get("errors"):

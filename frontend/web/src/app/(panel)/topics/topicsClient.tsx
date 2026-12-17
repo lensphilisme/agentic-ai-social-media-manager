@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { apiDeleteJson, apiGetJson, apiPostJson } from "@/lib/api";
+import { apiDeleteJson, apiGetJson, apiPatchJson, apiPostJson } from "@/lib/api";
 import { SectionTabs } from "@/components/SectionTabs";
 
 type AgentRow = { id: number; name: string; page_id: number };
-type TopicSource = { id: number; agent_id: number; kind: string; config: Record<string, unknown>; enabled: boolean; created_at: string };
+type TopicSource = { id: number; agent_id: number; kind: string; config: Record<string, unknown>; enabled: boolean; created_at: string; last_success_at?: string | null; last_error?: string | null; consecutive_failures?: number; next_retry_at?: string | null };
 type Topic = { id: number; agent_id: number; title: string; url?: string | null; status: string; published_at?: string | null; created_at: string };
 type RssBulkResult = { input_url: string; status: "created" | "duplicate" | "error"; url?: string | null; source_id?: number | null; error?: string | null };
 type RssIngestResult = { source_id: number; url: string; ok: boolean; inserted: number; error?: string | null };
@@ -212,6 +212,17 @@ export function TopicsClient() {
     }
   }
 
+  async function toggleSource(source: TopicSource) {
+    if (!agentId) return;
+    setLoading(true); setErr(null);
+    try {
+      await apiPatchJson(`/topics/sources/${source.id}?agent_id=${agentId}`, { enabled: !source.enabled });
+      await refresh();
+    } catch (e: unknown) {
+      setErr(e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : "Failed to update source");
+    } finally { setLoading(false); }
+  }
+
   async function seedTopics() {
     if (!agentId) return;
     setLoading(true);
@@ -222,6 +233,7 @@ export function TopicsClient() {
         .map((s) => s.trim())
         .filter(Boolean);
       await apiPostJson("/topics/seed", { agent_id: Number(agentId), topics: items });
+      setSeedText("");
       await refresh();
     } catch (e: unknown) {
       const msg =
@@ -267,7 +279,7 @@ export function TopicsClient() {
             Agent
             <select
               value={agentId}
-              onChange={(e) => setAgentId(e.target.value)}
+              onChange={(e) => { setAgentId(e.target.value); setSelected({}); setIngestResults([]); setErr(null); }}
               className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
             >
               {agents.map((a) => (
@@ -288,6 +300,7 @@ export function TopicsClient() {
           {/* One job at a time: seed, RSS, or sources — previously all three
               boxes stacked into one long column. */}
           <SectionTabs
+            keepMounted
             defaultTab="seed"
             tabs={[
               {
@@ -421,7 +434,12 @@ export function TopicsClient() {
                           ) : (
                             <div className="mt-1 text-xs text-muted">No URL</div>
                           )}
+                          {s.last_error ? <div className="mt-1 text-xs text-danger">{s.last_error}{s.consecutive_failures ? ` (${s.consecutive_failures} failed attempt${s.consecutive_failures === 1 ? "" : "s"})` : ""}</div> : null}
+                          {!s.enabled && s.consecutive_failures ? <div className="mt-1 text-xs text-warning">Auto-disabled after repeated failures. Re-enable to retry.</div> : null}
+                          {s.enabled && s.next_retry_at ? <div className="mt-1 text-xs text-muted-2">Next automatic retry: {new Date(s.next_retry_at).toLocaleString()}</div> : null}
+                          {s.last_success_at ? <div className="mt-1 text-xs text-muted-2">Last successful ingest: {new Date(s.last_success_at).toLocaleString()}</div> : null}
                         </div>
+                        <button type="button" onClick={() => void toggleSource(s)} disabled={loading || !agentId} className="min-h-11 shrink-0 rounded-lg border border-stroke bg-surface px-3 py-2 text-xs text-foreground/75 hover:bg-surface-2 disabled:opacity-60">{s.enabled ? "Disable" : "Enable"}</button>
                         <button
                           type="button"
                           onClick={() => deleteSource(s.id)}

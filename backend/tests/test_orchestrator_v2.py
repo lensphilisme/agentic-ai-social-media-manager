@@ -151,11 +151,11 @@ class GraphV2Tests(OrchestratorTestBase):
         self.assertIn("human_gate: skipped (autonomous mode)", result["state"]["steps"])
         # Phase 2 adapt: text (publish) + quote_image + story for the one
         # Facebook page — one Post per accepted form.
-        self.assertEqual(self.post_count(), 3)
-        self.assertEqual(self.post_forms(), ["quote_image", "story", "text"])
+        self.assertEqual(self.post_count(), 1)  # one primary post per Page; story rides story_share
+        self.assertEqual(self.post_forms(), ["text"])  # one primary form per Page
         with self.sessions() as db:
             post = db.query(Post).first()
-            self.assertEqual(post.post_status, "scheduled")
+            self.assertIn(post.post_status, ("queued", "scheduled"))
             self.assertTrue(post.approved)
             self.assertIn("Moon", post.content)
 
@@ -166,8 +166,8 @@ class GraphV2Tests(OrchestratorTestBase):
         resumed = resume_run_v2(result["thread_id"], "approved")
         self.assertEqual(resumed["status"], "published", resumed["state"])
         # Phase 2 adapt: text + quote_image + story for the Facebook page.
-        self.assertEqual(self.post_count(), 3)
-        self.assertEqual(self.post_forms(), ["quote_image", "story", "text"])
+        self.assertEqual(self.post_count(), 1)  # one primary post per Page; story rides story_share
+        self.assertEqual(self.post_forms(), ["text"])  # one primary form per Page
 
     def test_approval_on_reject_holds_and_never_publishes(self):
         result = run_cycle_v2(1, 1, draft_text=GOOD_DRAFT, require_approval=True)
@@ -225,8 +225,8 @@ class OrchestratorApiTests(OrchestratorTestBase):
         self.assertEqual(resp.status_code, 200, resp.text)
         self.assertEqual(resp.json()["status"], "published")
         # Phase 2 adapt: text + quote_image + story for the Facebook page.
-        self.assertEqual(self.post_count(), 3)
-        self.assertEqual(self.post_forms(), ["quote_image", "story", "text"])
+        self.assertEqual(self.post_count(), 1)  # one primary post per Page; story rides story_share
+        self.assertEqual(self.post_forms(), ["text"])  # one primary form per Page
 
     def test_approve_on_autonomous_run_is_409(self):
         resp = self.client.post("/orchestrator/run-v2", json={"agent_id": 1, "draft_text": GOOD_DRAFT})

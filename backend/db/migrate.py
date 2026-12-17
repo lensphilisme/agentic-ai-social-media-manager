@@ -76,6 +76,10 @@ def run_migrations() -> None:
                   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )"""))
             _sqlite_add_column_if_missing(conn, "topics", "claimed_at", "TIMESTAMP")
+            _sqlite_add_column_if_missing(conn, "topic_sources", "last_success_at", "TIMESTAMP")
+            _sqlite_add_column_if_missing(conn, "topic_sources", "last_error", "TEXT")
+            _sqlite_add_column_if_missing(conn, "topic_sources", "consecutive_failures", "INTEGER NOT NULL DEFAULT 0")
+            _sqlite_add_column_if_missing(conn, "topic_sources", "next_retry_at", "TIMESTAMP")
             _sqlite_add_column_if_missing(conn, "jobs", "dispatched_at", "TIMESTAMP")
 
             # pages: Instagram account linked via Facebook Login discovery
@@ -215,6 +219,10 @@ def run_migrations() -> None:
         """,
         "CREATE INDEX IF NOT EXISTS idx_user_ai_settings_user_id ON user_ai_settings(user_id);",
         "ALTER TABLE topics ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;",
+        "ALTER TABLE topic_sources ADD COLUMN IF NOT EXISTS last_success_at TIMESTAMPTZ;",
+        "ALTER TABLE topic_sources ADD COLUMN IF NOT EXISTS last_error TEXT;",
+        "ALTER TABLE topic_sources ADD COLUMN IF NOT EXISTS consecutive_failures INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE topic_sources ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ;",
         "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS dispatched_at TIMESTAMPTZ;",
         "CREATE TABLE IF NOT EXISTS app_settings (key VARCHAR(128) PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());",
         # Pages: avoid duplicate connections per user/platform/page_id

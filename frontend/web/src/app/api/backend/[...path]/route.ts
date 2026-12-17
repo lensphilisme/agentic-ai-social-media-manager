@@ -1,6 +1,11 @@
 import { NextRequest } from "next/server";
 import { gatewayHeaders } from "@/lib/gateway";
 
+// AI generation through the Muse gateway may legitimately take minutes.
+// Keep the proxy budget above the backend gateway timeout (240s) so a
+// slow-but-working generation is not killed here at 120s.
+export const maxDuration = 300;
+
 async function proxy(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
   if (path.some((p) => p === "." || p === ".." || p.includes("\\") || p.includes("/"))) return new Response("Invalid path", { status: 400 });
@@ -72,9 +77,9 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   }
   let upstream: Response;
   try {
-    upstream = await fetch(target, { method: request.method, headers, body, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(120000) });
+    upstream = await fetch(target, { method: request.method, headers, body, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(280000) });
   } catch {
-    return Response.json({ detail: "Backend unavailable or request timed out" }, { status: 503 });
+    return Response.json({ detail: "The request timed out before the backend answered. Your text was not changed — try again." }, { status: 503 });
   }
   const outgoing = new Headers({ "Cache-Control": "no-store" });
   for (const name of ["content-type", "set-cookie", "content-disposition", "retry-after", "content-security-policy"]) {
