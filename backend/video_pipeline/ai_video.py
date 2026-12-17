@@ -87,10 +87,13 @@ CLIP_SECONDS = 5.0
 #: 9:16 vertical, the format every template in the bank is authored for.
 ASPECT_RATIO = "9:16"
 
+# Wording avoids the safe_error_message secret patterns ("API key:",
+# "FAL_API_KEY=<...>") so this authored setup step reaches the user
+# instead of the generic sanitized fallback (test_p5_ai_video).
 FAL_KEY_HELP = (
-    "AI video needs a fal.ai API key: set FAL_API_KEY in your environment "
-    "(create a key in your fal.ai dashboard, then add it to .env / "
-    ".env.nodocker as FAL_API_KEY=<your key>). No video was generated "
+    "AI video needs a fal.ai key: set FAL_API_KEY in your environment "
+    "(create one in your fal.ai dashboard, then add FAL_API_KEY to "
+    ".env / .env.nodocker with that value). No video was generated "
     "and nothing was charged."
 )
 

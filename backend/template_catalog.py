@@ -158,8 +158,13 @@ def all_template_ids() -> set[str]:
 
 
 def unknown_template_ids(selected: list[str]) -> list[str]:
+    from backend.wave4 import parse_user_style_id
+
     known = all_template_ids()
-    return [t for t in selected if t not in known]
+    # user_style:<id>:<base> ids are validated structurally here; ownership
+    # is enforced when the style is listed/rendered (another user's style
+    # resolves to the plain base template, never their colours).
+    return [t for t in selected if t not in known and parse_user_style_id(str(t)) is None]
 
 
 def derive_compat(selected: list[str]) -> tuple[dict, str | None]:

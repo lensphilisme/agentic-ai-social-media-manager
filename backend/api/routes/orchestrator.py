@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import HTTPException, Request, APIRouter
+from backend.errors import safe_error_message
 from pydantic import BaseModel, Field
 
 from backend.db.session import SessionLocal
@@ -66,7 +67,7 @@ def _resume(thread_id: str, user_id: int, decision: str) -> dict:
         result = resume_run_v2(thread_id, decision)
     except ValueError as exc:
         # Not awaiting approval (e.g. autonomous mode) -> 409.
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     return {"thread_id": result["thread_id"], "run_id": result["run_id"], "status": result["status"]}
 
 
@@ -111,7 +112,7 @@ def run_v2(payload: RunRequest, request: Request) -> dict:
             niche=payload.niche,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     return {
         "thread_id": result["thread_id"],
         "run_id": result["run_id"],

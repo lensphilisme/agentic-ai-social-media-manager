@@ -80,6 +80,11 @@ class Agent(Base):
     engagement_style: Mapped[str] = mapped_column(String(255), default="", nullable=False)
 
     auto_reply_enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+    # Wave 3B auto-reply rules (categories/keywords/min_confidence/
+    # quiet_hours/max_per_hour). {} = rules OFF (the default): auto-send
+    # needs auto_reply_enabled AND rules.enabled. See
+    # backend/engagement/comment_intelligence/auto_reply.py.
+    auto_reply_rules: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     max_replies_per_hour: Mapped[int] = mapped_column(Integer, default=15, nullable=False)
 
     autolike_enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
@@ -108,6 +113,11 @@ class Agent(Base):
     story_delay_seconds: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
     # Render template for story snapshot when we need to generate one (twitter_light/twitter_dark/text_only).
     story_template: Mapped[str] = mapped_column(String(50), default="twitter_dark", nullable=False)
+    # Instagram cross-post toggle. New agents default ON; rows that existed
+    # before this column migrate as NULL = not yet chosen, and publishing
+    # treats NULL as OFF until the user explicitly turns it on (an explicit
+    # guardrails {"instagram_crosspost": true} also counts as opted in).
+    instagram_crosspost_enabled: Mapped[bool | None] = mapped_column(default=True, nullable=True)
 
     # Recently used headlines cache (for multi-feed/topic linking)
     # Stored as a small list of objects:

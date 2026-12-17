@@ -8,6 +8,9 @@ from backend.api.routes.pages import router as pages_router
 from backend.api.routes.agents import router as agents_router
 from backend.api.routes.posts import router as posts_router
 from backend.api.routes.posts_list import router as posts_list_router
+from backend.api.routes.posts_bulk import router as posts_bulk_router
+from backend.api.routes.calendar import router as calendar_router
+from backend.api.routes.notifications import router as notifications_router
 from backend.api.routes.content import router as content_router
 from backend.api.routes.images import router as images_router
 from backend.api.routes.media import router as media_router
@@ -32,6 +35,7 @@ from backend.api.routes.video import router as video_router
 from backend.api.routes.stability import router as stability_router
 from backend.api.routes.facebook_probe import router as facebook_probe_router
 from backend.api.routes.account import router as account_router
+from backend.api.routes.ai_settings import router as ai_settings_router
 from backend.api.routes.jobs import router as jobs_router
 from backend.api.routes.operations import router as operations_router
 from backend.api.routes.private_media import router as private_media_router
@@ -39,11 +43,15 @@ from backend.api.routes.learning import router as learning_router
 from backend.api.routes.pacing import router as pacing_router
 from backend.api.routes.ab import router as ab_router
 from backend.api.routes.niches import router as niches_router
+from backend.api.routes.workspace import router as workspace_router
+from backend.api.routes.ideas import router as ideas_router
+from backend.api.routes.wave4 import search_router, health_router as agent_health_router, evergreen_router
 from backend.api.routes.gateway import app_router as gateway_app_router
 from backend.security.quotas import guard_legacy_generation
 
 api_router = APIRouter(dependencies=[Depends(require_user)])
 api_router.include_router(account_router, prefix="/account", tags=["account"])
+api_router.include_router(ai_settings_router, prefix="/account/ai-settings", tags=["account"])
 api_router.include_router(gateway_app_router, prefix="/gateway", tags=["gateway"])
 api_router.include_router(jobs_router, prefix="/jobs", tags=["jobs"])
 api_router.include_router(operations_router, prefix="/operations", tags=["operations"])
@@ -56,6 +64,9 @@ api_router.include_router(templates_router, prefix="/templates", tags=["template
 api_router.include_router(motion_router, prefix="/templates", tags=["templates"])
 api_router.include_router(posts_router, prefix="/posts", tags=["posts"])
 api_router.include_router(posts_list_router, prefix="/posts", tags=["posts"])
+api_router.include_router(posts_bulk_router, prefix="/posts", tags=["posts"])
+api_router.include_router(calendar_router, prefix="/calendar", tags=["calendar"])
+api_router.include_router(notifications_router, prefix="/notifications", tags=["notifications"])
 api_router.include_router(content_router, prefix="/content", tags=["content"])
 api_router.include_router(images_router, prefix="/images", tags=["images"], dependencies=[Depends(guard_legacy_generation)])
 api_router.include_router(media_router, prefix="/media", tags=["media"])
@@ -80,3 +91,8 @@ api_router.include_router(learning_router, prefix="/learning", tags=["learning l
 api_router.include_router(pacing_router, prefix="/pacing", tags=["learning loop"])
 api_router.include_router(ab_router, prefix="/ab", tags=["learning loop"])
 api_router.include_router(niches_router, prefix="/niches", tags=["niche bank"])
+api_router.include_router(workspace_router, prefix="/workspace", tags=["workspace"])
+api_router.include_router(ideas_router, prefix="/ideas", tags=["ideas"])
+api_router.include_router(search_router, prefix="/search", tags=["search"])
+api_router.include_router(agent_health_router, prefix="/agent-health", tags=["agents"])
+api_router.include_router(evergreen_router, prefix="/evergreen", tags=["evergreen"])

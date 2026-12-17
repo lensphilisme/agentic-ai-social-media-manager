@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from backend.api.schemas.agent import AgentCreateRequest, AgentResponse, AgentUpdateRequest
+from backend.validation import unwrap_query_default
 from backend.api.schemas.activity import AgentActivityItem
 from backend.db.session import get_db
 from backend.models.agent import Agent
@@ -73,11 +74,12 @@ def create_agent(payload: AgentCreateRequest, db: Session = Depends(get_db)) -> 
         pin_enabled=payload.pin_enabled,
         pin_min_like_count=payload.pin_min_like_count,
         pin_top_n=payload.pin_top_n,
-        guardrails={"preview_mode": False, **payload.guardrails},
+        guardrails={"preview_mode": False, **payload.guardrails},  # one default: autonomous
         template_mix=payload.template_mix,
         preferred_templates=preferred,
         quote_template_mix=quote_mix,
         story_enabled=bool(getattr(payload, "story_enabled", False)),
+        instagram_crosspost_enabled=bool(getattr(payload, "instagram_crosspost_enabled", True)),
         story_share_all_posts=bool(getattr(payload, "story_share_all_posts", False)),
         story_delay_seconds=int(payload.story_delay_seconds if getattr(payload, "story_delay_seconds", None) is not None else 20),
         story_template=story_template,
@@ -126,6 +128,7 @@ def create_agent(payload: AgentCreateRequest, db: Session = Depends(get_db)) -> 
         template_mix=agent.template_mix or {},
         quote_template_mix=getattr(agent, "quote_template_mix", None) or {},
         story_enabled=bool(getattr(agent, "story_enabled", False)),
+        instagram_crosspost_enabled=getattr(agent, "instagram_crosspost_enabled", None),
         story_share_all_posts=bool(getattr(agent, "story_share_all_posts", False)),
         story_delay_seconds=int(getattr(agent, "story_delay_seconds", 20) if getattr(agent, "story_delay_seconds", None) is not None else 20),
         story_template=str(getattr(agent, "story_template", "twitter_dark") or "twitter_dark"),
@@ -172,6 +175,7 @@ def list_agents(user_id: int, db: Session = Depends(get_db)) -> list[AgentRespon
             template_mix=a.template_mix or {},
             quote_template_mix=getattr(a, "quote_template_mix", None) or {},
             story_enabled=bool(getattr(a, "story_enabled", False)),
+            instagram_crosspost_enabled=getattr(a, "instagram_crosspost_enabled", None),
             story_share_all_posts=bool(getattr(a, "story_share_all_posts", False)),
             story_delay_seconds=int(getattr(a, "story_delay_seconds", 20) if getattr(a, "story_delay_seconds", None) is not None else 20),
             story_template=str(getattr(a, "story_template", "twitter_dark") or "twitter_dark"),
@@ -184,12 +188,13 @@ def list_agents(user_id: int, db: Session = Depends(get_db)) -> list[AgentRespon
 
 
 @router.get("/{agent_id}/activity", response_model=list[AgentActivityItem])
-def agent_activity(agent_id: int, limit: int = 50, db: Session = Depends(get_db)) -> list[AgentActivityItem]:
+def agent_activity(agent_id: int, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=100000), db: Session = Depends(get_db)) -> list[AgentActivityItem]:
+    limit, offset = unwrap_query_default(limit), unwrap_query_default(offset)
     rows = (
         db.query(AgentActionLog)
         .filter(AgentActionLog.agent_id == agent_id)
         .order_by(AgentActionLog.id.desc())
-        .limit(min(int(limit or 50), 200))
+        .offset(offset).limit(limit)
         .all()
     )
     return [
@@ -223,8 +228,9 @@ def update_agent(agent_id: int, payload: AgentUpdateRequest, db: Session = Depen
         usable = [p for p in effective_pages if p.platform == 'facebook' and not p.credential_issue_at]
         if not owner or owner.daily_text_limit <= 0 or not usable:
             raise HTTPException(400, "Complete Page connection and daily generation limits before starting")
-        if not any((settings.openai_api_key, settings.anthropic_api_key, settings.gemini_api_key)):
-            raise HTTPException(409, 'Configure a text generation provider before starting the agent')
+        from backend.user_ai import provider_configured
+        if not provider_configured(db, agent.user_id):
+            raise HTTPException(409, 'Configure a text generation provider before starting the agent (Account -> AI provider)')
     if "preferred_templates" in data:
         data["preferred_templates"] = _validated_preferred(data["preferred_templates"])
         if "quote_template_mix" not in data or "story_template" not in data:
@@ -282,6 +288,7 @@ def update_agent(agent_id: int, payload: AgentUpdateRequest, db: Session = Depen
         template_mix=agent.template_mix or {},
         quote_template_mix=getattr(agent, "quote_template_mix", None) or {},
         story_enabled=bool(getattr(agent, "story_enabled", False)),
+        instagram_crosspost_enabled=getattr(agent, "instagram_crosspost_enabled", None),
         story_share_all_posts=bool(getattr(agent, "story_share_all_posts", False)),
         story_delay_seconds=int(getattr(agent, "story_delay_seconds", 20) if getattr(agent, "story_delay_seconds", None) is not None else 20),
         story_template=str(getattr(agent, "story_template", "twitter_dark") or "twitter_dark"),

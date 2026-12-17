@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 
 from backend.workers.celery_app import celery_app
+from backend.errors import safe_error_message
 
 
 def _load_job(db, job_id: int):
@@ -87,9 +88,9 @@ def run_ai_video_job(job_id: int) -> dict:
         except Exception as exc:  # noqa: BLE001 - failure is recorded on the row
             if job is not None:
                 job.status = "failed"
-                job.error = str(exc)
+                job.error = safe_error_message(exc, "Video generation failed. Try again.")
                 db.commit()
-            return {"ok": False, "job_id": job_id, "status": "failed", "error": str(exc)}
+            return {"ok": False, "job_id": job_id, "status": "failed", "error": job.error}
 
 
 @celery_app.task(name="ai_video.run", acks_late=True, reject_on_worker_lost=True, soft_time_limit=1800, time_limit=1860)

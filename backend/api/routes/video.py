@@ -4,6 +4,7 @@ import uuid
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.errors import safe_error_message
 from sqlalchemy.orm import Session
 from backend.models.agent import Agent
 
@@ -63,9 +64,9 @@ def understand_video(payload: VideoUnderstandRequest) -> VideoUnderstandResponse
         )
         return VideoUnderstandResponse(text=txt.strip(), raw_text=txt)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Video understanding failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Video understanding failed."))
 
 
 def _veo_client(model_override: str | None) -> VeoClient:
@@ -122,9 +123,9 @@ def veo_generate(payload: VeoGenerateRequest) -> VeoGenerateResponse:
         op_name = str(op.get("name") or "").strip()
         return VeoGenerateResponse(operation_name=op_name, done=bool(op.get("done") or False), raw_operation=op)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Veo generation start failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Veo generation start failed."))
 
 
 @router.get("/veo/operations/{operation_name:path}", response_model=VeoOperationStatusResponse)
@@ -135,9 +136,9 @@ def veo_operation_status(operation_name: str) -> VeoOperationStatusResponse:
         uris = extract_video_uris_from_operation(op) if done else []
         return VeoOperationStatusResponse(operation_name=operation_name, done=done, video_uris=uris, raw_operation=op)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Veo operation status failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Veo operation status failed."))
 
 
 @router.post("/veo/wait", response_model=VeoOperationStatusResponse)
@@ -172,9 +173,9 @@ def veo_wait(payload: VeoWaitRequest) -> VeoOperationStatusResponse:
             raw_operation=last,
         )
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Veo wait failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Veo wait failed."))
 
 
 @router.post("/veo/download-and-store", response_model=VeoDownloadAndStoreResponse)
@@ -224,6 +225,6 @@ def veo_download_and_store(payload: VeoDownloadAndStoreRequest, db: Session = De
 
         return VeoDownloadAndStoreResponse(asset_id=asset_id, url=url, bytes_len=len(video_bytes), video_uri=video_uri)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Veo download/store failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Veo download/store failed."))

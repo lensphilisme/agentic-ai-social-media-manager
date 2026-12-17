@@ -13,6 +13,7 @@ import anyio
 from sqlalchemy import or_
 
 from backend.db.session import SessionLocal
+from backend.errors import safe_error_message
 from backend.integrations.facebook.results import FacebookAPIError, require_object_id
 from backend.integrations.facebook.service import build_facebook_mcp_client
 from backend.models.agent import Agent
@@ -175,23 +176,118 @@ def publish_prepared_post(post_id: int) -> dict:
         # cover image only (the feed post carries the caption).
         share_to_story = post.story_share if getattr(post, "story_share", None) is not None else (
             agent.story_enabled and agent.story_share_all_posts)
-        if share_to_story and not post.content_type.startswith("story"):
+        # Instagram rides on its Page: when the Page has a linked
+        # professional account, the same action cross-posts there (feed,
+        # plus Story when the story toggle is on) instead of the user
+        # posting twice. Opt out per agent via guardrails
+        # {"instagram_crosspost": false}. Story-only posts stay FB-only:
+        # their content_type already is the story.
+        # Explicit per-agent toggle: new agents default ON (column True);
+        # pre-existing agents have NULL = not chosen yet and stay OFF until
+        # the user turns it on (an explicit guardrails opt-in also counts).
+        _ig_toggle = getattr(agent, "instagram_crosspost_enabled", None)
+        if _ig_toggle is None:
+            _ig_toggle = (agent.guardrails or {}).get("instagram_crosspost") is True
+        crosspost_instagram = bool(
+            getattr(page, "instagram_id", None)
+            and not post.content_type.startswith("story")
+            and _ig_toggle
+            and (agent.guardrails or {}).get("instagram_crosspost", True)
+        )
+        if getattr(page, "instagram_id", None) and not post.content_type.startswith("story") and not crosspost_instagram:
+            post.instagram_status = "skipped"
+            db.commit()
+        crosspost: dict = {}
+        failures: list[str] = []
+
+        # Text-only posts still need media for Instagram/Stories: render
+        # one quote image and reuse it everywhere (4:5 when Instagram is
+        # involved — its feed range — else the 9:16 story canvas).
+        media_urls = list(urls)
+        if (crosspost_instagram or share_to_story) and not media_urls \
+                and not post.content_type.startswith("story"):
             try:
-                story_url = urls[0] if urls else None
-                if not story_url:
-                    from backend.media_engine.engine import MediaGenerationEngine
-                    from backend.media_engine.models import MediaGenerateRequest
-                    asset = MediaGenerationEngine().generate(MediaGenerateRequest(agent_id=agent.id, kind="twitter_style", text=post.content[:520], template=agent.story_template, display_name=agent.name, provider="render", size="1080x1920", return_b64=False))
-                    story_url = asset.url
-                async def send_story():
-                    if agent.story_delay_seconds > 0:
-                        await anyio.sleep(min(agent.story_delay_seconds, 300))
-                    return await build_facebook_mcp_client(page).post_photo_story_to_facebook(story_url)
-                story_id = require_object_id(anyio.run(send_story))
-                db.add(AgentActionLog(agent_id=agent.id, action_type="publish_story", target_id=story_id))
-                db.commit()
+                from backend.media_engine.engine import MediaGenerationEngine
+                from backend.media_engine.models import MediaGenerateRequest
+                asset = MediaGenerationEngine().generate(MediaGenerateRequest(
+                    agent_id=agent.id, kind="twitter_style", text=post.content[:520],
+                    template=agent.story_template, display_name=agent.name,
+                    provider="render",
+                    size="1080x1350" if crosspost_instagram else "1080x1920",
+                    return_b64=False))
+                media_urls = [asset.url]
             except Exception:
-                logger.exception("Optional Story failed for published post %s", post_id)
-        return {"ok": True, "result": result}
+                logger.exception("Cross-post media render failed for post %s", post_id)
+                if crosspost_instagram:
+                    failures.append("Instagram cross-post failed: could not render an image for the text post")
+
+        if crosspost_instagram and media_urls:
+            try:
+                from backend.integrations.instagram import InstagramClient
+                ig_result = InstagramClient(page).publish_feed(
+                    media_urls=media_urls, caption=post.content)
+                crosspost["instagram"] = {"ok": True, **ig_result}
+                post.instagram_media_id = str(ig_result["id"])
+                post.instagram_status = "published"
+                post.instagram_caption_truncated = bool(ig_result.get("caption_truncated"))
+                if post.instagram_caption_truncated:
+                    failures.append(
+                        "Instagram caption was truncated to 2,200 characters "
+                        "(the Facebook post keeps the full text)")
+                db.add(AgentActionLog(agent_id=agent.id, action_type="publish_instagram",
+                                      target_id=str(ig_result["id"])))
+                db.commit()
+            except Exception as exc:
+                logger.exception("Instagram cross-post failed for published post %s", post_id)
+                error = safe_error_message(exc, "Instagram could not accept the post. Try again.")
+                crosspost["instagram"] = {"ok": False, "error": error}
+                post.instagram_status = "failed"
+                failures.append(f"Instagram cross-post failed: {error}")
+                db.add(AgentActionLog(agent_id=agent.id, action_type="publish_instagram_failed",
+                                      target_id=str(post.id)))
+                db.commit()
+
+        if share_to_story and not post.content_type.startswith("story"):
+            story_url = media_urls[0] if media_urls else None
+            if not story_url:
+                failures.append("Story share failed: no image could be rendered")
+            if story_url:
+                try:
+                    async def send_story():
+                        if agent.story_delay_seconds > 0:
+                            await anyio.sleep(min(agent.story_delay_seconds, 300))
+                        return await build_facebook_mcp_client(page).post_photo_story_to_facebook(story_url)
+                    story_id = require_object_id(anyio.run(send_story))
+                    crosspost["facebook_story"] = {"ok": True, "id": story_id}
+                    db.add(AgentActionLog(agent_id=agent.id, action_type="publish_story", target_id=story_id))
+                    db.commit()
+                except Exception:
+                    logger.exception("Optional Story failed for published post %s", post_id)
+                    crosspost["facebook_story"] = {"ok": False}
+                    failures.append("Facebook Story share failed")
+            # The story toggle covers the linked Instagram account too.
+            if crosspost_instagram and story_url:
+                try:
+                    from backend.integrations.instagram import InstagramClient
+                    ig_story = InstagramClient(page).publish_story(image_url=story_url)
+                    crosspost["instagram_story"] = {"ok": True, **ig_story}
+                    db.add(AgentActionLog(agent_id=agent.id, action_type="publish_instagram_story",
+                                          target_id=str(ig_story["id"])))
+                    db.commit()
+                except Exception as exc:
+                    logger.exception("Instagram Story failed for published post %s", post_id)
+                    error = safe_error_message(exc, "Instagram could not accept the Story. Try again.")
+                    crosspost["instagram_story"] = {"ok": False, "error": error}
+                    failures.append(f"Instagram Story failed: {error}")
+                    db.add(AgentActionLog(agent_id=agent.id, action_type="publish_instagram_story_failed",
+                                          target_id=str(post.id)))
+                    db.commit()
+
+        if failures:
+            # Facebook is live; say exactly what did not cross-post so it
+            # is visible in the workspace instead of silently missing.
+            post.error_message = "Facebook published. " + "; ".join(failures)
+            db.commit()
+        return {"ok": True, "result": result, "crosspost": crosspost}
     finally:
         db.close()

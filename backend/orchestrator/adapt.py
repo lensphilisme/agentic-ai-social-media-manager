@@ -112,8 +112,11 @@ def pick_template(*, form: str, preferred_templates: list[str] | None) -> str:
     if form == "text":
         return ""
     for template_id in (preferred_templates or []):
-        if TEMPLATE_FORMS.get(str(template_id)) == form:
-            return str(template_id)
+        template_id = str(template_id)
+        # Wave 4 user styles: user_style:<id>:<base> takes the base's form.
+        base = template_id.split(":", 2)[2] if template_id.startswith("user_style:") and template_id.count(":") >= 2 else template_id
+        if TEMPLATE_FORMS.get(base) == form:
+            return template_id
     return DEFAULT_TEMPLATE.get(form, "")
 
 

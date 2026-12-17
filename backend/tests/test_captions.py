@@ -33,6 +33,7 @@ from backend.models.caption_job import CaptionJob
 from backend.models.page import Page
 from backend.models.user import User
 from backend.security.auth import require_user, token_digest
+from config.settings import settings
 
 
 def _stub_transcript(*, language="en", words=None):
@@ -84,6 +85,7 @@ class CaptionTestBase(unittest.TestCase):
             patch("backend.captions.service.SessionLocal", self.sessions),
             patch("backend.api.routes.captions.SessionLocal", self.sessions),
             patch("backend.captions.service.captions_dir", lambda: Path(self.tmp.name) / "captions"),
+            patch.object(settings, "media_local_dir", self.tmp.name),
         ]
         for p in self.patches:
             p.start()
@@ -280,7 +282,10 @@ class CaptionsApiTests(CaptionTestBase):
         super().tearDown()
 
     def test_transcribe_by_path_and_get(self):
-        src = Path(self.tmp.name) / "clip.mp4"
+        # Caller-scoped source_path: the file must live in the user's own
+        # manual_uploads dir (WAVE 2A), not arbitrary /tmp.
+        src = Path(self.tmp.name) / "manual_uploads" / "user_1" / "clip.mp4"
+        src.parent.mkdir(parents=True)
         src.write_bytes(b"fake")
         resp = self.client.post("/captions/transcribe", json={"source_path": str(src)})
         self.assertEqual(resp.status_code, 200, resp.text)

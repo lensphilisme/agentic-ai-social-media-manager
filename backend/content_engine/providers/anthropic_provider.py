@@ -21,7 +21,7 @@ class AnthropicProvider(LLMProvider):
         self._api_key = api_key
         self._model = model
 
-    def generate_json(self, *, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+    def generate_json(self, *, system_prompt: str, user_prompt: str, user_id: int | None = None) -> dict[str, Any]:
         url = "https://api.anthropic.com/v1/messages"
         headers = {
             "x-api-key": self._api_key,

@@ -20,7 +20,7 @@ class GeminiProvider:
         self._api_key = api_key
         self._model = model
 
-    def generate_json(self, *, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+    def generate_json(self, *, system_prompt: str, user_prompt: str, user_id: int | None = None) -> dict[str, Any]:
         if not self._api_key or not self._api_key.strip():
             raise RuntimeError("GEMINI_API_KEY is required when using Gemini")
 

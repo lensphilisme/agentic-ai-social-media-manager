@@ -22,6 +22,7 @@ from backend.api.schemas.page import (
     PageResponse,
 )
 from backend.db.session import get_db
+from backend.errors import safe_error_message
 from backend.integrations.facebook import oauth as facebook_oauth
 from backend.integrations.facebook.graph import list_managed_pages
 from backend.models.page import Page
@@ -123,7 +124,8 @@ def discover_facebook_pages(payload: FacebookDiscoverRequest) -> FacebookDiscove
     try:
         pages = list_managed_pages(user_access_token=payload.user_access_token)
     except RuntimeError as exc:
-        raise HTTPException(400, str(exc)) from None
+        raise HTTPException(400, safe_error_message(
+            exc, "Facebook Pages could not be loaded. Check the connection and try again.")) from None
 
     return FacebookDiscoverResponse(
         pages=[FacebookDiscoveredPage(page_id=p.page_id, page_name=p.name) for p in pages],
@@ -147,7 +149,8 @@ def connect_facebook_pages_from_user_token(
     try:
         discovered = list_managed_pages(user_access_token=payload.user_access_token)
     except RuntimeError as exc:
-        raise HTTPException(400, str(exc)) from None
+        raise HTTPException(400, safe_error_message(
+            exc, "Facebook Pages could not be loaded. Check the connection and try again.")) from None
 
     _lock_connections(db, payload.user_id)
     selected = {page_id.strip() for page_id in payload.page_ids} if payload.page_ids is not None else None
@@ -205,11 +208,13 @@ def facebook_oauth_complete(
     try:
         facebook_oauth.verify_state(payload.state, payload.user_id)
     except facebook_oauth.InvalidOAuthState as exc:
-        raise HTTPException(400, str(exc)) from None
+        raise HTTPException(400, safe_error_message(
+            exc, "Facebook Login session is invalid or expired. Start again.")) from None
     try:
         discovered = facebook_oauth.complete_login(payload.code)
     except facebook_oauth.FacebookOAuthError as exc:
-        raise HTTPException(400, str(exc)) from None
+        raise HTTPException(400, safe_error_message(
+            exc, "Facebook Login could not be completed. Try again.")) from None
     connected_ids = {
         row[0]
         for row in db.query(Page.page_id)
@@ -250,7 +255,8 @@ def facebook_oauth_connect(
             payload.handle, payload.user_id, payload.page_ids
         )
     except facebook_oauth.UnknownConnectionHandle as exc:
-        raise HTTPException(404, str(exc)) from None
+        raise HTTPException(404, safe_error_message(
+            exc, "That Facebook connection selection expired. Start again.")) from None
     pages = [
         _page_data(
             _store_connection(
@@ -276,3 +282,67 @@ def get_page(page_internal_id: int, db: Session = Depends(get_db)) -> PageRespon
     if not page:
         raise HTTPException(status_code=404, detail="Page not found")
     return _page_data(page)
+
+
+@router.delete("/{page_internal_id}")
+def disconnect_page(page_internal_id: int, db: Session = Depends(get_db)) -> dict:
+    """Disconnect a Page, matching the privacy/data-deletion promise.
+
+    The stored access token (and linked Instagram ids) are deleted, agents
+    feeding this Page are paused, and queued/scheduled posts for it are
+    cancelled so nothing publishes after disconnect. The Page row itself
+    stays (posts/agents reference it) with no credential; reconnecting
+    restores the token. Another user's Page is a 404.
+    """
+    from datetime import datetime, timezone
+
+    from backend.models.agent import Agent
+    from backend.models.agent_page import agent_pages
+    from backend.models.post import Post
+
+    page = db.get(Page, page_internal_id)
+    tenant_id = db.info.get("tenant_id")
+    if not page or (tenant_id is not None and page.user_id != tenant_id):
+        raise HTTPException(status_code=404, detail="Page not found")
+    owner_id = page.user_id
+    page.access_token = ""
+    page.instagram_id = None
+    page.instagram_username = None
+    page.credential_issue_at = datetime.now(timezone.utc)
+
+    agent_ids = {
+        row[0]
+        for row in db.query(Agent.id).filter(Agent.page_id == page.id).all()
+    } | {
+        row[0]
+        for row in db.query(agent_pages.c.agent_id)
+        .filter(agent_pages.c.page_id == page.id)
+        .all()
+    }
+    paused = 0
+    if agent_ids:
+        paused = (
+            db.query(Agent)
+            .filter(Agent.id.in_(agent_ids), Agent.status == "active")
+            .update({Agent.status: "paused"}, synchronize_session="fetch")
+        )
+    cancelled = (
+        db.query(Post)
+        .filter(Post.page_id == page.id, Post.post_status.in_(["queued", "scheduled"]))
+        .update(
+            {
+                Post.post_status: "canceled",
+                Post.approved: False,
+                Post.error_message: "Page disconnected; post cancelled.",
+            },
+            synchronize_session=False,
+        )
+    )
+    db.add(SecurityEvent(user_id=owner_id, event_type="page_disconnected"))
+    db.commit()
+    return {
+        "ok": True,
+        "disconnected": page.id,
+        "agents_paused": int(paused or 0),
+        "posts_cancelled": int(cancelled or 0),
+    }

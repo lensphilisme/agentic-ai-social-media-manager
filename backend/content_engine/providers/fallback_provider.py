@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 import requests
 
-from backend.content_engine.providers.base import LLMProvider
+from backend.content_engine.providers.base import LLMProvider, call_generate_json
 
 
 def _should_fallback(err: RuntimeError) -> bool:
@@ -37,11 +37,11 @@ class FallbackProvider(LLMProvider):
     def __init__(self, providers: list[LLMProvider]) -> None:
         self._providers = providers
 
-    def generate_json(self, *, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+    def generate_json(self, *, system_prompt: str, user_prompt: str, user_id: int | None = None) -> dict[str, Any]:
         last: Exception | None = None
         for p in self._providers:
             try:
-                return p.generate_json(system_prompt=system_prompt, user_prompt=user_prompt)
+                return call_generate_json(p, system_prompt=system_prompt, user_prompt=user_prompt, user_id=user_id)
             except (RuntimeError, requests.Timeout, requests.ConnectionError) as e:
                 last = e
                 if isinstance(e, (requests.Timeout, requests.ConnectionError)) or _should_fallback(e):

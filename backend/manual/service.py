@@ -22,6 +22,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from backend.content_engine.engine import ContentGenerationEngine
+from backend.errors import safe_error_message
 from backend.content_engine.models import ContentRequest, ViralPostSpec
 from backend.integrations import discovery as _discovery
 from backend.models.agent import Agent
@@ -31,6 +32,7 @@ from backend.orchestrator.carousel import build_carousel, render_carousel
 from backend.orchestrator.judge import score_carousel, score_draft
 from backend.publishing import dispatch_post
 from backend.security.guardrails import validate_post
+from backend.validation import validate_scheduled_time
 
 # Indirection so tests can stub the network fetch without touching the
 # discovery module itself: patch ``backend.manual.service.fetch_article``.
@@ -135,8 +137,10 @@ def create_posts_for_pages(
     if issues:
         raise HTTPException(status_code=400, detail={"guardrails_blocked": issues})
     if scheduled_time is not None and not publish_now:
-        if scheduled_time <= datetime.now(timezone.utc):
-            raise HTTPException(status_code=400, detail="scheduled_time must be in the future")
+        try:
+            scheduled_time = validate_scheduled_time(scheduled_time)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
     if publish_now and scheduled_time is not None:
         raise HTTPException(status_code=400, detail="Choose either publish now or a scheduled time, not both")
 
@@ -407,12 +411,12 @@ def screenshot_repost(
     try:
         clean_url = validate_screenshot_url(url, allow_file=False)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     try:
         clean_caption = validate_repost_caption(caption)
         credit = credit_line_for(clean_url, handle=handle)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     full_text = build_repost_text(clean_caption, credit)
     result = judge_repost_caption(
         full_text,
@@ -431,11 +435,11 @@ def screenshot_repost(
     try:
         check_frequency_guard(db, agent.id)
     except ScreenshotFrequencyBlocked as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     try:
         preview_url, capture_report = capture_and_store(url=clean_url, user_id=agent.user_id)
     except (ValueError, RuntimeError) as exc:
-        raise RuntimeError(str(exc)) from exc
+        raise RuntimeError(safe_error_message(exc, "That request could not be completed.")) from exc
     posts = create_screenshot_repost(
         db,
         agent=agent,
@@ -476,7 +480,7 @@ def _ai_json(agent: Agent, system_prompt: str, user_prompt: str) -> dict:
     try:
         engine = ContentGenerationEngine()
     except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     try:
         return engine.generate_json(
             agent=agent, system_prompt=system_prompt, user_prompt=user_prompt)
@@ -575,8 +579,11 @@ def publish_draft_posts(
     """
     if publish_now and scheduled_time is not None:
         raise HTTPException(status_code=400, detail="Choose either publish now or a scheduled time, not both")
-    if scheduled_time is not None and scheduled_time <= datetime.now(timezone.utc):
-        raise HTTPException(status_code=400, detail="scheduled_time must be in the future")
+    if scheduled_time is not None:
+        try:
+            scheduled_time = validate_scheduled_time(scheduled_time)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
     posts: list[Post] = []
     for post_id in dict.fromkeys(int(i) for i in (post_ids or [])):
         post = db.get(Post, post_id)

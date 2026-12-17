@@ -2,6 +2,7 @@ import { TopBar } from "@/components/TopBar";
 import { SectionTabs } from "@/components/SectionTabs";
 import { CaptionStylesSection } from "@/components/CaptionStylesSection";
 import { MotionTemplateCard } from "@/components/MotionTemplateCard";
+import { TemplateStyleEditor } from "@/components/TemplateStyleEditor";
 import { cleanDescription, humanTitle } from "@/lib/template-names";
 import { apiGetDataUri, apiGetJson } from "@/lib/server-api";
 
@@ -345,6 +346,11 @@ export default async function TemplatesPage() {
         )}
       </section>
             ),
+          },
+          {
+            id: "editor",
+            label: "Style editor",
+            content: <TemplateStyleEditor templates={templates} />,
           },
           {
             id: "captions",

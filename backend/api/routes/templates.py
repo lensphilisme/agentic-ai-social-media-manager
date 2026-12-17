@@ -13,7 +13,13 @@ carousel (cover + body slides + end) as a JSON list of preview URLs.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from backend import wave4
+from backend.db.session import get_db
+from backend.errors import safe_error_message
 
 from backend.media_engine.providers.phase2_templates import (
     TEMPLATES,
@@ -56,7 +62,7 @@ def video_template_thumbnail(key: str, request: Request) -> Response:
     try:
         get_video_template(key)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=404, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     path = thumbnail_path(key)
     if not path.is_file():
         raise HTTPException(
@@ -93,16 +99,31 @@ def _entry(tid: str, spec: dict) -> dict:
 
 
 @router.get("/picker")
-def template_picker(request: Request) -> dict:
+def template_picker(request: Request, db: Session = Depends(get_db)) -> dict:
     """Unified picker catalog: every family, human names, preview paths.
 
     Quote/Image, Carousel, Video, Motion, Story — the Agent Builder,
     agent editor and influencer wizards all render this one catalog.
+    Wave 4 adds the user's own saved styles as a "My styles" family plus
+    favourites / recently-used keys for the picker shortcuts.
     """
-    require_user(request)
+    user = require_user(request)
     from backend.template_catalog import picker_families
 
-    return {"families": picker_families()}
+    families = picker_families()
+    styles = wave4.list_styles(db, user_id=user.id)
+    if styles:
+        families = [{
+            "id": "my-styles", "label": "My styles",
+            "templates": [{
+                "id": wave4.style_picker_id(style), "name": style.name,
+                "description": f"Your style on {wave4.style_public(style)['base_name']}.",
+                "preview_path": f"/templates/styles/{style.id}/preview",
+            } for style in styles],
+        }] + families
+    return {"families": families,
+            "preferences": wave4.preferences_public(db, user_id=user.id),
+            "user_styles": [wave4.style_public(style) for style in styles]}
 
 
 @router.get("/legacy/{template_id}/preview")
@@ -184,7 +205,7 @@ def carousel_set(request: Request, title: str | None = None, items: str | None =
                         for s in carousel.slides]
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
         return {
             "slides": [
                 {
@@ -210,7 +231,7 @@ def carousel_set(request: Request, title: str | None = None, items: str | None =
             cta=(cta or "Save this for later.").strip(),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     roles = ["cover"] + ["body"] * len(item_list) + ["end"]
     ids = ["carousel_cover"] + ["carousel_body"] * len(item_list) + ["carousel_end"]
     return {
@@ -259,5 +280,147 @@ def preview_template(template_id: str, request: Request, text: str | None = None
             **kwargs,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     return Response(content=result.png_bytes, media_type="image/png")
+
+
+# ---------------------------------------------------------------------------
+# Wave 4 — user template styles, favourites / recently used.
+# Defined after /{template_id}/preview; paths are distinct (extra segment).
+# ---------------------------------------------------------------------------
+
+class StyleRequest(BaseModel):
+    name: str = Field(default="", max_length=80)
+    base_template_id: str = Field(max_length=128)
+    style: dict = Field(default_factory=dict)
+
+
+class DuplicateStyleRequest(BaseModel):
+    base_template_id: str | None = Field(default=None, max_length=128)
+    style_id: int | None = None
+    name: str | None = Field(default=None, max_length=80)
+
+
+class StylePatch(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    style: dict | None = None
+
+
+class PreferenceRequest(BaseModel):
+    template_key: str = Field(max_length=192)
+    favorite: bool | None = None
+    used: bool = False
+
+
+def _style_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, LookupError):
+        return HTTPException(status_code=404, detail=str(exc) or "Style not found")
+    return HTTPException(status_code=400, detail=safe_error_message(
+        exc, "That style could not be saved. Check the colours and try again."))
+
+
+@router.get("/styles")
+def list_user_styles(request: Request, db: Session = Depends(get_db)) -> dict:
+    user = require_user(request)
+    return {"styles": [wave4.style_public(s) for s in wave4.list_styles(db, user_id=user.id)],
+            "preferences": wave4.preferences_public(db, user_id=user.id)}
+
+
+@router.post("/styles")
+def create_user_style(payload: StyleRequest, request: Request,
+                      db: Session = Depends(get_db)) -> dict:
+    """Save the editor's current look as a named user style."""
+    user = require_user(request)
+    try:
+        row = wave4.create_style(db, user_id=user.id, name=payload.name,
+                                 base_template_id=payload.base_template_id,
+                                 style=payload.style)
+    except (ValueError, LookupError) as exc:
+        raise _style_error(exc) from exc
+    return {"ok": True, "style": wave4.style_public(row)}
+
+
+@router.post("/styles/duplicate")
+def duplicate_user_style(payload: DuplicateStyleRequest, request: Request,
+                         db: Session = Depends(get_db)) -> dict:
+    """Duplicate a built-in template's style, or one of your own styles."""
+    user = require_user(request)
+    try:
+        row = wave4.duplicate_style(db, user_id=user.id,
+                                    base_template_id=payload.base_template_id,
+                                    style_id=payload.style_id, name=payload.name)
+    except (ValueError, LookupError) as exc:
+        raise _style_error(exc) from exc
+    return {"ok": True, "style": wave4.style_public(row)}
+
+
+@router.patch("/styles/{style_id}")
+def patch_user_style(style_id: int, payload: StylePatch, request: Request,
+                     db: Session = Depends(get_db)) -> dict:
+    user = require_user(request)
+    row = wave4.owned_style(db, user_id=user.id, style_id=style_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Style not found")
+    try:
+        if payload.style is not None:
+            row.style = wave4.validate_style(payload.style)
+        if payload.name:
+            row.name = wave4._unique_style_name(db, user.id, payload.name) \
+                if payload.name.strip().lower() != row.name.lower() else row.name
+    except ValueError as exc:
+        db.rollback()
+        raise _style_error(exc) from exc
+    db.commit()
+    db.refresh(row)
+    return {"ok": True, "style": wave4.style_public(row)}
+
+
+@router.delete("/styles/{style_id}")
+def delete_user_style(style_id: int, request: Request,
+                      db: Session = Depends(get_db)) -> dict:
+    user = require_user(request)
+    row = wave4.owned_style(db, user_id=user.id, style_id=style_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Style not found")
+    db.delete(row)
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/styles/{style_id}/preview")
+def user_style_preview(style_id: int, request: Request, text: str | None = None,
+                       db: Session = Depends(get_db)) -> Response:
+    """Preview a saved style with the user's own text (or its saved text)."""
+    user = require_user(request)
+    row = wave4.owned_style(db, user_id=user.id, style_id=style_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Style not found")
+    sample = (text or "").strip() or (row.style or {}).get("preview_text") \
+        or TEMPLATES[row.base_template_id].get("preview_text", "Hello, world.")
+    try:
+        result = render_template(row.base_template_id, text=sample,
+                                 display_name="Influencer", handle="@influencer",
+                                 **wave4.render_kwargs_for_style(row))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=safe_error_message(
+            exc, "That preview could not be rendered.")) from exc
+    return Response(content=result.png_bytes, media_type="image/png")
+
+
+@router.get("/preferences")
+def get_template_preferences(request: Request, db: Session = Depends(get_db)) -> dict:
+    user = require_user(request)
+    return wave4.preferences_public(db, user_id=user.id)
+
+
+@router.post("/preferences")
+def set_template_preference(payload: PreferenceRequest, request: Request,
+                            db: Session = Depends(get_db)) -> dict:
+    """Star/unstar a template, and/or mark it recently used (on select)."""
+    user = require_user(request)
+    try:
+        wave4.set_preference(db, user_id=user.id, template_key=payload.template_key,
+                             favorite=payload.favorite, used=payload.used)
+    except (ValueError, LookupError) as exc:
+        raise _style_error(exc) from exc
+    return {"ok": True, **wave4.preferences_public(db, user_id=user.id)}

@@ -49,7 +49,7 @@ class OpenAIProvider(LLMProvider):
             and ("not found" in msg or "does not exist" in msg or "no such model" in msg or "access" in msg)
         ) or code in {"model_not_found", "invalid_model"}
 
-    def generate_json(self, *, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+    def generate_json(self, *, system_prompt: str, user_prompt: str, user_id: int | None = None) -> dict[str, Any]:
         url = "https://api.openai.com/v1/responses"
         headers = {
             "Authorization": f"Bearer {self._api_key}",

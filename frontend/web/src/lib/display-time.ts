@@ -27,3 +27,13 @@ export function dateRange(from: string, through: string, zone: string) {
   }
   return params;
 }
+
+/** Shared past-time policy (mirrors backend/validation.py): a schedule must
+ * be in the future. Used by the calendar drag/tap reschedule, bulk
+ * scheduling, and the post editor so no surface invents its own rule. */
+export function assertFutureSchedule(iso: string) {
+  if (!Number.isFinite(Date.parse(iso)) || Date.parse(iso) <= Date.now()) {
+    throw new Error("Choose a scheduled time in the future.");
+  }
+  return iso;
+}

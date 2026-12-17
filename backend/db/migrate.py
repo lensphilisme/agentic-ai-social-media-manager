@@ -63,7 +63,20 @@ def run_migrations() -> None:
 
         with engine.begin() as conn:
             upgrade(conn)
+            # Per-user AI provider settings (Account -> AI provider).
+            conn.execute(text("""
+                CREATE TABLE IF NOT EXISTS user_ai_settings (
+                  id INTEGER PRIMARY KEY,
+                  user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+                  provider VARCHAR(32) NOT NULL DEFAULT 'env',
+                  api_key_encrypted TEXT,
+                  api_key_provider VARCHAR(32),
+                  api_key_last4 VARCHAR(4),
+                  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )"""))
             _sqlite_add_column_if_missing(conn, "topics", "claimed_at", "TIMESTAMP")
+            _sqlite_add_column_if_missing(conn, "jobs", "dispatched_at", "TIMESTAMP")
 
             # pages: Instagram account linked via Facebook Login discovery
             _sqlite_add_column_if_missing(conn, "pages", "instagram_id", "VARCHAR(128)")
@@ -73,6 +86,18 @@ def run_migrations() -> None:
             _sqlite_add_column_if_missing(conn, "comments", "replied_at", "TIMESTAMP")
             _sqlite_add_column_if_missing(conn, "comments", "platform_reply_id", "TEXT")
             _sqlite_add_column_if_missing(conn, "comments", "parent_comment_id", "TEXT")
+            # Wave 3B comments inbox + engagement queue
+            _sqlite_add_column_if_missing(conn, "comments", "category", "VARCHAR(50)")
+            _sqlite_add_column_if_missing(conn, "comments", "sentiment_label", "VARCHAR(50)")
+            _sqlite_add_column_if_missing(conn, "comments", "classification_confidence", "REAL")
+            _sqlite_add_column_if_missing(conn, "agents", "auto_reply_rules", "TEXT NOT NULL DEFAULT '{}'")
+            _sqlite_add_column_if_missing(conn, "agent_action_logs", "comment_id", "INTEGER")
+            _sqlite_add_column_if_missing(conn, "agent_action_logs", "detail", "TEXT NOT NULL DEFAULT '{}'")
+            _sqlite_add_column_if_missing(conn, "engagement_tasks", "priority", "INTEGER NOT NULL DEFAULT 1")
+            _sqlite_add_column_if_missing(conn, "engagement_tasks", "attempt_count", "INTEGER NOT NULL DEFAULT 0")
+            _sqlite_add_column_if_missing(conn, "engagement_tasks", "last_error", "TEXT")
+            _sqlite_add_column_if_missing(conn, "engagement_tasks", "last_attempt_at", "TIMESTAMP")
+            _sqlite_add_column_if_missing(conn, "engagement_tasks", "next_retry_at", "TIMESTAMP")
 
             # posts approval fields
             _sqlite_add_column_if_missing(conn, "posts", "approved", "INTEGER NOT NULL DEFAULT 0")
@@ -126,6 +151,18 @@ def run_migrations() -> None:
             _sqlite_add_column_if_missing(conn, "posts", "story_share", "INTEGER")
             _sqlite_add_column_if_missing(conn, "posts", "template_key", "VARCHAR(128)")
             _sqlite_add_column_if_missing(conn, "posts", "ab_test_id", "INTEGER")
+            _sqlite_add_column_if_missing(conn, "agents", "instagram_crosspost_enabled", "INTEGER")
+            _sqlite_add_column_if_missing(conn, "posts", "instagram_media_id", "VARCHAR(128)")
+            _sqlite_add_column_if_missing(conn, "posts", "instagram_status", "VARCHAR(32)")
+            _sqlite_add_column_if_missing(conn, "posts", "instagram_caption_truncated", "INTEGER NOT NULL DEFAULT 0")
+            # Wave 4 evergreen recycling (default off)
+            _sqlite_add_column_if_missing(conn, "posts", "evergreen", "INTEGER NOT NULL DEFAULT 0")
+            _sqlite_add_column_if_missing(conn, "posts", "evergreen_cooldown_days", "INTEGER NOT NULL DEFAULT 30")
+            _sqlite_add_column_if_missing(conn, "posts", "evergreen_max_recycles", "INTEGER NOT NULL DEFAULT 6")
+            _sqlite_add_column_if_missing(conn, "posts", "evergreen_recycle_count", "INTEGER NOT NULL DEFAULT 0")
+            _sqlite_add_column_if_missing(conn, "posts", "evergreen_last_recycled_at", "TIMESTAMP")
+            _sqlite_add_column_if_missing(conn, "posts", "evergreen_vary_caption", "INTEGER NOT NULL DEFAULT 0")
+            _sqlite_add_column_if_missing(conn, "posts", "evergreen_source_id", "INTEGER")
             try:
                 conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_pages_user_platform_page_id ON pages(user_id, platform, page_id)"))
             except Exception:
@@ -162,7 +199,24 @@ def run_migrations() -> None:
         return
 
     stmts: list[str] = [
+        # Per-user AI provider settings (Account -> AI provider); the key
+        # column holds Fernet ciphertext only.
+        """
+        CREATE TABLE IF NOT EXISTS user_ai_settings (
+          id SERIAL PRIMARY KEY,
+          user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+          provider VARCHAR(32) NOT NULL DEFAULT 'env',
+          api_key_encrypted TEXT,
+          api_key_provider VARCHAR(32),
+          api_key_last4 VARCHAR(4),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_user_ai_settings_user_id ON user_ai_settings(user_id);",
         "ALTER TABLE topics ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;",
+        "ALTER TABLE jobs ADD COLUMN IF NOT EXISTS dispatched_at TIMESTAMPTZ;",
+        "CREATE TABLE IF NOT EXISTS app_settings (key VARCHAR(128) PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());",
         # Pages: avoid duplicate connections per user/platform/page_id
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_pages_user_platform_page_id ON pages(user_id, platform, page_id);",
         # Pages: Instagram account linked via Facebook Login discovery
@@ -243,6 +297,20 @@ def run_migrations() -> None:
         "ALTER TABLE posts ADD COLUMN IF NOT EXISTS story_share BOOLEAN;",
         "ALTER TABLE posts ADD COLUMN IF NOT EXISTS template_key VARCHAR(128);",
         "ALTER TABLE posts ADD COLUMN IF NOT EXISTS ab_test_id INTEGER;",
+        # IG crosspost: existing agents stay NULL (explicit opt-in), new default ON in app.
+        "ALTER TABLE agents ADD COLUMN IF NOT EXISTS instagram_crosspost_enabled BOOLEAN;",
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS instagram_media_id VARCHAR(128);",
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS instagram_status VARCHAR(32);",
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS instagram_caption_truncated BOOLEAN NOT NULL DEFAULT FALSE;",
+        # Wave 4 evergreen recycling (default off)
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS evergreen BOOLEAN NOT NULL DEFAULT FALSE;",
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS evergreen_cooldown_days INTEGER NOT NULL DEFAULT 30;",
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS evergreen_max_recycles INTEGER NOT NULL DEFAULT 6;",
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS evergreen_recycle_count INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS evergreen_last_recycled_at TIMESTAMPTZ;",
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS evergreen_vary_caption BOOLEAN NOT NULL DEFAULT FALSE;",
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS evergreen_source_id INTEGER REFERENCES posts(id) ON DELETE SET NULL;",
+        "CREATE INDEX IF NOT EXISTS idx_posts_evergreen ON posts(evergreen) WHERE evergreen;",
         # Posts approval fields
         "ALTER TABLE posts ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT FALSE;",
         "ALTER TABLE posts ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;",
@@ -259,6 +327,13 @@ def run_migrations() -> None:
         "ALTER TABLE comments ADD COLUMN IF NOT EXISTS platform_reply_id TEXT;",
         # Track comment threads (replies to comments)
         "ALTER TABLE comments ADD COLUMN IF NOT EXISTS parent_comment_id TEXT;",
+        # Wave 3B comments inbox + engagement queue
+        "ALTER TABLE comments ADD COLUMN IF NOT EXISTS category VARCHAR(50);",
+        "ALTER TABLE comments ADD COLUMN IF NOT EXISTS sentiment_label VARCHAR(50);",
+        "ALTER TABLE comments ADD COLUMN IF NOT EXISTS classification_confidence DOUBLE PRECISION;",
+        "CREATE INDEX IF NOT EXISTS idx_comments_category ON comments(category);",
+        "CREATE INDEX IF NOT EXISTS idx_comments_sentiment_label ON comments(sentiment_label);",
+        "ALTER TABLE agents ADD COLUMN IF NOT EXISTS auto_reply_rules JSONB NOT NULL DEFAULT '{}'::jsonb;",
         # Agent action logs (rate limiting for replies/likes)
         """
         CREATE TABLE IF NOT EXISTS agent_action_logs (
@@ -271,6 +346,9 @@ def run_migrations() -> None:
         """,
         "CREATE INDEX IF NOT EXISTS idx_agent_action_logs_agent_id ON agent_action_logs(agent_id);",
         "CREATE INDEX IF NOT EXISTS idx_agent_action_logs_type_time ON agent_action_logs(action_type, created_at);",
+        "ALTER TABLE agent_action_logs ADD COLUMN IF NOT EXISTS comment_id INTEGER REFERENCES comments(id) ON DELETE SET NULL;",
+        "ALTER TABLE agent_action_logs ADD COLUMN IF NOT EXISTS detail JSONB NOT NULL DEFAULT '{}'::jsonb;",
+        "CREATE INDEX IF NOT EXISTS idx_agent_action_logs_comment_id ON agent_action_logs(comment_id);",
         # Media assets (images, screenshots, videos)
         """
         CREATE TABLE IF NOT EXISTS media_assets (
@@ -359,6 +437,12 @@ def run_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS idx_engagement_tasks_agent_id ON engagement_tasks(agent_id);",
         "CREATE INDEX IF NOT EXISTS idx_engagement_tasks_user_id ON engagement_tasks(user_id);",
         "CREATE INDEX IF NOT EXISTS idx_engagement_tasks_status ON engagement_tasks(status);",
+        "ALTER TABLE engagement_tasks ADD COLUMN IF NOT EXISTS priority INTEGER NOT NULL DEFAULT 1;",
+        "ALTER TABLE engagement_tasks ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE engagement_tasks ADD COLUMN IF NOT EXISTS last_error TEXT;",
+        "ALTER TABLE engagement_tasks ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMPTZ;",
+        "ALTER TABLE engagement_tasks ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ;",
+        "CREATE INDEX IF NOT EXISTS idx_engagement_tasks_priority ON engagement_tasks(priority);",
         # Phase 1: caption jobs
         """
         CREATE TABLE IF NOT EXISTS caption_jobs (

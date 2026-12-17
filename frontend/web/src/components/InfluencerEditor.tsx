@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { apiPostJson } from "@/lib/api";
+import { apiPatchJson, apiPostJson } from "@/lib/api";
 import { CaptionStylesPanel } from "@/components/CaptionStylesPanel";
 import { TabScroller } from "@/components/TabScroller";
 import { TemplatePicker, useTemplateCatalog } from "@/components/TemplatePicker";
@@ -98,6 +98,7 @@ export function InfluencerEditor({
   currentPageIds,
   currentTemplates,
   postingFrequency,
+  instagramCrosspostEnabled,
 }: {
   influencerId: number;
   pages: Page[];
@@ -105,11 +106,13 @@ export function InfluencerEditor({
   currentPageIds: number[];
   currentTemplates: string[];
   postingFrequency: number;
+  instagramCrosspostEnabled?: boolean | null;
 }) {
   const [pageIds, setPageIds] = useState<number[]>(currentPageIds);
   const [templateIds, setTemplateIds] = useState<string[]>(currentTemplates);
   const { families: templateFamilies, catalogError } = useTemplateCatalog();
   const [frequency, setFrequency] = useState(postingFrequency);
+  const [instagramCrosspost, setInstagramCrosspost] = useState(instagramCrosspostEnabled === true);
   const [url, setUrl] = useState("");
   const [caption, setCaption] = useState("");
   const [busy, setBusy] = useState("");
@@ -165,12 +168,28 @@ export function InfluencerEditor({
             </label>
           ))}
         </div>
+        <div className="flex flex-wrap gap-3">
+          <button
+            className="action"
+            disabled={busy !== "" || !pageIds.length}
+            onClick={() => void run("Pages", () => apiPostJson(`/influencers/${influencerId}/pages`, { page_ids: pageIds }))}
+          >
+            {busy === "Pages" ? "Saving…" : "Save pages"}
+          </button>
+        </div>
+        <label className="flex min-h-11 items-center gap-3 text-sm">
+          <input type="checkbox" checked={instagramCrosspost} onChange={(e) => setInstagramCrosspost(e.target.checked)} />
+          Cross-post feed posts to the linked Instagram account
+        </label>
+        {instagramCrosspostEnabled == null ? (
+          <p className="text-xs text-muted">Never chosen for this existing influencer, so it is off until you turn it on and save. New influencers start with it on.</p>
+        ) : null}
         <button
           className="action"
-          disabled={busy !== "" || !pageIds.length}
-          onClick={() => void run("Pages", () => apiPostJson(`/influencers/${influencerId}/pages`, { page_ids: pageIds }))}
+          disabled={busy !== ""}
+          onClick={() => void run("Instagram cross-post", () => apiPatchJson(`/influencers/${influencerId}`, { instagram_crosspost_enabled: instagramCrosspost }))}
         >
-          {busy === "Pages" ? "Saving…" : "Save pages"}
+          {busy === "Instagram cross-post" ? "Saving…" : "Save Instagram setting"}
         </button>
       </section>
       <section className={`panel space-y-4 ${activeTab === "templates" ? "" : "hidden"}`}>

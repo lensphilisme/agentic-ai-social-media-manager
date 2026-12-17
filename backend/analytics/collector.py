@@ -117,7 +117,7 @@ def collect_post_metrics(*, db: Session, lookback_days: int = 7, limit: int = 50
         .filter(Post.published_time.isnot(None))
         .filter(Post.published_time >= since)
         .order_by(last_sample.asc().nullsfirst(), Post.published_time.desc())
-        .limit(limit)
+        .limit(max(1, min(int(limit), 500)))
         .all()
     )
 
@@ -176,8 +176,11 @@ def collect_post_metrics(*, db: Session, lookback_days: int = 7, limit: int = 50
                 break
 
         if impressions is None:
-            logger.warning('No impressions measurement available for post %s', post.id)
-            continue
+            # Keep the likes/comments/shares we did measure; impressions
+            # are simply unmeasured (stored 0, rate 0) instead of
+            # discarding the whole sample.
+            logger.warning('No impressions measurement available for post %s; keeping engagement counts', post.id)
+            impressions = 0
 
         points = engagement_points(likes=likes, comments=comments, shares=shares)
         engagement_rate = float((likes + comments + shares) / impressions) if impressions > 0 else 0.0

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
+from backend.errors import safe_error_message
 
 from backend.api.schemas.vision import (
     CaptionImageRequest,
@@ -46,9 +47,9 @@ def caption(payload: CaptionImageRequest) -> CaptionImageResponse:
         )
         return CaptionImageResponse(caption=txt.strip(), raw_text=txt)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Vision caption failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Vision caption failed."))
 
 
 @router.post("/object-detect", response_model=ObjectDetectResponse)
@@ -77,9 +78,9 @@ def object_detect(payload: ObjectDetectRequest) -> ObjectDetectResponse:
             items.append({"label": label, "box_2d": [int(v) for v in box]})
         return ObjectDetectResponse(items=items)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Vision object detection failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Vision object detection failed."))
 
 
 @router.post("/segment", response_model=SegmentationResponse)
@@ -108,6 +109,6 @@ def segment(payload: SegmentationRequest) -> SegmentationResponse:
             items.append({"label": label, "box_2d": [int(v) for v in box], "mask": mask})
         return SegmentationResponse(items=items)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Vision segmentation failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Vision segmentation failed."))

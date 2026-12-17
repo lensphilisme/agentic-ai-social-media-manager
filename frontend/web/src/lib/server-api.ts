@@ -1,7 +1,7 @@
 import "server-only";
 import { cache } from "react";
 import { cookies } from "next/headers";
-import type { SessionUser } from "./api";
+import { friendlyApiError, type SessionUser } from "./api";
 import { gatewayHeaders } from "./gateway";
 
 export function apiBaseUrl() {
@@ -60,7 +60,7 @@ async function request<T>(path: string, init?: RequestInit, body?: unknown): Pro
       await sleep(attempt === 0 ? 600 : 1500);
       continue;
     }
-    throw new Error(`API ${res.status}: ${await res.text()}`);
+    throw new Error(friendlyApiError(res.status, await res.text()));
   }
 }
 

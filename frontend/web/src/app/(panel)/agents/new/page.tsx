@@ -92,7 +92,7 @@ export default function NewAgentPage() {
   const [maxLikesPerHour, setMaxLikesPerHour] = useState<number>(60);
   const [pinEnabled, setPinEnabled] = useState(false);
   const [pinMinLikeCount, setPinMinLikeCount] = useState<number>(3);
-  const [previewMode, setPreviewMode] = useState(true);
+  const [previewMode, setPreviewMode] = useState(false); // one default: autonomous (approval not required)
   const [forbiddenWords, setForbiddenWords] = useState("");
   const [allowDomains, setAllowDomains] = useState("");
   const [rssUrl, setRssUrl] = useState("");
@@ -186,7 +186,7 @@ export default function NewAgentPage() {
     setPinMinLikeCount(Number(agent.pin_min_like_count ?? 3));
 
     const g = (agent.guardrails || {}) as Record<string, unknown>;
-    setPreviewMode(Boolean((g as { preview_mode?: unknown }).preview_mode ?? true));
+    setPreviewMode(Boolean((g as { preview_mode?: unknown }).preview_mode ?? false));
     const forbidden = (g as { forbidden_words?: unknown }).forbidden_words;
     const allow = (g as { allow_domains?: unknown }).allow_domains;
     setForbiddenWords(Array.isArray(forbidden) ? forbidden.map((x) => String(x)).join(", ") : "");

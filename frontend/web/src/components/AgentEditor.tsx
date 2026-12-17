@@ -14,7 +14,7 @@ import { EditorTabBar } from "@/components/InfluencerEditor";
 
 type TextKey = "name" | "description" | "personality" | "tone" | "writing_style" | "instructions" | "hashtags_strategy" | "engagement_style";
 type NumberKey = "posting_frequency" | "max_replies_per_hour" | "max_likes_per_hour" | "hashtags_per_post" | "pin_min_like_count" | "pin_top_n" | "story_delay_seconds" | "recent_headlines_days";
-type BoolKey = "auto_reply_enabled" | "autolike_enabled" | "like_comments_enabled" | "pin_enabled" | "story_enabled" | "story_share_all_posts";
+type BoolKey = "auto_reply_enabled" | "autolike_enabled" | "like_comments_enabled" | "pin_enabled" | "story_enabled" | "story_share_all_posts" | "instagram_crosspost_enabled";
 
 const TABS = [
   { id: "identity", label: "Identity & writing" },
@@ -29,7 +29,7 @@ const TABS = [
 type TabId = (typeof TABS)[number]["id"];
 
 export function AgentEditor({ agent }: { agent: ManagedAgent }) {
-  const [draft, setDraft] = useState(() => ({ ...agent, content_mix: Object.keys(agent.content_mix).length ? agent.content_mix : { meme: 40, educational: 30, news: 20, community: 10, story: 0 } }));
+  const [draft, setDraft] = useState(() => ({ ...agent, instagram_crosspost_enabled: agent.instagram_crosspost_enabled === true, content_mix: Object.keys(agent.content_mix).length ? agent.content_mix : { meme: 40, educational: 30, news: 20, community: 10, story: 0 } }));
   const [zone, setZone] = useState(String(agent.posting_schedule?.timezone || ""));
   const [scheduleType, setScheduleType] = useState(String(agent.posting_schedule?.type || "frequency"));
   const [times, setTimes] = useState(Array.isArray(agent.posting_schedule?.times) ? agent.posting_schedule.times.join(", ") : "09:00, 13:00, 17:00");
@@ -288,7 +288,13 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           {toggles([
             ["story_enabled", "Enable Stories"],
             ["story_share_all_posts", "Share every feed post to Stories"],
+            ["instagram_crosspost_enabled", "Cross-post to linked Instagram"],
           ])}
+          <p className="text-xs text-muted sm:col-span-2">
+            {agent.instagram_crosspost_enabled == null
+              ? "Instagram cross-posting was never chosen for this existing agent, so it is off until you turn it on and save. New agents start with it on."
+              : "When on, each feed post also publishes to the Instagram account linked to its Page. Instagram captions are capped at 2,200 characters."}
+          </p>
           {numberFields([["story_delay_seconds", "Story delay after feed post (seconds)", 0, 300]])}
           <label className="text-sm">
             Story appearance

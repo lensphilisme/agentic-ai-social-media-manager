@@ -708,7 +708,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated }: Props) {
               </div>
               {out ? (
                 <details className="mt-4">
-                  <summary className="cursor-pointer text-xs text-muted-2">Raw output JSON</summary>
+                  <summary className="cursor-pointer text-xs text-muted-2">Technical details</summary>
                   <pre className="mt-2 max-h-[240px] overflow-auto rounded-xl border border-stroke bg-inset-2 p-3 text-xs text-foreground/70">
                     {JSON.stringify(out, null, 2)}
                   </pre>

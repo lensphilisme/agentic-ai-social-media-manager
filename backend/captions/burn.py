@@ -42,18 +42,62 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def allowed_roots() -> list[Path]:
+def _is_production() -> bool:
     from config.settings import settings
 
-    roots = [Path(settings.media_local_dir).resolve(), repo_root()]
-    roots.append(Path(tempfile.gettempdir()).resolve())
+    return settings.environment.lower() not in {"local", "development", "test"}
+
+
+def allowed_roots(
+    user_id: int | None = None, agent_ids: tuple[int, ...] | list[int] = ()
+) -> list[Path]:
+    """Media roots a path may live under.
+
+    Caller-scoped (``user_id`` given — every user-supplied ``source_path``):
+    only that user's own dirs and their agents' dirs. Shared flat dirs
+    (``captions/``, ``video_pipeline/``), other tenants' dirs, the repo
+    and /tmp are all rejected, in every environment.
+
+    Unscoped (internal pipeline files whose ownership was already checked
+    at job creation): the media dir, plus repo + /tmp outside production
+    for local fixtures. Production drops repo/tmp.
+    """
+    from config.settings import settings
+
+    media = Path(settings.media_local_dir).resolve()
+    if user_id is not None:
+        uid = int(user_id)
+        roots = [
+            media / "manual_uploads" / f"user_{uid}",
+            media / "screenshots" / f"user_{uid}",
+            media / f"user_{uid}",
+            media / "captions" / f"user_{uid}",
+            media / "video_pipeline" / f"user_{uid}",
+        ]
+        for agent_id in agent_ids or ():
+            roots.append(media / f"agent_{int(agent_id)}")
+            roots.append(media / "screenshots" / f"agent_{int(agent_id)}")
+        return roots
+    roots = [media]
+    if not _is_production():
+        roots += [repo_root(), Path(tempfile.gettempdir()).resolve()]
     return roots
 
 
-def validate_media_path(path: str | Path) -> Path:
-    """Resolve a path and reject anything outside the allowed roots (no traversal)."""
+def validate_media_path(
+    path: str | Path,
+    *,
+    user_id: int | None = None,
+    agent_ids: tuple[int, ...] | list[int] = (),
+) -> Path:
+    """Resolve a path and reject anything outside the allowed roots (no traversal).
+
+    Pass ``user_id`` (and the caller's owned ``agent_ids``) for any
+    user-supplied path; see :func:`allowed_roots`.
+    """
     resolved = Path(path).expanduser().resolve()
-    if not any(resolved == root or root in resolved.parents for root in allowed_roots()):
+    roots = allowed_roots(user_id=user_id, agent_ids=agent_ids)
+    if not any(resolved == root or root in resolved.parents for root in roots):
         raise ValueError(f"Path is outside the allowed media roots: {path}")
     return resolved
 

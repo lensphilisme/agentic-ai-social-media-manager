@@ -26,7 +26,8 @@ from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from pydantic import BaseModel, Field
+from backend.errors import safe_error_message
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from backend.api.routes.posts import post_response  # reuse the Post serializer
@@ -36,10 +37,12 @@ from backend.media_engine.storage.local import LocalMediaStorage
 from backend.models.agent import Agent
 from backend.orchestrator.ab_select import record_post_template
 from backend.security.auth import require_user
+from backend.validation import validate_scheduled_time
 
 router = APIRouter()
 
-MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+# 16 MiB request cap (proxy + backend middleware) incl. multipart overhead.
+MAX_UPLOAD_BYTES = 16 * 1024 * 1024 - 64 * 1024
 ALLOWED_UPLOAD_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp4", ".mov", ".webm"}
 
 
@@ -56,6 +59,7 @@ class ManualPostRequest(BaseModel):
     media_urls: list[str] | None = None
     content_type: str = "text_post"
     scheduled_time: datetime | None = None
+    _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
     publish_now: bool = False
 
 
@@ -80,6 +84,7 @@ class ScreenshotRepostRequest(BaseModel):
     # (e.g. a bare example.com link). Derived handles win over this.
     handle: str | None = None
     scheduled_time: datetime | None = None
+    _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
     publish_now: bool = False
 
 
@@ -184,6 +189,7 @@ class CarouselRequest(BaseModel):
     save_draft: bool = False
     page_ids: list[int] | None = None
     scheduled_time: datetime | None = None
+    _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
     publish_now: bool = False
 
 
@@ -207,6 +213,7 @@ class CarouselPublishDraftRequest(BaseModel):
     post_ids: list[int]
     publish_now: bool = False
     scheduled_time: datetime | None = None
+    _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
 
 
 class CarouselDraftUpdate(BaseModel):
@@ -248,7 +255,7 @@ def _render_template_media(agent: Agent, user_id: int, template_id: str, text: s
             **style_kwargs_for_agent(agent),
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     storage = LocalMediaStorage()
     return storage.put_png(
         key=f"manual_uploads/user_{user_id}/{uuid.uuid4().hex[:12]}-{template_id}.png",
@@ -321,7 +328,7 @@ def manual_draft(payload: DraftRequest, request: Request, db: Session = Depends(
     try:
         return {"ok": True, **manual.draft_from_prompt(agent=agent, topic=payload.topic, content_type=payload.content_type)}
     except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
 
 
 @router.post("/draft/approve")
@@ -369,7 +376,7 @@ def manual_link(payload: LinkDraftRequest, request: Request, db: Session = Depen
     try:
         return {"ok": True, **manual.draft_from_link(agent=agent, url=payload.url, content_type=payload.content_type)}
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=safe_error_message(exc, "Something went wrong on our side. Try again in a moment.")) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -401,7 +408,7 @@ def manual_screenshot_repost(payload: ScreenshotRepostRequest, request: Request,
             publish_now=payload.publish_now,
         )
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=safe_error_message(exc, "Something went wrong on our side. Try again in a moment.")) from exc
     posts = result.pop("posts")
     assets = result.pop("assets")
     return {
@@ -429,7 +436,7 @@ def manual_ai_video(payload: AiVideoRequest, request: Request, db: Session = Dep
         try:
             page = manual.fetch_article(payload.url)
         except RuntimeError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+            raise HTTPException(status_code=502, detail=safe_error_message(exc, "Something went wrong on our side. Try again in a moment.")) from exc
         source_text = " ".join((page.text or "").split())[:2000]
         if page.title:
             source_text = f"{page.title}. {source_text}"
@@ -459,9 +466,9 @@ def manual_ai_video(payload: AiVideoRequest, request: Request, db: Session = Dep
             ),
         }
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -515,7 +522,7 @@ def manual_ai_video_enqueue(payload: AiVideoJobRequest, request: Request, db: Se
         try:
             page = manual.fetch_article(payload.url)
         except RuntimeError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+            raise HTTPException(status_code=502, detail=safe_error_message(exc, "Something went wrong on our side. Try again in a moment.")) from exc
         source_text = " ".join((page.text or "").split())[:2000]
         if page.title:
             source_text = f"{page.title}. {source_text}"
@@ -542,7 +549,17 @@ def manual_ai_video_enqueue(payload: AiVideoJobRequest, request: Request, db: Se
         # setup step, not a job that fails after minutes of rendering.
         get_provider(provider_name)
     except (ValueError, AIProviderError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
+    # Daily quota + queued-work concurrency at enqueue time (the render
+    # itself runs in a worker, outside any in-request generation slot).
+    from backend.security.quotas import check_generation_concurrency, reserve_generation
+
+    active = db.query(AiVideoJob).filter(
+        AiVideoJob.user_id == user.id,
+        AiVideoJob.status.in_(["pending", "running"]),
+    ).count()
+    check_generation_concurrency(active)
+    reserve_generation(user.id, "image")
     job_request = {
         "prompt": payload.prompt,
         "source_text": source_text,
@@ -603,28 +620,32 @@ def manual_long_to_shorts(payload: LongToShortsRequest, request: Request, db: Se
             detail="Refusing URL ingest without own_or_licensed=True — only the "
             "influencer's own uploads, licensed, or public-domain material.",
         )
-    from backend.video_pipeline.tasks import long_to_shorts_task
+    from backend.video_pipeline.job_tracking import enqueue_long_to_shorts
 
-    job = long_to_shorts_task.delay(
-        source_url=payload.source_url,
-        source_path=payload.source_path,
-        own_or_licensed=payload.own_or_licensed,
-        topic=payload.topic,
-        top_n=payload.top_n,
-    )
+    job = enqueue_long_to_shorts(db, user_id=user.id, payload={
+        "source_url": payload.source_url,
+        "source_path": payload.source_path,
+        "own_or_licensed": payload.own_or_licensed,
+        "topic": payload.topic,
+        "top_n": payload.top_n,
+        # Caller scope for source_path validation in the worker.
+        "user_id": user.id,
+        "agent_id": payload.agent_id,
+    })
     return {"ok": True, "task_id": job.id}
 
 
 @router.get("/long-to-shorts/{task_id}")
-def manual_long_to_shorts_status(task_id: str, request: Request) -> dict:
-    require_user(request)
-    from backend.workers.celery_app import celery_app
+def manual_long_to_shorts_status(task_id: str, request: Request, db: Session = Depends(get_db)) -> dict:
+    user = require_user(request)
+    from backend.video_pipeline.job_tracking import (
+        owned_long_to_shorts_job,
+        sync_long_to_shorts_status,
+    )
 
-    res = celery_app.AsyncResult(task_id)
-    payload: dict = {"task_id": task_id, "state": res.state}
-    if res.ready():
-        payload["result"] = res.result if isinstance(res.result, dict) else {"value": str(res.result)}
-    return payload
+    # Ownership first: another user's task id is a 404, never a result.
+    job = owned_long_to_shorts_job(db, task_id=task_id, user_id=user.id)
+    return sync_long_to_shorts_status(db, job)
 
 
 # ---------------------------------------------------------------------------
@@ -649,7 +670,7 @@ def manual_carousel(payload: CarouselRequest, request: Request, db: Session = De
             slides=edited, caption=payload.caption,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     slides = manual.render_carousel_slides(agent, user.id, drafted["carousel"])
     content_json = {
         "kind": "carousel",
@@ -772,7 +793,7 @@ def manual_carousel_update_draft(post_id: int, payload: CarouselDraftUpdate, req
             caption=payload.caption,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     slides = manual.render_carousel_slides(agent, user.id, drafted["carousel"])
     post.content = drafted["caption"]
     post.media_urls = [sl["media_url"] for sl in slides if sl.get("media_url")]
@@ -816,7 +837,7 @@ def manual_keyword_create(payload: KeywordActionRequest, request: Request, db: S
             action=payload.action, post_id=payload.post_id,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     return {"ok": True, **keyword_action_to_dict(row)}
 
 
@@ -899,9 +920,9 @@ async def manual_upload(request: Request, file: UploadFile = File(...)) -> dict:
             status_code=400,
             detail=f"Unsupported file type {suffix or '(none)'} — allowed: {sorted(ALLOWED_UPLOAD_SUFFIXES)}",
         )
-    data = await file.read()
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 200 MB cap")
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 16 MB cap")
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
     storage = LocalMediaStorage()

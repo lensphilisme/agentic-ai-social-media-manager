@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.errors import safe_error_message
 from sqlalchemy.orm import Session
 
 from backend.db.session import get_db
@@ -21,7 +22,7 @@ def generate_media(payload: MediaGenerateRequest, db: Session = Depends(get_db))
     try:
         return engine.generate(payload)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
 
 
 @router.post("/generate-many", response_model=MediaAssetBatchResponse)
@@ -35,4 +36,4 @@ def generate_media_many(payload: MediaGenerateRequest, db: Session = Depends(get
         items = engine.generate_many(payload)
         return MediaAssetBatchResponse(items=items)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))

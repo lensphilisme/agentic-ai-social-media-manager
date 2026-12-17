@@ -525,7 +525,9 @@ def _cut_vertical(src: Path, out: Path, duration: float, *, zoom_in: bool) -> Pa
     else:
         vf = (f"scale={VERTICAL_W}:{VERTICAL_H}:force_original_aspect_ratio=increase,"
               f"crop={VERTICAL_W}:{VERTICAL_H},setsar=1")
-    _ffmpeg("-ss", "0", "-t", f"{duration:.2f}", "-i", str(src),
+    # Loop the source so a clip shorter than the segment still fills it
+    # (a short final clip must not truncate the narration tail).
+    _ffmpeg("-stream_loop", "-1", "-i", str(src), "-t", f"{duration:.2f}",
             "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast",
             "-crf", "23", "-r", "30", str(out))
     return out
@@ -676,6 +678,21 @@ def render_mpt_style_video(
                          "sentence_duration_s": round(sent_dur, 2),
                          "zoom_in": zoom, "segment_path": str(seg_path)})
     total_video = sum(s["actual_duration_s"] for s in segments)
+    # Segment durations come from word spans + the max-clip clamp, which
+    # can sum to LESS than the narration (pauses, a clamped long
+    # sentence) — the concat would then cut the narration tail off
+    # mid-sentence. Hold the final segment longer so the video always
+    # covers the full narration.
+    deficit = narration_duration - total_video
+    if deficit > 0.05 and segments:
+        last = segments[-1]
+        extended = round(last["duration_s"] + deficit, 2)
+        _cut_vertical(Path(last["clip_path"]), Path(last["segment_path"]),
+                      extended, zoom_in=bool(last["zoom_in"]))
+        last["duration_s"] = extended
+        last["actual_duration_s"] = round(probe_duration(Path(last["segment_path"])), 2)
+        last["extended_to_cover_narration_s"] = round(deficit, 2)
+        total_video = sum(s["actual_duration_s"] for s in segments)
     # Never run video past the narration (+0.5 s tail); the concat -t
     # trims the last segment, so cap the total here to match.
     total_video = round(min(total_video, narration_duration + 0.5), 2)

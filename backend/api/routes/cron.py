@@ -8,10 +8,27 @@ the same work beat would, eagerly in-process.
 
 Auth is the shared secret only (env ``CRON_SECRET``) — no user session,
 and this route is exempt from the gateway HMAC in ``backend/api/main.py``
-(the secret is its auth). Unset secret -> 503, never open. Safe to call
-repeatedly: queue filling is buffer-capped with generation keys/leases,
-publishing claims due posts, and an in-process lock makes overlapping
-ticks skip instead of stacking.
+(the secret is its auth). Unset secret -> 503, never open.
+
+Stall-proofing (a due post must never wait behind slow generation):
+- Publish-due runs FIRST, in its own thread with its own deadline
+  (``CRON_PUBLISH_DEADLINE_S``), and again after each generation
+  phase. Publishing claims are CAS, so overlapping publish phases
+  cannot double-send.
+- The rest of the tick has a time budget (``CRON_TICK_BUDGET_S``):
+  optional steps (recovery, scheduler, agent cycles, engagement,
+  analytics) are not started once it is exhausted. One in-flight
+  generation can overrun the budget — that is exactly why publish
+  is separate.
+- Generation starts are capped per tick across scheduler + agent
+  cycles (``CRON_TICK_MAX_GENERATION_SLOTS``); the rest defer.
+- Overlapping ticks do not stack generation, but they DO still run
+  the publish-due phase: a tick that arrives while a previous tick
+  is stuck in a 240s gateway generation publishes due posts instead
+  of skipping everything.
+- Mutual exclusion is a Postgres advisory lock when the database is
+  Postgres (multi-instance safe), with the in-process lock as the
+  always-on fallback (SQLite/local, or advisory lock unavailable).
 """
 from __future__ import annotations
 
@@ -22,6 +39,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request
 
+from backend.errors import safe_error_message
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -29,6 +47,70 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _tick_lock = threading.Lock()
+_publish_lock = threading.Lock()
+
+# Stable advisory-lock keys (arbitrary, namespaced by value).
+_TICK_LOCK_KEY = 727001
+_PUBLISH_LOCK_KEY = 727002
+
+
+class _AdvisoryLock:
+    """Postgres session advisory lock, held on a dedicated connection.
+
+    ``acquire`` returns "acquired", "contended" (another instance
+    holds it), or "fallback" (not Postgres / lock unavailable: the
+    in-process lock is the only guard, which is correct for the
+    single-instance free deployment and local SQLite).
+    """
+
+    def __init__(self, key: int) -> None:
+        self._key = key
+        self._conn = None
+
+    def acquire(self) -> str:
+        try:
+            from sqlalchemy import text
+
+            from backend.db.session import engine
+
+            if engine.dialect.name != "postgresql":
+                return "fallback"
+            conn = engine.connect()
+            try:
+                got = conn.execute(
+                    text("SELECT pg_try_advisory_lock(:k)"), {"k": self._key}
+                ).scalar()
+                conn.commit()
+            except Exception:
+                conn.close()
+                raise
+            if not got:
+                conn.close()
+                return "contended"
+            self._conn = conn
+            return "acquired"
+        except Exception:
+            logger.warning(
+                "cron advisory lock %s unavailable; in-process lock only",
+                self._key, exc_info=True,
+            )
+            return "fallback"
+
+    def release(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is None:
+            return
+        try:
+            from sqlalchemy import text
+
+            conn.execute(
+                text("SELECT pg_advisory_unlock(:k)"), {"k": self._key}
+            )
+            conn.commit()
+        except Exception:
+            logger.warning("cron advisory unlock %s failed", self._key, exc_info=True)
+        finally:
+            conn.close()
 
 
 def _active_agent_ids() -> list[int]:
@@ -63,68 +145,187 @@ def _summarize(result: object) -> object:
     return str(result)
 
 
-def _run_step(name: str, fn, results: dict) -> None:
+def _run_step(name: str, fn, results: dict):
+    """Run one step, record its summary, return the raw result."""
     try:
-        results[name] = _summarize(fn())
+        raw = fn()
+        results[name] = _summarize(raw)
+        return raw
     except Exception as exc:  # one failing step must not kill the tick
         logger.exception("cron tick step %s failed", name)
-        results[name] = {"ok": False, "error": str(exc)}
+        results[name] = {"ok": False, "error": safe_error_message(exc, f"Cron step {name} failed.")}
+        return None
+
+
+def _run_optional(name: str, fn, results: dict, deadline: float):
+    """Optional work: never started once the tick budget is spent."""
+    if time.monotonic() >= deadline:
+        results[name] = {"skipped": "budget_exhausted"}
+        return None
+    return _run_step(name, fn, results)
+
+
+def _publish_due_phase() -> dict:
+    """Publish due posts now, bounded by its own deadline.
+
+    Runs in a daemon thread so a slow publish (network) cannot hold
+    the tick hostage, and is gated by its own lock (not the tick
+    lock) so an overlapping tick can publish while generation from
+    the previous tick is still running. If the deadline passes the
+    thread keeps publishing in the background and holds the publish
+    lock until done; CAS post claims prevent double-sends.
+    """
+    if not _publish_lock.acquire(blocking=False):
+        return {"skipped": "publish_already_running"}
+    advisory = _AdvisoryLock(_PUBLISH_LOCK_KEY)
+    if advisory.acquire() == "contended":
+        _publish_lock.release()
+        return {"skipped": "publish_already_running"}
+
+    outcome: dict = {}
+
+    def work() -> None:
+        try:
+            from backend.workers import tasks
+
+            outcome["result"] = _summarize(tasks.post_scheduler_worker_tick())
+        except Exception as exc:
+            logger.exception("cron publish-due phase failed")
+            outcome["result"] = {"ok": False, "error": safe_error_message(exc, "Publish-due phase failed.")}
+        finally:
+            advisory.release()
+            _publish_lock.release()
+
+    thread = threading.Thread(target=work, name="cron-publish-due", daemon=True)
+    thread.start()
+    thread.join(timeout=max(1, int(settings.cron_publish_deadline_s)))
+    if thread.is_alive():
+        return {
+            "ok": False,
+            "error": "publish_deadline_exceeded",
+            "still_running": True,
+        }
+    return outcome.get("result", {"ok": False, "error": "publish produced no result"})
+
+
+def _generation_slots_used(raw: object) -> int:
+    """Slots a scheduler/agent-cycle result reports having started."""
+    if not isinstance(raw, dict):
+        return 0
+    ensured = raw.get("ensured")
+    if isinstance(ensured, dict) and isinstance(ensured.get("generation_slots_used"), int):
+        return ensured["generation_slots_used"]
+    state = raw.get("state")
+    if isinstance(state, dict):
+        generation = state.get("generation")
+        if isinstance(generation, dict) and isinstance(
+            generation.get("generation_slots_used"), int
+        ):
+            return generation["generation_slots_used"]
+    return 0
 
 
 def _run_tick_work() -> dict:
     """The work beat would do, composed from the same task functions.
 
-    Mirrors ``build_beat_schedule``: publish-due + job recovery always;
-    with the orchestrator enabled also scheduler (RSS + batch-create
-    scheduled queue + publish due), per-agent cycles, per-agent
-    engagement, and analytics. With it disabled, scheduler only (the
+    Order is the fix: publish-due first (own deadline), then bounded
+    optional work, publishing again after generation phases. With
+    the orchestrator enabled also per-agent cycles, per-agent
+    engagement, and analytics; with it disabled, scheduler only (the
     separate comment/engagement/analytics/agent-engine cadences are
     not replicated here).
     """
     from backend.workers import tasks
     from backend.workers.jobs import recover as jobs_recover
 
-    results: dict = {}
-    _run_step("jobs_recover", jobs_recover, results)
-    _run_step("publish_due", tasks.post_scheduler_worker_tick, results)
-    _run_step("scheduler", tasks.scheduler_tick, results)
+    budget_s = max(1, int(settings.cron_tick_budget_s))
+    slot_cap = max(0, int(settings.cron_tick_max_generation_slots))
+    deadline = time.monotonic() + budget_s
+    results: dict = {"budget_s": budget_s, "generation_slots_cap": slot_cap}
+
+    # 1) Due posts first -- never behind recovery/RSS/generation.
+    results["publish_due"] = _publish_due_phase()
+
+    # 2) Bounded optional work.
+    _run_optional("jobs_recover", jobs_recover, results, deadline)
+    scheduler_raw = _run_optional(
+        "scheduler",
+        lambda: tasks.scheduler_tick(
+            max_generation_slots=slot_cap,
+            deadline_monotonic=deadline,
+            publish_first=False,  # just published above
+        ),
+        results,
+        deadline,
+    )
+    slots_used = _generation_slots_used(scheduler_raw)
+
+    # 3) Posts that became due while the scheduler generated.
+    results["publish_due_after_scheduler"] = _publish_due_phase()
+
     if settings.orchestrator_enabled:
         agent_ids = _active_agent_ids()
         results["agent_count"] = len(agent_ids)
-        cycles = {}
+        cycles: dict = {}
         for agent_id in agent_ids:
-            _run_step(
+            remaining = max(0, slot_cap - slots_used)
+            raw = _run_optional(
                 f"agent_{agent_id}",
-                lambda aid=agent_id: tasks.run_agent_cycle(aid),
+                lambda aid=agent_id, rem=remaining: tasks.run_agent_cycle(
+                    aid, max_generation_slots=rem, deadline_monotonic=deadline
+                ),
                 cycles,
+                deadline,
             )
+            slots_used += _generation_slots_used(raw)
         results["agent_cycles"] = cycles
-        engagement = {}
+        if agent_ids:
+            results["publish_due_after_agents"] = _publish_due_phase()
+        engagement: dict = {}
         for agent_id in agent_ids:
-            _run_step(
+            _run_optional(
                 f"agent_{agent_id}",
                 lambda aid=agent_id: tasks.engagement_run_for_agent(aid),
                 engagement,
+                deadline,
             )
         results["engagement"] = engagement
-        _run_step("analytics", tasks.analytics_tick, results)
+        _run_optional("analytics", tasks.analytics_tick, results, deadline)
+    results["generation_slots_used"] = slots_used
     return results
 
 
 @router.post("/internal/cron/tick")
 def cron_tick(request: Request) -> dict:
-    secret = settings.cron_secret
+    secret = settings.cron_secret or ""
     if not secret:
         raise HTTPException(status_code=503, detail="cron tick not configured")
     provided = request.headers.get("x-cron-secret") or ""
     if not hmac.compare_digest(provided, secret):
         raise HTTPException(status_code=401, detail="invalid cron secret")
-    if not _tick_lock.acquire(blocking=False):
-        return {"ok": True, "skipped": "already_running"}
     started = time.monotonic()
+    if not _tick_lock.acquire(blocking=False):
+        # A previous tick is still running (e.g. stuck in a slow
+        # gateway generation): do not stack another generation
+        # phase, but DO publish due posts -- they must not wait.
+        return {
+            "ok": True,
+            "skipped": "already_running",
+            "publish_due": _publish_due_phase(),
+            "duration_s": round(time.monotonic() - started, 3),
+        }
+    advisory = _AdvisoryLock(_TICK_LOCK_KEY)
     try:
+        if advisory.acquire() == "contended":
+            return {
+                "ok": True,
+                "skipped": "already_running",
+                "publish_due": _publish_due_phase(),
+                "duration_s": round(time.monotonic() - started, 3),
+            }
         results = _run_tick_work()
     finally:
+        advisory.release()
         _tick_lock.release()
     return {
         "ok": True,

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { apiGetJson, apiPatchJson, apiPostJson, mediaPreviewUrl } from "@/lib/api";
 import { WizardDone, WizardNav, WizardProgress, type WizardStepDef } from "@/components/Wizard";
+import { HashtagSuggestions } from "@/components/HashtagSuggestions";
 import { localInputToUtc } from "@/lib/display-time";
 import type { WorkspaceAgent, WorkspacePage } from "@/lib/workspace";
 
@@ -69,37 +70,22 @@ const CAROUSEL_STYLES: { key: string; label: string; minIdeas: number; maxIdeas:
   { key: "tutorial", label: "Tutorial — 9–12 slides, 3–6 ideas", minIdeas: 3, maxIdeas: 6 },
 ];
 
-/** Turn a FastAPI error (`API 422: {"detail": ...}`) into a plain sentence.
- * 422 judge failures carry score + reasons; 400s carry the plain detail. */
+/** API errors already arrive as plain sentences (lib/api.ts). */
 function readableError(e: unknown, fallback: string): string {
-  const raw = e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : fallback;
-  const m = raw.match(/^API (\d+): ([\s\S]*)$/);
-  if (!m) return raw;
-  try {
-    const body = JSON.parse(m[2]) as { detail?: unknown };
-    const d = body.detail;
-    if (typeof d === "string") return d;
-    if (d && typeof d === "object") {
-      const o = d as { message?: string; score?: number; reasons?: string[] };
-      const parts = [o.message || `Request failed (${m[1]})`];
-      if (typeof o.score === "number") parts.push(`Judge score: ${o.score}/100.`);
-      if (o.reasons?.length) parts.push(o.reasons.join(" "));
-      return parts.join(" ");
-    }
-  } catch { /* not JSON — fall through to the raw message */ }
-  return raw;
+  const raw = e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : "";
+  return raw && !raw.startsWith("API ") ? raw : fallback;
 }
 
 type Props = { agents: WorkspaceAgent[]; pages: WorkspacePage[]; accountZone: string };
 
 const MODES: { id: Mode; label: string; hint: string }[] = [
-  { id: "type", label: "Type a post", hint: "Your own words — no judge gate." },
-  { id: "prompt", label: "Prompt → draft", hint: "AI draft, judge-scored, you approve." },
-  { id: "link", label: "Link → post", hint: "Fetch + summarise a link, judge-scored." },
-  { id: "video", label: "Prompt / link → AI video", hint: "Script → voice → edit. Needs LLM + voice keys." },
-  { id: "shorts", label: "Long video → shorts", hint: "Existing pipeline: transcribe, score moments, clip." },
-  { id: "carousel", label: "Create carousel", hint: "Topic + ideas → 7-role slide set, judge-scored." },
-  { id: "screenshot", label: "Screenshot repost", hint: "Snapshot a public post, add your caption, judge-scored." },
+  { id: "type", label: "Type a post", hint: "Your own words — no quality check." },
+  { id: "prompt", label: "Prompt → draft", hint: "AI draft, quality-checked, you approve." },
+  { id: "link", label: "Link → post", hint: "Fetch + summarise a link, quality-checked." },
+  { id: "video", label: "Prompt / link → AI video", hint: "Script → voice → edit. Needs AI writing and voice set up." },
+  { id: "shorts", label: "Long video → shorts", hint: "Transcribe, pick the best moments, and clip." },
+  { id: "carousel", label: "Create carousel", hint: "Topic + ideas → 7-role slide set, quality-checked." },
+  { id: "screenshot", label: "Screenshot repost", hint: "Snapshot a public post, add your caption, quality-checked." },
   { id: "keywords", label: "Comment keywords", hint: "Keyword → reply + DM. Replies are not sending yet." },
 ];
 
@@ -242,7 +228,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
       const res = await apiPostJson<CarouselResult>("/manual/carousel", carouselBody(false));
       applyCarouselResult(res);
       if (!res.publishable && res.judge) {
-        setErr(`Carousel failed the judge (${res.judge.score}/100): ${res.judge.reasons.join(" ")} — held, nothing posted. Edit the slides below or draft again.`);
+        setErr(`Carousel did not pass the quality check (${res.judge.score}/100): ${res.judge.reasons.join(" ")} — held, nothing posted. Edit the slides below or draft again.`);
       }
     } catch (e: unknown) { fail(e, "Failed to draft carousel"); } finally { setBusy(false); }
   }
@@ -297,7 +283,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
       });
       setCarouselDirty(true);
       setDraftPostIds([]);
-      setDone("AI wrote the slides — edit any of them, then Save draft to preview and judge-score.");
+      setDone("AI wrote the slides — edit any of them, then Save draft to preview and quality-check.");
     } catch (e: unknown) { fail(e, "AI could not write the slides — your text is unchanged"); } finally { setBusy(false); }
   }
 
@@ -330,7 +316,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
     try {
       if (!carousel && editSlides.length < 2) throw new Error("Draft the slides first.");
       if (!checkedPageIds.length) throw new Error("Pick at least one page.");
-      // Publish-the-draft: save edits first (re-judges unless typed), then
+      // Publish-the-draft: save edits first (re-checks unless typed), then
       // publish those exact saved posts — nothing is regenerated.
       let ids = draftPostIds;
       let publishable = carousel?.publishable ?? true;
@@ -339,7 +325,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
         ids = saved.ids;
         publishable = saved.publishable;
       }
-      if (!publishable) throw new Error("This carousel failed the judge — it cannot be posted. Edit the slides and save again.");
+      if (!publishable) throw new Error("This carousel did not pass the quality check — it cannot be posted. Edit the slides and save again.");
       const { scheduled_time } = scheduleArg();
       const res = await apiPostJson<{ posts: CreatedPost[] }>("/manual/carousel/publish-draft", {
         agent_id: Number(agentId), post_ids: ids,
@@ -509,7 +495,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
       if (res) {
         complete(kind === "schedule"
           ? `Scheduled ${res.posts.length} post(s) for ${scheduledLocal}: ${res.posts.map((p) => `#${p.id}`).join(", ")}.`
-          : `Saved ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id} (${p.post_status})`).join(", ")}. Your own words — no judge score.`);
+          : `Saved ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id} (${p.post_status})`).join(", ")}. Your own words — no quality score.`);
       }
     } catch (e: unknown) { fail(e, "Failed to save post"); } finally { setBusy(false); }
   }
@@ -529,7 +515,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
         scheduled_time,
         publish_now: publishNow,
       });
-      complete(`Approved (judge ${res.judge.score}/100) — ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id} (${p.post_status})`).join(", ")}.`);
+      complete(`Approved (quality score ${res.judge.score}/100) — ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id} (${p.post_status})`).join(", ")}.`);
     } catch (e: unknown) { fail(e, "Failed to approve draft"); } finally { setBusy(false); }
   }
 
@@ -539,7 +525,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
       const res = await apiPostJson<DraftResult>("/manual/draft", { agent_id: Number(agentId), topic });
       setDraft(res);
       setDraftText(res.draft);
-      if (!res.publishable) setErr(`Draft failed the judge (${res.judge.score}/100): ${res.judge.reasons.join(" ")} — edit it and approve to re-judge, or regenerate.`);
+      if (!res.publishable) setErr(`Draft did not pass the quality check (${res.judge.score}/100): ${res.judge.reasons.join(" ")} — edit it and approve to re-check, or regenerate.`);
     } catch (e: unknown) { fail(e, "Failed to generate draft"); } finally { setBusy(false); }
   }
 
@@ -549,7 +535,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
       const res = await apiPostJson<DraftResult>("/manual/link", { agent_id: Number(agentId), url: linkUrl });
       setDraft(res);
       setDraftText(res.draft);
-      if (!res.publishable) setErr(`Draft failed the judge (${res.judge.score}/100): ${res.judge.reasons.join(" ")} — edit it and approve to re-judge, or try another link.`);
+      if (!res.publishable) setErr(`Draft did not pass the quality check (${res.judge.score}/100): ${res.judge.reasons.join(" ")} — edit it and approve to re-check, or try another link.`);
     } catch (e: unknown) { fail(e, "Failed to fetch or summarise the link"); } finally { setBusy(false); }
   }
 
@@ -569,7 +555,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   }
 
   /** Proposal 1: enqueue a background AI-video job and poll its status.
-   * The judge gate still runs first inside the job — a failing script
+   * The quality check still runs first inside the job — a failing script
    * never starts a paid generation — and the job row records the
    * failure, so the UI shows the reason instead of hanging. */
   async function enqueueAiVideo() {
@@ -583,7 +569,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
         video_template: videoTemplate,
       });
       setAiVideoJobId(res.job_id);
-      setDone(`Background job #${res.job_id} started — polling for the finished video…`);
+      setDone(`Working on it — job #${res.job_id} started — polling for the finished video…`);
     } catch (e: unknown) { fail(e, "Failed to start the background video job"); } finally { setBusy(false); }
   }
 
@@ -603,7 +589,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
             setVideoResult(r);
             complete(`Video ready: ${r.video_path} (${r.duration_seconds}s).${r.estimated_cost_usd != null ? ` Estimated cost: $${r.estimated_cost_usd} (${r.clip_count} clips, ${r.provider ?? res.provider}).` : ""}${res.post_id ? ` Draft post #${res.post_id}.` : ""}`);
           } else {
-            setDone(`Background job #${res.job_id} finished: ${res.video_path ?? ""}`);
+            setDone(`Working on it — job #${res.job_id} finished: ${res.video_path ?? ""}`);
           }
         } else if (res.status === "failed") {
           if (timer) clearInterval(timer);
@@ -626,8 +612,8 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
         top_n: 3,
       });
       setShortsTaskId(res.task_id);
-      setDone(`Pipeline started (task ${res.task_id}). Polling for clips…`);
-    } catch (e: unknown) { fail(e, "Failed to start the pipeline"); } finally { setBusy(false); }
+      setDone(`Started (task ${res.task_id}). Looking for your clips…`);
+    } catch (e: unknown) { fail(e, "Could not start making clips"); } finally { setBusy(false); }
   }
 
   useEffect(() => {
@@ -641,7 +627,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
         setShortsStatus(res);
         if (res.state === "SUCCESS") {
           if (timer) clearInterval(timer);
-          setDone(res.result?.ok ? `Shorts ready: ${(res.result.clips || []).length} clip(s).` : `Pipeline finished with an error: ${res.result?.error || res.result?.note || "unknown"}`);
+          setDone(res.result?.ok ? `Shorts ready: ${(res.result.clips || []).length} clip(s).` : `Making clips finished with a problem: ${res.result?.error || res.result?.note || "unknown"}`);
         }
       } catch { /* keep polling on transient errors */ }
     };
@@ -651,11 +637,16 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   }, [shortsTaskId]);
 
   async function uploadFile(file: File) {
+    // Honest cap: the whole request is limited to 16 MB end to end.
+    if (file.size > 16 * 1024 * 1024 - 64 * 1024) {
+      setErr("That file is over the 16 MB upload cap. Choose a smaller file.");
+      return;
+    }
     setBusy(true); setErr(null);
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch("/api/backend/manual/upload", { method: "POST", credentials: "same-origin", body: form });
+      const res = await fetch("/api/backend/manual/upload", { method: "POST", credentials: "same-origin", body: form, signal: AbortSignal.timeout(120000) });
       if (!res.ok) throw new Error(`Upload ${res.status}: ${await res.text()}`);
       const body = (await res.json()) as { url: string };
       setUploadedUrl(body.url);
@@ -723,7 +714,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   const carouselJudgeBox = carousel ? (
     carousel.judge ? (
       <div className={`mt-3 rounded-xl border p-3 text-sm ${carousel.judge.passed ? "border-emerald-300/20 bg-emerald-300/10 text-success" : "border-amber-300/20 bg-amber-300/10 text-warning"}`}>
-        <div className="font-medium">Judge score: {carousel.judge.score}/100 — {carousel.judge.passed ? "passed" : "failed"}</div>
+        <div className="font-medium">Quality score: {carousel.judge.score}/100 — {carousel.judge.passed ? "passed" : "failed"}</div>
         <ul className="mt-1 list-disc pl-5 text-xs">
           {carousel.judge.reasons.map((r, i) => <li key={i}>{r}</li>)}
         </ul>
@@ -731,14 +722,14 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
       </div>
     ) : (
       <div className="mt-3 rounded-xl border border-stroke bg-inset p-3 text-sm text-foreground/70">
-        Your own words — no judge score (typed carousel).
+        Your own words — no quality score (typed carousel).
       </div>
     )
   ) : null;
 
   const repostJudgeBox = repost ? (
     <div className={`mt-3 rounded-xl border p-3 text-sm ${repost.judge.passed ? "border-emerald-300/20 bg-emerald-300/10 text-success" : "border-amber-300/20 bg-amber-300/10 text-warning"}`}>
-      <div className="font-medium">Judge score: {repost.judge.score}/100 — {repost.judge.passed ? "passed" : "failed"}</div>
+      <div className="font-medium">Quality score: {repost.judge.score}/100 — {repost.judge.passed ? "passed" : "failed"}</div>
       <ul className="mt-1 list-disc pl-5 text-xs">
         {repost.judge.reasons.map((r, i) => <li key={i}>{r}</li>)}
       </ul>
@@ -748,7 +739,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
 
   const judgeBox = draft ? (
     <div className={`mt-3 rounded-xl border p-3 text-sm ${draft.judge.passed ? "border-emerald-300/20 bg-emerald-300/10 text-success" : "border-amber-300/20 bg-amber-300/10 text-warning"}`}>
-      <div className="font-medium">Judge score: {draft.judge.score}/100 — {draft.judge.passed ? "passed" : "failed"}</div>
+      <div className="font-medium">Quality score: {draft.judge.score}/100 — {draft.judge.passed ? "passed" : "failed"}</div>
       <ul className="mt-1 list-disc pl-5 text-xs">
         {draft.judge.reasons.map((r, i) => <li key={i}>{r}</li>)}
       </ul>
@@ -764,18 +755,18 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
   // every typed input.
   const MODE_STEPS: Record<Mode, WizardStepDef[]> = {
     type: [
-      { id: "write", label: "Write", hint: "Your own words — no judge gate." },
+      { id: "write", label: "Write", hint: "Your own words — no quality check." },
       { id: "style", label: "Style", hint: "Quote template and media (optional)." },
       { id: "review", label: "Review & publish", hint: "Check the text, pages and schedule, then save, schedule or publish." },
     ],
     prompt: [
       { id: "input", label: "Input", hint: "Give the AI a topic to draft from." },
-      { id: "review", label: "Review draft", hint: "Judge score, edit the draft, pick a template." },
+      { id: "review", label: "Review draft", hint: "Quality score, edit the draft, pick a template." },
       { id: "decide", label: "Decide", hint: "Approve as a draft, schedule it, or publish now." },
     ],
     link: [
       { id: "input", label: "Input", hint: "Paste an article URL to fetch and summarise." },
-      { id: "review", label: "Review draft", hint: "Judge score, edit the draft, pick a template." },
+      { id: "review", label: "Review draft", hint: "Quality score, edit the draft, pick a template." },
       { id: "decide", label: "Decide", hint: "Approve as a draft, schedule it, or publish now." },
     ],
     video: [
@@ -785,12 +776,12 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
     ],
     shorts: [
       { id: "source", label: "Source", hint: "A URL, or a path to a video on the server." },
-      { id: "run", label: "Run & clips", hint: "Run the pipeline and watch the clips land." },
+      { id: "run", label: "Run & clips", hint: "Start it and watch the clips appear." },
     ],
     carousel: [
       { id: "topic", label: "Topic & style", hint: "Topic, style, keyword and cover-hook formula." },
       { id: "ideas", label: "Ideas", hint: "One idea per body slide." },
-      { id: "draft", label: "Draft & review", hint: "Draft the slides, check the judge score." },
+      { id: "draft", label: "Draft & review", hint: "Draft the slides, check the quality score." },
       { id: "publish", label: "Publish", hint: "Schedule the carousel or publish it now." },
     ],
     screenshot: [
@@ -894,8 +885,8 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
     <section id="manual" className="scroll-mt-12 space-y-4">
       <h2 className="text-lg font-semibold">Manual Studio — do it by hand</h2>
       <p className="text-sm text-muted">
-        Whatever the AI can do, you can do by hand here. Typed posts are your own words (no judge gate);
-        AI-assisted drafts are judge-scored and held until you approve them. Scheduled posts appear on the Scheduler page.
+        Whatever the AI can do, you can do by hand here. Typed posts are your own words (no quality check);
+        AI-assisted drafts are quality-checked and held until you approve them. Scheduled posts appear on the Scheduler page.
       </p>
 
       <div className="mx-auto w-full max-w-3xl rounded-2xl border border-stroke bg-surface p-5">
@@ -964,7 +955,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                 className="w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               />
               <label className="block text-xs text-muted">
-                Attach media (image / video)
+                Attach media (image / video, up to 16 MB)
                 <input
                   type="file"
                   accept="image/*,video/*"
@@ -981,7 +972,8 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                   <button type="button" onClick={() => setUploadedUrl(null)} className="ml-2 underline">Remove</button>
                 </div>
               ) : null}
-              <p className="text-xs text-muted">Typed posts skip the judge — they are your words. Guardrails (banned phrases, hashtag spam) still apply.</p>
+              <HashtagSuggestions caption={typedText} onChange={setTypedText} agentId={agentId ? Number(agentId) : null} />
+              <p className="text-xs text-muted">Typed posts skip the quality check — they are your words. Safety checks (banned phrases, hashtag spam) still apply.</p>
             </div>
           ) : null}
 
@@ -1012,7 +1004,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                 <button type="button" onClick={() => void createTyped("schedule")} disabled={busy || !typedText.trim() || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Schedule</button>
                 <button type="button" onClick={() => { if (window.confirm("Publish this post to Facebook now?")) void createTyped("publish"); }} disabled={busy || !typedText.trim()} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
               </div>
-              <p className="text-xs text-muted">Typed posts skip the judge — they are your words. Guardrails (banned phrases, hashtag spam) still apply.</p>
+              <p className="text-xs text-muted">Typed posts skip the quality check — they are your words. Safety checks (banned phrases, hashtag spam) still apply.</p>
             </div>
           ) : null}
 
@@ -1045,6 +1037,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
               <div className="text-sm text-muted">Review draft</div>
               {judgeBox}
               <textarea value={draftText} onChange={(e) => setDraftText(e.target.value)} rows={8} className="w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
+              <HashtagSuggestions caption={draftText} onChange={setDraftText} agentId={agentId ? Number(agentId) : null} />
               {templateField}
             </div>
           ) : null}
@@ -1097,13 +1090,13 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
               <label className="block text-xs text-muted">
                 Render
                 <select value={videoRenderStyle} onChange={(e) => setVideoRenderStyle(e.target.value)} className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2">
-                  <option value="local">Local render (colour-base / MoneyPrinter pipeline)</option>
+                  <option value="local">Made on this server (colour background)</option>
                   <option value="ai">AI video — hosted engine (default: fal.ai, paid per second)</option>
                 </select>
               </label>
               {videoRenderStyle === "ai" ? (
                 <>
-                  <p className="text-xs text-muted-2">Hosted generation: default engine fal.ai (Wan 2.5), ~$0.05/s at 480p — one ~5 s clip per beat, chained for longer scripts. The engine is configurable server-side (AI_VIDEO_PROVIDER). The judge gate runs first — a failing script never starts a paid generation. Without the engine&apos;s API key you get a clear error and nothing is charged.</p>
+                  <p className="text-xs text-muted-2">Hosted video service, about $0.05 per second at 480p — one ~5 s clip per beat, chained for longer scripts. The engine is set up by your admin. The quality check runs first — a failing script never starts a paid video. Without the engine&apos;s API key you get a clear error and nothing is charged.</p>
                   <label className="flex items-center gap-2 text-xs text-foreground/70">
                     <input type="checkbox" checked={videoBackground} onChange={(e) => setVideoBackground(e.target.checked)} />
                     Generate in background (recommended — a long video takes 15–30 min on the hosted queue; the Studio polls for it instead of holding one request open)
@@ -1124,7 +1117,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
               )}
               {aiVideoJob ? (
                 <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
-                  <div>Background job #{aiVideoJob.job_id}: <span className="font-mono">{aiVideoJob.status}</span> ({aiVideoJob.progress}%) · engine: <span className="font-mono">{aiVideoJob.provider}</span></div>
+                  <div>Working on it — job #{aiVideoJob.job_id}: <span className="font-mono">{aiVideoJob.status}</span> ({aiVideoJob.progress}%) · made with: <span className="font-mono">{aiVideoJob.provider}</span></div>
                   <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-surface-2">
                     <div className="h-full rounded-full bg-foreground/60" style={{ width: `${aiVideoJob.progress}%` }} />
                   </div>
@@ -1148,14 +1141,14 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
           {step >= 2 && !showCompletion && mode === "shorts" && modeStep === 0 ? (
             <div className="space-y-3">
               <div className="text-sm text-muted">Long video → shorts</div>
-              <p className="text-xs text-muted-2">Runs the existing pipeline: transcribe, score moments, cut 9:16 captioned clips. Clips land in the media dir for review — nothing here publishes.</p>
+              <p className="text-xs text-muted-2">Transcribes the video, picks the best moments, and cuts vertical captioned clips for your review — nothing here publishes.</p>
               <label className="flex items-center gap-2 text-xs text-foreground/70">
                 <input type="checkbox" checked={shortsIsUrl} onChange={(e) => setShortsIsUrl(e.target.checked)} />
                 Source is a URL (otherwise a path on the server)
               </label>
               <label className="block text-xs text-muted">
                 {shortsIsUrl ? "Video URL" : "Server path to the video"}
-                <input value={shortsSource} onChange={(e) => setShortsSource(e.target.value)} placeholder={shortsIsUrl ? "https://example.com/video.mp4" : "media/video_pipeline/input.mp4"} className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
+                <input value={shortsSource} onChange={(e) => setShortsSource(e.target.value)} placeholder={shortsIsUrl ? "https://example.com/video.mp4" : "Paste a link to your video"} className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
               <label className="flex items-center gap-2 text-xs text-foreground/70">
                 <input type="checkbox" checked={shortsOwn} onChange={(e) => setShortsOwn(e.target.checked)} />
@@ -1168,7 +1161,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
             <div className="space-y-3">
               <div className="text-sm text-muted">Run &amp; clips</div>
               <p className="text-xs text-muted-2">Source: <span className="break-all">{shortsSource}</span> ({shortsIsUrl ? "URL" : "server path"})</p>
-              <button type="button" onClick={() => void runShorts()} disabled={busy || !shortsSource.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Starting…" : "Run pipeline"}</button>
+              <button type="button" onClick={() => void runShorts()} disabled={busy || !shortsSource.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Starting…" : "Make clips"}</button>
               {shortsStatus ? (
                 <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
                   <div>Task state: {shortsStatus.state}</div>
@@ -1188,8 +1181,8 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
               <p className="text-xs text-muted-2">
                 Topic + one idea per body slide → a 7-role set (cover, second hook, stake, body per
                 idea, proof, summary, keyword-CTA end). The cover hook is built from the formula
-                you pick and validated to 5–10 words. AI-assisted carousels are judge-scored and
-                held on failure; tick “my own words” to skip the judge, like a typed post.
+                you pick and validated to 5–10 words. AI-assisted carousels are quality-checked and
+                held on failure; tick “my own words” to skip the quality check, like a typed post.
               </p>
               <label className="block text-xs text-muted">
                 Topic
@@ -1215,7 +1208,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
               </label>
               <label className="flex items-center gap-2 text-xs text-foreground/70">
                 <input type="checkbox" checked={carouselTyped} onChange={(e) => setCarouselTyped(e.target.checked)} />
-                These slides are my own words — skip the judge (typed flow)
+                These slides are my own words — skip the quality check (typed flow)
               </label>
             </div>
           ) : null}
@@ -1311,6 +1304,12 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                     <textarea value={editCaption} rows={4} onChange={(e) => { setEditCaption(e.target.value); setCarouselDirty(true); }} className="mt-1 w-full resize-y rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
                   </label>
                   <button type="button" disabled={busy} onClick={() => void aiRewriteIntro()} className="min-h-11 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">AI rewrite intro</button>
+                  <HashtagSuggestions
+                    caption={editCaption}
+                    onChange={(next) => { setEditCaption(next); setCarouselDirty(true); }}
+                    agentId={agentId ? Number(agentId) : null}
+                    defaultPlatform="instagram"
+                  />
                   <label className="flex min-h-11 items-center gap-2 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-xs text-foreground/70">
                     <input type="checkbox" checked={effectiveStoryShare} onChange={(e) => { setStoryShare(e.target.checked); setCarouselDirty(true); }} />
                     Also share cover to Story
@@ -1327,7 +1326,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
               <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
                 <div className="font-medium text-foreground/85">Summary</div>
                 <p className="mt-1">Topic: {carouselTopic}</p>
-                <p>Style: {carouselStyle} · Slides: {editSlides.length} · {carousel?.publishable ? "Passed the judge" : "Not yet drafted / held by the judge"}</p>
+                <p>Style: {carouselStyle} · Slides: {editSlides.length} · {carousel?.publishable ? "Passed the quality check" : "Not yet drafted / held by the quality check"}</p>
                 <p>Draft: {draftPostIds.length && !carouselDirty ? `saved (${draftPostIds.map((i) => `#${i}`).join(", ")}) — these exact slides will post` : "unsaved edits will be saved first, then posted exactly as saved"}</p>
                 <p>Story: {effectiveStoryShare ? "cover also shared to Story" : "feed only"}</p>
                 <p>Pages: {summaryPages}</p>
@@ -1337,7 +1336,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
                 <button type="button" onClick={() => void publishCarousel(false)} disabled={busy || editSlides.length < 2 || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Schedule carousel</button>
                 <button type="button" onClick={() => { if (window.confirm("Publish this carousel now?")) void publishCarousel(true); }} disabled={busy || editSlides.length < 2} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
               </div>
-              {carousel && !carousel.publishable ? <p className="text-xs text-warning">Held by the judge — fix the topic or ideas and draft again. Nothing was posted.</p> : null}
+              {carousel && !carousel.publishable ? <p className="text-xs text-warning">Held by the quality check — fix the topic or ideas and draft again. Nothing was posted.</p> : null}
             </div>
           ) : null}
 
@@ -1346,7 +1345,7 @@ export function ManualStudio({ agents, pages, accountZone }: Props) {
               <div className="text-sm text-muted">Screenshot repost</div>
               <p className="text-xs text-muted-2">
                 Snapshot a public post, add your own caption (1–2 sentences — the caption is
-                judge-scored with the credit line), and post it as an image/story. Max about 1
+                quality-checked with the credit line), and post it as an image/story. Max about 1
                 screenshot-repost in 5 posts: the guard refuses and tells you how many original
                 posts to write first. The URL must be public — private or login-required links
                 are rejected with a clear error, and nothing is captured.

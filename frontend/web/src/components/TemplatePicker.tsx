@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGetJson } from "@/lib/api";
+import { apiGetJson, apiPostJson } from "@/lib/api";
 import { cleanDescription } from "@/lib/template-names";
 
 export type PickerTemplate = {
@@ -93,9 +93,30 @@ export function TemplatePicker({
   onChange: (next: string[]) => void;
 }) {
   const [openFamily, setOpenFamily] = useState<string>("quote");
+  const [favorites, setFavorites] = useState<string[]>([]);
+  const [recent, setRecent] = useState<string[]>([]);
+  useEffect(() => {
+    let mounted = true;
+    apiGetJson<{ favorites: string[]; recent: { template_key: string }[] }>("/templates/preferences")
+      .then((data) => {
+        if (!mounted) return;
+        setFavorites(data.favorites || []);
+        setRecent((data.recent || []).map((r) => r.template_key));
+      })
+      .catch(() => { /* shortcuts are optional; picker still works */ });
+    return () => { mounted = false; };
+  }, []);
+  const byId = new Map(families.flatMap((f) => f.templates.map((t) => [t.id, t] as const)));
+  function toggleFavorite(id: string) {
+    const next = !favorites.includes(id);
+    setFavorites(next ? [...favorites, id] : favorites.filter((x) => x !== id));
+    apiPostJson("/templates/preferences", { template_key: id, favorite: next }).catch(() => {
+      setFavorites(favorites);
+    });
+  }
   const [previews, setPreviews] = useState<Record<string, string | null>>({});
   const previewsRef = useRef<Record<string, string | null>>({});
-  const failedRef = useRef<Set<string>>(new Set());
+  const [failed, setFailed] = useState<Set<string>>(new Set());
   const objectUrls = useRef<string[]>([]);
 
   useEffect(() => {
@@ -116,7 +137,7 @@ export function TemplatePicker({
           setPreviews({ ...previewsRef.current });
         })
         .catch(() => {
-          failedRef.current.add(t.id);
+          setFailed((prev) => new Set(prev).add(t.id));
           previewsRef.current[t.id] = null;
           setPreviews({ ...previewsRef.current });
         });
@@ -129,8 +150,29 @@ export function TemplatePicker({
   }, [families, openFamily, loadPreviews]);
 
   function toggle(id: string) {
-    onChange(selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id]);
+    const adding = !selected.includes(id);
+    onChange(adding ? [...selected, id] : selected.filter((x) => x !== id));
+    if (adding) {
+      setRecent([id, ...recent.filter((x) => x !== id)].slice(0, 12));
+      apiPostJson("/templates/preferences", { template_key: id, used: true }).catch(() => {});
+    }
   }
+  const shortcutRow = (label: string, ids: string[]) => {
+    const items = ids.filter((id) => byId.has(id));
+    if (!items.length) return null;
+    return (
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-medium text-muted">{label}</span>
+        {items.map((id) => (
+          <button key={id} type="button" aria-pressed={selected.includes(id)}
+            onClick={() => toggle(id)}
+            className={`min-h-11 rounded-full border px-3 py-1 text-xs ${selected.includes(id) ? "border-emerald-400/70 bg-emerald-400/10 text-foreground" : "border-stroke bg-surface text-foreground/80 hover:bg-surface-2"}`}>
+            {byId.get(id)?.name || id}
+          </button>
+        ))}
+      </div>
+    );
+  };
 
   if (catalogError) {
     return (
@@ -150,6 +192,8 @@ export function TemplatePicker({
           ? `${selected.length} template${selected.length === 1 ? "" : "s"} selected. The AI picks from these; leave a family empty for its defaults.`
           : "Nothing selected — the AI uses the default template for each form."}
       </p>
+      {shortcutRow("★ Favourites", favorites)}
+      {shortcutRow("Recently used", recent)}
       {families.map((family) => {
         const open = openFamily === family.id;
         const chosen = family.templates.filter((t) => selected.includes(t.id)).length;
@@ -196,15 +240,16 @@ export function TemplatePicker({
                     const checked = selected.includes(t.id);
                     const preview = previews[t.id];
                     return (
-                      <label
+                      <div
                         key={t.id}
-                        className={`flex cursor-pointer flex-col gap-1 rounded-xl border p-2 text-xs transition ${
+                        className={`flex flex-col gap-1 rounded-xl border p-2 text-xs transition ${
                           checked
                             ? "border-emerald-400/70 bg-emerald-400/10"
                             : "border-stroke bg-surface hover:bg-surface-2"
                         }`}
                       >
                         <span className="flex min-h-11 items-start gap-2">
+                          <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2">
                           <input
                             type="checkbox"
                             className="mt-0.5 h-5 w-5 shrink-0"
@@ -217,6 +262,13 @@ export function TemplatePicker({
                               {cleanDescription(t.description || "")}
                             </span>
                           </span>
+                          </label>
+                          <button type="button" aria-pressed={favorites.includes(t.id)}
+                            aria-label={`${favorites.includes(t.id) ? "Remove" : "Add"} ${t.name} ${favorites.includes(t.id) ? "from" : "to"} favourites`}
+                            onClick={() => toggleFavorite(t.id)}
+                            className="min-h-11 min-w-11 shrink-0 rounded-lg border border-stroke bg-surface text-base text-foreground/80 hover:bg-surface-2">
+                            <span aria-hidden="true">{favorites.includes(t.id) ? "★" : "☆"}</span>
+                          </button>
                         </span>
                         {preview ? (
                           // eslint-disable-next-line @next/next/no-img-element
@@ -228,10 +280,10 @@ export function TemplatePicker({
                           />
                         ) : (
                           <span className="flex aspect-[4/5] w-full items-center justify-center rounded-lg border border-stroke bg-inset px-2 text-center text-muted">
-                            {failedRef.current.has(t.id) ? "Preview unavailable" : "Loading preview…"}
+                            {failed.has(t.id) ? "Preview unavailable" : "Loading preview…"}
                           </span>
                         )}
-                      </label>
+                      </div>
                     );
                   })}
                 </div>

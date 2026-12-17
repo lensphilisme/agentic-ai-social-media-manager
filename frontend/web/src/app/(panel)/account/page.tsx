@@ -4,11 +4,13 @@ import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { SectionTabs } from "@/components/SectionTabs";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { AiSettingsPanel } from "@/components/AiSettingsPanel";
+import { BackupPanel } from "@/components/BackupPanel";
 import { apiDeleteJson, apiGetJson, apiPatchJson, apiPostJson, clearSessionCache } from "@/lib/api";
 
 type Settings = {
   timezone: string; daily_text_limit: number; daily_image_limit: number;
-  daily_text_used: number; daily_image_used: number; totp_enabled: boolean;
+  daily_text_used: number; daily_image_used: number; totp_enabled: boolean; is_admin?: boolean;
 };
 type Session = { id: string; label: string; created_at: string; expires_at: string; current: boolean };
 type SecurityEvent = { id: number; event_type: string; created_at: string };
@@ -193,8 +195,8 @@ export default function AccountPage() {
           <p className="text-sm text-muted">Use an IANA timezone such as America/New_York. Daily limits reset at local midnight.</p>
           <p className="text-sm text-foreground/75">Used today: {data.settings.daily_text_used} text requests and {data.settings.daily_image_used} images.</p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <label className="text-sm">Text generations per day<input name="daily_text_limit" className={input} type="number" min={0} max={10000} defaultValue={data.settings.daily_text_limit} required /></label>
-            <label className="text-sm">Images per day<input name="daily_image_limit" className={input} type="number" min={0} max={1000} defaultValue={data.settings.daily_image_limit} required /></label>
+            <label className="text-sm">Text generations per day<input name="daily_text_limit" className={input} type="number" min={0} max={data.settings.is_admin ? 10000 : data.settings.daily_text_limit} defaultValue={data.settings.daily_text_limit} required /></label>
+            <label className="text-sm">Images per day<input name="daily_image_limit" className={input} type="number" min={0} max={data.settings.is_admin ? 1000 : data.settings.daily_image_limit} defaultValue={data.settings.daily_image_limit} required /></label>
           </div>
           <button disabled={busy} className={action}>Save preferences</button>
         </form>
@@ -204,7 +206,7 @@ export default function AccountPage() {
             <div><dt className="text-muted">Text generations</dt><dd className="mt-1 text-xl font-semibold">{data.settings.daily_text_used} <span className="text-sm font-normal text-muted">/ {data.settings.daily_text_limit}</span></dd></div>
             <div><dt className="text-muted">Images</dt><dd className="mt-1 text-xl font-semibold">{data.settings.daily_image_used} <span className="text-sm font-normal text-muted">/ {data.settings.daily_image_limit}</span></dd></div>
           </dl>
-          <p className="text-sm text-muted">Limits reset at local midnight ({data.settings.timezone}). Raise them in the form if agents are hitting the cap.</p>
+          <p className="text-sm text-muted">Limits reset at local midnight ({data.settings.timezone}). {data.settings.is_admin ? "Raise them in the form if agents are hitting the cap." : "You can lower your limits here; only an administrator can raise them."}</p>
         </section>
         <section className={card} aria-labelledby="appearance-heading">
           <h2 id="appearance-heading" className="text-lg font-semibold">Appearance</h2>
@@ -213,6 +215,20 @@ export default function AccountPage() {
         </section>
         </div>
             ),
+          },
+          {
+            id: "ai",
+            label: "AI provider",
+            content: (
+        <div className="grid items-start gap-4 lg:grid-cols-2">
+          <AiSettingsPanel />
+        </div>
+            ),
+          },
+          {
+            id: "backup",
+            label: "Backup & app",
+            content: <BackupPanel />,
           },
           {
             id: "security",
@@ -268,9 +284,9 @@ export default function AccountPage() {
       />
     )}
     <nav aria-label="Legal" className="flex flex-wrap gap-x-5 gap-y-1 pt-1 text-xs text-muted">
-      <Link href="/privacy" className="hover:text-foreground">Privacy Policy</Link>
-      <Link href="/terms" className="hover:text-foreground">Terms of Service</Link>
-      <Link href="/data-deletion" className="hover:text-foreground">Data Deletion</Link>
+      <Link href="/privacy" className="inline-flex min-h-11 items-center hover:text-foreground">Privacy Policy</Link>
+      <Link href="/terms" className="inline-flex min-h-11 items-center hover:text-foreground">Terms of Service</Link>
+      <Link href="/data-deletion" className="inline-flex min-h-11 items-center hover:text-foreground">Data Deletion</Link>
     </nav>
   </div>;
 }

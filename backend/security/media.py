@@ -41,6 +41,44 @@ def check_media_owner(db, key: str | None, user_id: int):
     manual_match = re.match(r'(?:manual_uploads|screenshots)/user_(\d+)/', key)
     if manual_match and int(manual_match.group(1)) == user_id:
         return
+    # Owned generated-media prefixes whose paths carry no user id:
+    # ownership is resolved from the owning row, never assumed.
+    # - gateway/<kind>/<request_id>.<ext>  -> GatewayRequest.user_id
+    # - captions/<job_id>_captioned.* | captions/<job_id>.srt |
+    #   captions/<upload> (matched to a job's stored paths) -> CaptionJob
+    # - captions/user_<id>/... and video_pipeline/user_<id>/... (new
+    #   writers namespace by owner; legacy un-namespaced clips have no
+    #   owner row and stay denied rather than leaking across accounts)
+    owned_match = re.match(r'(?:captions|video_pipeline)/user_(\d+)/', key)
+    if owned_match and int(owned_match.group(1)) == user_id:
+        return
+    if db is not None:
+        gateway_match = re.match(r'gateway/(?:image|video)/([A-Za-z0-9-]{8,64})\.[A-Za-z0-9]+$', key)
+        if gateway_match:
+            from backend.models.gateway_request import GatewayRequest
+            row = db.get(GatewayRequest, gateway_match.group(1))
+            if row is not None and row.user_id == user_id:
+                return
+            raise HTTPException(404, 'Media not found')
+        video_match = re.match(r'video_pipeline/([A-Za-z0-9-]{8,64})/', key)
+        if video_match:
+            from backend.models.operations import Job
+            row = db.get(Job, video_match.group(1))
+            if row is not None and row.kind == 'long_to_shorts' and row.user_id == user_id:
+                return
+            raise HTTPException(404, 'Media not found')
+        caption_match = re.match(r'captions/(\d+)(?:_captioned\.[A-Za-z0-9]+|\.srt)$', key)
+        if key.startswith('captions/'):
+            from backend.models.caption_job import CaptionJob
+            job = db.get(CaptionJob, int(caption_match.group(1))) if caption_match else None
+            if job is None:
+                name = key.rsplit('/', 1)[-1]
+                job = next((j for j in db.query(CaptionJob).filter(CaptionJob.user_id == user_id).order_by(CaptionJob.id.desc()).limit(500).all()
+                            if any((getattr(j, f) or '').replace('\\', '/').rsplit('/', 1)[-1] == name
+                                   for f in ('source_path', 'srt_path', 'output_path'))), None)
+            if job is not None and job.user_id == user_id:
+                return
+            raise HTTPException(404, 'Media not found')
     match = re.match(r'(?:screenshots/)?agent_(\d+)/', key)
     if not match:
         raise HTTPException(404, 'Media not found')

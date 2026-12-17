@@ -72,16 +72,23 @@ def create_app() -> FastAPI:
 
     shared_limits = settings.environment.lower() not in {"local", "development", "test"} and not settings.celery_always_eager
     limit_store = settings.redis_url if shared_limits else None
-    limiter = FixedWindowRateLimiter(max_per_minute=settings.rate_limit_per_minute, redis_url=limit_store)
+    # Each limiter gets its own namespace, which is part of the Redis
+    # key: read/write/gateway/login/verify/cron counters for the same
+    # client must never alias (in-memory instances were already
+    # separate, but Redis keys collided on "global:<client>").
+    limiter = FixedWindowRateLimiter(max_per_minute=settings.rate_limit_per_minute, redis_url=limit_store, namespace="write")
     # Reads get a much larger budget: one server-rendered page fans out
     # dozens of GETs (templates page ~49 thumbnails), so the 120/min
     # write budget made normal browsing 429 — and look like a logout.
-    read_limiter = FixedWindowRateLimiter(max_per_minute=max(600, settings.rate_limit_per_minute), redis_url=limit_store)
-    login_limiter = FixedWindowRateLimiter(max_per_minute=10, redis_url=limit_store)
-    gateway_limiter = FixedWindowRateLimiter(max_per_minute=max(600, settings.rate_limit_per_minute), redis_url=limit_store)
-    verification_limiter = FixedWindowRateLimiter(max_per_minute=8, redis_url=limit_store)
+    read_limiter = FixedWindowRateLimiter(max_per_minute=max(600, settings.rate_limit_per_minute), redis_url=limit_store, namespace="read")
+    login_limiter = FixedWindowRateLimiter(max_per_minute=10, redis_url=limit_store, namespace="login")
+    # Per-gateway-client bound, also split read/write: a burst of GETs
+    # through the proxy must not exhaust the budget a POST needs.
+    gateway_read_limiter = FixedWindowRateLimiter(max_per_minute=max(600, settings.rate_limit_per_minute), redis_url=limit_store, namespace="gateway-read")
+    gateway_write_limiter = FixedWindowRateLimiter(max_per_minute=max(600, settings.rate_limit_per_minute), redis_url=limit_store, namespace="gateway-write")
+    verification_limiter = FixedWindowRateLimiter(max_per_minute=8, redis_url=limit_store, namespace="verify")
     # Cron tick: 1 call/5min legit; cap secret-guessing without blocking it.
-    cron_limiter = FixedWindowRateLimiter(max_per_minute=30, redis_url=limit_store)
+    cron_limiter = FixedWindowRateLimiter(max_per_minute=30, redis_url=limit_store, namespace="cron")
 
     @app.middleware("http")
     async def rate_limit_middleware(request: Request, call_next):
@@ -94,12 +101,21 @@ def create_app() -> FastAPI:
         # (X-Cron-Secret); an external free cron cannot sign gateway HMAC.
         is_cron_tick = request.url.path == "/internal/cron/tick"
         is_gateway_internal = request.url.path.startswith("/internal/gateway/")
-        if settings.proxy_shared_secret and identity is None and not is_cron_tick and not is_gateway_internal:
+        # Instagram fetches cross-post media from a short-lived signed URL;
+        # the HMAC signature (verified in the route) is its credential.
+        is_signed_media = (
+            request.method == "GET"
+            and request.url.path.startswith("/media-files/")
+            and bool(request.query_params.get("sig"))
+            and bool(request.query_params.get("expires"))
+        )
+        if settings.proxy_shared_secret and identity is None and not is_cron_tick and not is_gateway_internal and not is_signed_media:
             return JSONResponse({'detail': 'Verified gateway required'}, status_code=403)
         client_host = identity or client_host
         try:
             if (is_cron_tick or request.url.path == "/internal/gateway/pending-count") and not await asyncio.to_thread(cron_limiter.allow, f"cron:{client_host}"):
                 return JSONResponse({"detail": "Too many cron tick attempts"}, status_code=429)
+            gateway_limiter = gateway_read_limiter if request.method in {"GET", "HEAD"} else gateway_write_limiter
             if not await asyncio.to_thread(gateway_limiter.allow, f"gateway:{client_host}"):
                 return JSONResponse({"detail": "Too many requests from this gateway client"}, status_code=429)
             if request.url.path == "/auth/login" and not await asyncio.to_thread(login_limiter.allow, f"login:{client_host}"):

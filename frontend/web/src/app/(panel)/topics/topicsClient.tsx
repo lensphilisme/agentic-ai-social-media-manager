@@ -8,6 +8,8 @@ import { SectionTabs } from "@/components/SectionTabs";
 type AgentRow = { id: number; name: string; page_id: number };
 type TopicSource = { id: number; agent_id: number; kind: string; config: Record<string, unknown>; enabled: boolean; created_at: string };
 type Topic = { id: number; agent_id: number; title: string; url?: string | null; status: string; published_at?: string | null; created_at: string };
+type RssBulkResult = { input_url: string; status: "created" | "duplicate" | "error"; url?: string | null; source_id?: number | null; error?: string | null };
+type RssIngestResult = { source_id: number; url: string; ok: boolean; inserted: number; error?: string | null };
 
 export function TopicsClient() {
   const userId = Number(process.env.NEXT_PUBLIC_DEMO_USER_ID || 1);
@@ -20,6 +22,8 @@ export function TopicsClient() {
   const [selected, setSelected] = useState<Record<number, boolean>>({});
 
   const [rssUrl, setRssUrl] = useState("");
+  const [rssResults, setRssResults] = useState<RssBulkResult[]>([]);
+  const [ingestResults, setIngestResults] = useState<RssIngestResult[]>([]);
   const [seedText, setSeedText] = useState("");
 
   const [loading, setLoading] = useState(false);
@@ -153,34 +157,37 @@ export function TopicsClient() {
     }
   }
 
+  const rssLines = rssUrl.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean);
+
   async function addRss() {
-    if (!agentId) return;
+    if (!agentId || !rssLines.length) return;
     setLoading(true);
     setErr(null);
+    setRssResults([]);
     try {
-      const raw = rssUrl.trim();
-      // Auto-discover for common patterns (.xml, /feed, /rss, etc.) and for normal site URLs.
-      const discovered = await apiPostJson<{ best_url?: string | null }>("/topics/rss/discover", { url: raw }).catch(
-        () => null,
-      );
-      const bestUrl = (discovered && discovered.best_url ? String(discovered.best_url) : raw) || raw;
-
-      await apiPostJson("/topics/sources", {
-        agent_id: Number(agentId),
-        kind: "rss",
-        config: { url: bestUrl },
-        enabled: true,
-      });
-      if (bestUrl && bestUrl !== raw) {
-        setRssUrl(bestUrl);
+      // Chunked to the API's per-request cap; every line gets its own
+      // created / duplicate / error result — one bad line blocks nothing.
+      const all: RssBulkResult[] = [];
+      for (let i = 0; i < rssLines.length; i += 100) {
+        const res = await apiPostJson<{ results: RssBulkResult[] }>("/topics/sources/bulk", {
+          agent_id: Number(agentId),
+          urls: rssLines.slice(i, i + 100),
+          enabled: true,
+        });
+        all.push(...(res.results || []));
       }
+      setRssResults(all);
+      // Keep only the lines that still need fixing; added/duplicate
+      // lines are done and clear out of the box.
+      const failed = all.filter((r) => r.status === "error").map((r) => r.input_url);
+      setRssUrl(failed.join("\n"));
       await refresh();
     } catch (e: unknown) {
       const msg =
         e && typeof e === "object" && "message" in e
           ? String((e as { message: unknown }).message)
           : null;
-      setErr(msg || "Failed to add RSS source");
+      setErr(msg || "Failed to add RSS sources");
     } finally {
       setLoading(false);
     }
@@ -231,8 +238,11 @@ export function TopicsClient() {
     if (!agentId) return;
     setLoading(true);
     setErr(null);
+    setIngestResults([]);
     try {
-      await apiPostJson(`/topics/ingest/rss?agent_id=${agentId}`, {});
+      const res = await apiPostJson<{ results?: RssIngestResult[] }>(
+        `/topics/ingest/rss?agent_id=${agentId}`, {});
+      setIngestResults(res.results || []);
       await refresh();
     } catch (e: unknown) {
       const msg =
@@ -307,34 +317,69 @@ export function TopicsClient() {
               },
               {
                 id: "rss",
-                label: "RSS feed",
+                label: "RSS feeds",
                 content: (
           <div className="rounded-xl border border-stroke bg-inset p-3">
-            <div className="text-xs text-muted">RSS feed URL</div>
-            <input
-              placeholder="https://example.com/feed.xml"
+            <div className="text-xs text-muted">RSS feed URLs — paste as many as you like, one per line</div>
+            <textarea
+              placeholder={"https://example.com/feed.xml\nhttps://news.example.org/rss\nanother-site.com/atom.xml"}
               value={rssUrl}
               onChange={(e) => setRssUrl(e.target.value)}
-              className="mt-2 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
+              rows={6}
+              spellCheck={false}
+              className="mt-2 w-full resize-y rounded-xl border border-stroke bg-inset-2 px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-stroke-2"
             />
-            <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
+            <p className="mt-1 text-xs text-muted">
+              {rssLines.length ? `${rssLines.length} feed${rssLines.length === 1 ? "" : "s"} ready. ` : ""}
+              Duplicates are skipped automatically. A site URL without a feed path is
+              auto-discovered when ingesting.
+            </p>
+            <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
                 type="button"
                 onClick={addRss}
-                disabled={loading || !agentId}
-                className="rounded-xl border border-stroke bg-surface px-4 py-2 text-sm font-medium text-foreground/85 hover:bg-surface-2 disabled:opacity-60"
+                disabled={loading || !agentId || !rssLines.length}
+                className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm font-medium text-foreground/85 hover:bg-surface-2 disabled:opacity-60"
               >
-                Add RSS Source
+                {loading ? "Adding…" : `Add ${rssLines.length || ""} RSS source${rssLines.length === 1 ? "" : "s"}`.trim()}
               </button>
               <button
                 type="button"
                 onClick={ingestRss}
                 disabled={loading || !agentId}
-                className="rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm font-medium text-success hover:bg-emerald-300/15 disabled:opacity-60"
+                className="min-h-11 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm font-medium text-success hover:bg-emerald-300/15 disabled:opacity-60"
               >
                 Ingest Now
               </button>
             </div>
+            {rssResults.length ? (
+              <ul className="mt-3 space-y-1" aria-label="RSS add results">
+                {rssResults.map((r, i) => (
+                  <li key={`${r.input_url}-${i}`} className="rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-xs">
+                    <span className={r.status === "created" ? "text-success" : r.status === "duplicate" ? "text-warning" : "text-danger"}>
+                      {r.status === "created" ? "Added" : r.status === "duplicate" ? "Already added" : "Not added"}
+                    </span>{" "}
+                    <span className="break-all font-mono text-foreground/75">{r.url || r.input_url}</span>
+                    {r.status === "error" && r.error ? (
+                      <span className="block text-danger">{r.error}</span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {ingestResults.length ? (
+              <ul className="mt-3 space-y-1" aria-label="RSS ingest results">
+                {ingestResults.map((r) => (
+                  <li key={r.source_id} className="rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-xs">
+                    <span className={r.ok ? "text-success" : "text-danger"}>
+                      {r.ok ? `+${r.inserted} topics` : "Failed"}
+                    </span>{" "}
+                    <span className="break-all font-mono text-foreground/75">{r.url}</span>
+                    {!r.ok && r.error ? <span className="block text-danger">{r.error}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
                 ),
               },

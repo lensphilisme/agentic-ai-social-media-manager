@@ -8,6 +8,7 @@ prompt registry (``GET /templates/video``). No render is triggered here;
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from backend.errors import safe_error_message
 
 from backend.security.auth import require_user
 from backend.video_pipeline.motion_design import (
@@ -52,7 +53,7 @@ def motion_template_thumbnail(key: str, request: Request) -> Response:
     try:
         get_motion_template(key)
     except MotionTemplateNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=404, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     path = motion_thumbnail_path(key)
     if not path.is_file():
         raise HTTPException(
@@ -70,6 +71,6 @@ def get_motion_template_route(key: str, request: Request) -> dict:
     try:
         tpl = get_motion_template(key)
     except MotionTemplateNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=404, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     return {"template": tpl.to_dict(),
             "shared_workflow_skills": shared_workflow_skills()}

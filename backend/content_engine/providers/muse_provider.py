@@ -20,7 +20,7 @@ class MuseGatewayProvider(LLMProvider):
 
     name = "muse"
 
-    def generate_json(self, *, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+    def generate_json(self, *, system_prompt: str, user_prompt: str, user_id: int | None = None) -> dict[str, Any]:
         db = SessionLocal()
         try:
             row = gateway.enqueue(
@@ -28,6 +28,9 @@ class MuseGatewayProvider(LLMProvider):
                 kind="text",
                 prompt={"system_prompt": system_prompt, "user_prompt": user_prompt},
                 params={"response_format": "json"},
+                # Text rows carry their owner: per-user queue cap and
+                # strict status ownership apply to generation too.
+                user_id=user_id,
             )
             done = gateway.wait_for_result(db, request_id=row.id)
         except gateway.GatewayError as exc:

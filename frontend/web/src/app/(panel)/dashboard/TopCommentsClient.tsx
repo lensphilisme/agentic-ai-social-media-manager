@@ -94,7 +94,7 @@ export function TopCommentsClient(props: { userId: number }) {
           <tbody className="divide-y divide-stroke">
             {rows.map((r) => (
               <tr key={r.comment_internal_id} className="text-foreground/80 align-top">
-                <td className="px-5 py-4">
+                <td data-label="Comment" className="px-5 py-4">
                   <div className="text-xs text-muted-2">
                     {r.agent_name} | Post {r.post_id} | {r.author || "-"}
                   </div>
@@ -102,9 +102,9 @@ export function TopCommentsClient(props: { userId: number }) {
                     {r.content.length > 220 ? `${r.content.slice(0, 220)}...` : r.content}
                   </div>
                 </td>
-                <td className="px-5 py-4 text-xs text-muted">{r.like_count}</td>
-                <td className="px-5 py-4 text-xs text-muted">{r.pinned ? "yes" : "no"}</td>
-                <td className="px-5 py-4">
+                <td data-label="Likes" className="px-5 py-4 text-xs text-muted">{r.like_count}</td>
+                <td data-label="Pinned" className="px-5 py-4 text-xs text-muted">{r.pinned ? "yes" : "no"}</td>
+                <td data-label="Action" className="px-5 py-4">
                   <button
                     type="button"
                     onClick={() => pin(r.comment_internal_id, r.pinned)}

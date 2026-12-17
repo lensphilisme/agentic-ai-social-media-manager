@@ -14,7 +14,8 @@ export function SideNav() {
       <nav aria-label="Main navigation" className="px-3 pb-6">
         <ul className="space-y-1">
           {navigation.map((item) => {
-            const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
+            const longest = navigation.filter((n) => pathname === n.href || pathname.startsWith(`${n.href}/`)).sort((a, b) => b.href.length - a.href.length)[0];
+            const active = longest?.href === item.href;
             return (
               <li key={item.href}>
                 <Link
@@ -34,6 +35,10 @@ export function SideNav() {
           })}
         </ul>
       </nav>
+      <p className="px-5 pb-5 text-xs text-muted">
+        Press <kbd className="rounded border border-stroke-2 bg-inset-2 px-1 font-mono">?</kbd> for
+        keyboard shortcuts (<kbd className="rounded border border-stroke-2 bg-inset-2 px-1 font-mono">g</kbd> then a letter).
+      </p>
     </aside>
   );
 }

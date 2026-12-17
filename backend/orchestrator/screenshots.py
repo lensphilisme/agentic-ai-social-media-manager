@@ -12,6 +12,13 @@ Safety rules (enforced here, not just documented):
   rejects it.
 - Private-network hosts are rejected (no localhost / RFC1918 / link-local
   capture from the API): a screenshot URL must point at the public internet.
+  SSRF (WAVE 2A): the URL is validated with
+  ``backend.security.http.public_destination`` (DNS-aware, standard ports
+  only) and Chromium never fetches directly — every document, redirect
+  and subresource is routed through the DNS-pinned ``safe_get`` transport
+  (same interception as ``backend/browser_automation``), JavaScript is
+  disabled, and websockets are closed. Redirect-to-private and private
+  subresources are aborted by that transport.
 - Login walls are refused, never screenshotted around: if the page clearly
   demands sign-in, capture raises RuntimeError. Never a fake image.
 
@@ -29,6 +36,8 @@ import ipaddress
 import re
 from pathlib import Path
 from urllib.parse import urlparse
+
+from backend.security.http import public_destination, safe_get
 
 # Selectors for "the post itself" on the platforms we capture from, most
 # specific first. The first visible match wins; anything else falls back
@@ -103,7 +112,57 @@ def validate_screenshot_url(url: str, *, allow_file: bool = False) -> str:
     host = parsed.hostname or ""
     if _is_private_host(host):
         raise ValueError("Screenshot URL must point at a public host (no localhost/private networks)")
+    # Fragments never reach the server; drop before destination checks
+    # (public_destination rejects them).
+    cleaned = cleaned.split("#", 1)[0]
+    try:
+        public_destination(cleaned)
+    except RuntimeError as exc:
+        raise ValueError(
+            "Screenshot URL must point at a public host "
+            f"(no localhost/private networks): {exc}"
+        ) from exc
     return cleaned
+
+
+def _new_capture_page(browser, *, url: str, width: int, height: int,
+                      allow_file: bool):
+    """Page in a JS-off context whose HTTP traffic is SSRF-intercepted.
+
+    Mirrors backend.browser_automation.playwright_capture: Chromium must
+    not resolve untrusted hosts itself, so every GET (document, redirect
+    hop, subresource) is fetched via safe_get — which re-validates each
+    destination as public and pins DNS — and fulfilled back. Anything
+    safe_get rejects (private, redirect-to-private, oversize) is aborted.
+    JavaScript stays off (also blocks WebRTC-style side channels);
+    captures show the server-rendered page. Local file:// fixtures
+    (explicit allow_file opt-in, tests only) skip interception.
+    """
+    context = browser.new_context(
+        viewport={"width": width, "height": height},
+        service_workers="block", java_script_enabled=False)
+    if not (allow_file and url.lower().startswith("file:")):
+        def fetch_public(route):
+            try:
+                if route.request.method != "GET":
+                    route.abort()
+                    return
+                response = safe_get(route.request.url, timeout=10,
+                                    max_bytes=8 * 1024 * 1024)
+                headers = {k: v for k, v in response.headers.items()
+                           if k.lower() not in {"content-encoding",
+                                                "content-length",
+                                                "transfer-encoding",
+                                                "connection"}}
+                route.fulfill(status=response.status_code, headers=headers,
+                              body=response.content)
+            except Exception:
+                route.abort()
+
+        # Context routing also covers popups and frames.
+        context.route("**/*", fetch_public)
+        context.route_web_socket("**/*", lambda ws: ws.close())
+    return context.new_page()
 
 
 def capture_screenshot(
@@ -113,13 +172,14 @@ def capture_screenshot(
     width: int = 1080,
     height: int = 1350,
     timeout_ms: int = 30_000,
+    allow_file: bool = False,
 ) -> Path:
     """Capture a full-page screenshot of ``url`` to ``output_path`` (PNG).
 
     Uses Playwright Chromium (headless). Raises RuntimeError with a clear
     message if Playwright/Chromium is unavailable — never a fake image.
     """
-    url = validate_screenshot_url(url, allow_file=True)
+    url = validate_screenshot_url(url, allow_file=allow_file)
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -133,7 +193,8 @@ def capture_screenshot(
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             try:
-                page = browser.new_page(viewport={"width": width, "height": height})
+                page = _new_capture_page(browser, url=url, width=width, height=height,
+                                 allow_file=allow_file)
                 page.goto(url, timeout=timeout_ms, wait_until="networkidle")
                 page.screenshot(path=str(out), full_page=True)
             finally:
@@ -154,6 +215,7 @@ def capture_post_screenshot(
     width: int = 1080,
     height: int = 1350,
     timeout_ms: int = 30_000,
+    allow_file: bool = False,
 ) -> tuple[Path, dict]:
     """Element-aware capture of a public post for a screenshot-repost.
 
@@ -169,7 +231,7 @@ def capture_post_screenshot(
     honesty note that handle/timestamp visibility is best-effort with
     no OCR guarantee — the UI preview is where the user confirms it.
     """
-    url = validate_screenshot_url(url, allow_file=True)
+    url = validate_screenshot_url(url, allow_file=allow_file)
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -189,7 +251,8 @@ def capture_post_screenshot(
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             try:
-                page = browser.new_page(viewport={"width": width, "height": height})
+                page = _new_capture_page(browser, url=url, width=width, height=height,
+                                 allow_file=allow_file)
                 page.goto(url, timeout=timeout_ms, wait_until="networkidle")
                 try:
                     body_text = page.content()

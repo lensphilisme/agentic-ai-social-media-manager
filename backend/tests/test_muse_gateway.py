@@ -230,6 +230,249 @@ class GatewayTests(unittest.TestCase):
             provider = _build_provider()
         self.assertIsInstance(provider, FallbackProvider)
 
+    # -- Wave 2B: CAS transitions, validation, caps, ownership --------
+
+    def _expire(self, row_id):
+        from backend.models.gateway_request import GatewayRequest
+
+        db = self.Session()
+        try:
+            row = db.get(GatewayRequest, row_id)
+            row.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            db.commit()
+        finally:
+            db.close()
+
+    def test_respond_after_expiry_409_and_no_orphan_file(self) -> None:
+        import os
+        import tempfile
+
+        from config.settings import settings
+
+        row = self._enqueue(kind="image", prompt={"prompt": "a cat"})
+        self._expire(row.id)
+        client = self._client()
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(settings, "media_local_dir", tmp), patch.object(
+                settings, "media_storage", "local"
+            ):
+                res = client.post(
+                    "/internal/gateway/respond",
+                    data={"id": row.id},
+                    files={"file": ("cat.png", b"\x89PNG-fake", "image/png")},
+                    headers={"x-cron-secret": SECRET},
+                )
+                self.assertEqual(res.status_code, 409, res.text)
+                written = [f for _, _, files in os.walk(tmp) for f in files]
+                self.assertEqual(written, [], "rejected respond left an orphan file")
+        # JSON respond / fail after expiry are 409 too, not silent 200s.
+        res = client.post(
+            "/internal/gateway/respond",
+            json={"id": row.id, "media_url": "https://cdn.example/x.png"},
+            headers={"x-cron-secret": SECRET},
+        )
+        self.assertEqual(res.status_code, 409)
+        res = client.post(
+            "/internal/gateway/fail",
+            json={"id": row.id, "error": "late"},
+            headers={"x-cron-secret": SECRET},
+        )
+        self.assertEqual(res.status_code, 409)
+
+    def test_terminal_transitions_are_409(self) -> None:
+        row = self._enqueue()
+        client = self._client()
+        ok = client.post(
+            "/internal/gateway/respond",
+            json={"id": row.id, "response_text": "done"},
+            headers={"x-cron-secret": SECRET},
+        )
+        self.assertEqual(ok.status_code, 200)
+        again = client.post(
+            "/internal/gateway/respond",
+            json={"id": row.id, "response_text": "overwrite"},
+            headers={"x-cron-secret": SECRET},
+        )
+        self.assertEqual(again.status_code, 409)
+        fail = client.post(
+            "/internal/gateway/fail",
+            json={"id": row.id, "error": "late fail"},
+            headers={"x-cron-secret": SECRET},
+        )
+        self.assertEqual(fail.status_code, 409)
+
+    def test_empty_and_bad_media_url_respond_rejected(self) -> None:
+        text_row = self._enqueue()
+        image_row = self._enqueue(kind="image", prompt={"prompt": "x"})
+        client = self._client()
+        for payload in (
+            {"id": text_row.id},
+            {"id": text_row.id, "response_text": "   "},
+            {"id": text_row.id, "media_url": "https://cdn.example/x.png"},
+            {"id": image_row.id, "response_text": "no media"},
+            {"id": image_row.id, "media_url": "javascript:alert(1)"},
+            {"id": image_row.id, "media_url": "data:image/png;base64,AAAA"},
+            {"id": image_row.id, "media_url": "file:///etc/passwd"},
+            {"id": image_row.id, "media_url": "//evil.example/x.png"},
+            {"id": image_row.id, "media_url": "/etc/passwd"},
+        ):
+            res = client.post(
+                "/internal/gateway/respond", json=payload,
+                headers={"x-cron-secret": SECRET},
+            )
+            self.assertEqual(res.status_code, 422, (payload, res.text))
+        # Rows are untouched and a valid https media_url still works.
+        res = client.post(
+            "/internal/gateway/respond",
+            json={"id": image_row.id, "media_url": "https://cdn.example/x.png"},
+            headers={"x-cron-secret": SECRET},
+        )
+        self.assertEqual(res.status_code, 200, res.text)
+
+    def test_per_user_queue_cap_and_params_size_cap(self) -> None:
+        from backend.gateway import service
+        from config.settings import settings
+
+        with patch.object(settings, "muse_gateway_max_pending_per_user", 2):
+            db = self.Session()
+            try:
+                service.enqueue(db, kind="text", prompt={"p": "1"}, user_id=41)
+                service.enqueue(db, kind="text", prompt={"p": "2"}, user_id=41)
+                with self.assertRaises(service.GatewayQueueFull):
+                    service.enqueue(db, kind="text", prompt={"p": "3"}, user_id=41)
+                # Another user is not blocked by user 41's cap.
+                service.enqueue(db, kind="text", prompt={"p": "x"}, user_id=42)
+            finally:
+                db.close()
+        with patch.object(settings, "muse_gateway_max_params_bytes", 32):
+            db = self.Session()
+            try:
+                with self.assertRaises(service.GatewayValidationError):
+                    service.enqueue(
+                        db, kind="image", prompt={"prompt": "x"},
+                        params={"blob": "y" * 200}, user_id=41,
+                    )
+            finally:
+                db.close()
+
+    def test_concurrent_claims_are_disjoint(self) -> None:
+        import tempfile
+
+        from sqlalchemy import create_engine as _create
+        from sqlalchemy.orm import sessionmaker as _sm
+
+        from backend.gateway import service
+        from backend.models.base import Base
+
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = _create(
+                f"sqlite:///{tmp}/gw.db",
+                connect_args={"check_same_thread": False, "timeout": 30},
+            )
+            Base.metadata.create_all(engine)
+            factory = _sm(bind=engine, autoflush=False, autocommit=False)
+            db = factory()
+            try:
+                ids = {
+                    service.enqueue(db, kind="text", prompt={"p": str(i)}).id
+                    for i in range(6)
+                }
+            finally:
+                db.close()
+            barrier = threading.Barrier(3)
+            claimed: list[list[str]] = [[], [], []]
+            errors: list[Exception] = []
+
+            def claimer(index: int) -> None:
+                session = factory()
+                try:
+                    barrier.wait(timeout=10)
+                    rows = service.claim(session, limit=3)
+                    claimed[index] = [r.id for r in rows]
+                except Exception as exc:  # noqa: BLE001 - asserted below
+                    errors.append(exc)
+                finally:
+                    session.close()
+
+            threads = [threading.Thread(target=claimer, args=(i,)) for i in range(3)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=30)
+            self.assertEqual(errors, [])
+            flat = [i for part in claimed for i in part]
+            self.assertEqual(len(flat), len(set(flat)), f"double claim: {claimed}")
+            self.assertEqual(set(flat), ids)
+            engine.dispose()
+
+    def test_text_provider_row_carries_user_id(self) -> None:
+        from backend.content_engine.providers.muse_provider import MuseGatewayProvider
+        from backend.gateway import service
+
+        seen = {}
+
+        def answer_soon() -> None:
+            time.sleep(0.3)
+            db = self.Session()
+            try:
+                rows = service.claim(db, limit=1)
+                seen["user_id"] = rows[0].user_id
+                seen["kind"] = rows[0].kind
+                service.respond(
+                    db, request_id=rows[0].id, response_text='{"caption": "hi"}'
+                )
+            finally:
+                db.close()
+
+        threading.Thread(target=answer_soon, daemon=True).start()
+        out = MuseGatewayProvider().generate_json(
+            system_prompt="s", user_prompt="u", user_id=77
+        )
+        self.assertEqual(out, {"caption": "hi"})
+        self.assertEqual(seen, {"user_id": 77, "kind": "text"})
+
+    def test_status_ownership_strict_including_system_rows(self) -> None:
+        from backend.gateway import service
+        from backend.models.auth_session import AuthSession
+        from backend.models.user import User
+        from backend.security.auth import token_digest
+
+        db = self.Session()
+        try:
+            owner = User(email="owner@local", password="x" * 12)
+            other = User(email="other@local", password="x" * 12)
+            db.add_all([owner, other])
+            db.flush()
+            db.add(AuthSession(
+                token_hash=token_digest("owner-token"), user_id=owner.id,
+                expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            ))
+            db.commit()
+            owner_id, other_id = owner.id, other.id
+            mine = service.enqueue(db, kind="image", prompt={"prompt": "a"},
+                                   user_id=owner_id)
+            theirs = service.enqueue(db, kind="image", prompt={"prompt": "b"},
+                                     user_id=other_id)
+            system = service.enqueue(db, kind="text", prompt={"p": "sys"})
+            mine_id, theirs_id, system_id = mine.id, theirs.id, system.id
+        finally:
+            db.close()
+        client = self._client(proxy_secret="")
+        headers = {"Authorization": "Bearer owner-token"}
+        with patch("backend.db.session.SessionLocal", self.Session):
+            self.assertEqual(
+                client.get(f"/gateway/requests/{mine_id}", headers=headers).status_code,
+                200,
+            )
+            self.assertEqual(
+                client.get(f"/gateway/requests/{theirs_id}", headers=headers).status_code,
+                404,
+            )
+            self.assertEqual(
+                client.get(f"/gateway/requests/{system_id}", headers=headers).status_code,
+                404,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

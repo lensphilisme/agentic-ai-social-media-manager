@@ -45,6 +45,7 @@ from urllib.parse import urlparse
 from sqlalchemy.orm import Session
 
 from backend.models.channel_asset import ChannelAsset
+from backend.validation import validate_scheduled_time
 from backend.models.post import Post
 from backend.orchestrator.judge import CREDIT_LINE_RE, score_draft
 from backend.orchestrator.screenshots import capture_post_screenshot, validate_screenshot_url
@@ -319,8 +320,7 @@ def create_screenshot_repost(
     if issues:
         raise ValueError(f"Guardrail violation: {', '.join(issues)}")
     if scheduled_time is not None and not publish_now:
-        if scheduled_time <= datetime.now(timezone.utc):
-            raise ValueError("scheduled_time must be in the future")
+        scheduled_time = validate_scheduled_time(scheduled_time)
     if publish_now and scheduled_time is not None:
         raise ValueError("Choose either publish now or a scheduled time, not both")
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { apiGetJson, apiPostJson } from "@/lib/api";
+import { apiDeleteJson, apiGetJson, apiPostJson, getSessionUser } from "@/lib/api";
 import {
   GRADIENT_DIRECTIONS,
   SAMPLE_CAPTION_TEXT,
@@ -91,6 +91,23 @@ function overrideFromDraft(draft: Draft, defaultStyle: CaptionStyleEffective): C
   if (fillGradient) out.fill_gradient = fillGradient;
   const strokeGradient = gradient(draft.strokeGradient, defaultStyle.stroke ?? "#000000", "#000000");
   if (strokeGradient) out.stroke_gradient = strokeGradient;
+  return out;
+}
+
+type CaptionPreset = { id: number; name: string; override: CaptionStyleOverride };
+
+/** The full look as an override, so a preset applies identically anywhere. */
+function absoluteOverride(draft: Draft, defaultStyle: CaptionStyleEffective): CaptionStyleOverride {
+  const out: CaptionStyleOverride = {
+    font_family: draft.fontFamily ?? defaultStyle.font,
+    size_scale: draft.sizeScale,
+    fill: isValidHex(draft.fill) ? normaliseHex(draft.fill) : (defaultStyle.fill ?? "#FFFFFF"),
+    stroke: isValidHex(draft.stroke) ? normaliseHex(draft.stroke) : (defaultStyle.stroke ?? "#000000"),
+    stroke_width: draft.strokeWidth,
+    highlight: isValidHex(draft.highlight) ? normaliseHex(draft.highlight) : (defaultStyle.highlight ?? "#FFE500"),
+  };
+  if (draft.fillGradient.enabled) out.fill_gradient = draft.fillGradient;
+  if (draft.strokeGradient.enabled) out.stroke_gradient = draft.strokeGradient;
   return out;
 }
 
@@ -218,12 +235,19 @@ export function CaptionStyleEditor({
   const [addFontBusy, setAddFontBusy] = useState(false);
   const [addFontMessage, setAddFontMessage] = useState("");
   const [addFontError, setAddFontError] = useState("");
+  const [isAdmin, setIsAdmin] = useState(false);
+  useEffect(() => { getSessionUser().then((u) => setIsAdmin(u.is_admin)).catch(() => setIsAdmin(false)); }, []);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(true);
   const [previewError, setPreviewError] = useState("");
   const [busy, setBusy] = useState<"save" | "reset" | "">("");
   const [saveError, setSaveError] = useState("");
   const [savedNote, setSavedNote] = useState("");
+  const [presets, setPresets] = useState<CaptionPreset[]>([]);
+  const [presetName, setPresetName] = useState("");
+  const [presetBusy, setPresetBusy] = useState("");
+  const [presetError, setPresetError] = useState("");
+  const [presetNote, setPresetNote] = useState("");
   const previewAbort = useRef<AbortController | null>(null);
   const previewUrlRef = useRef<string | null>(null);
 
@@ -237,9 +261,13 @@ export function CaptionStyleEditor({
   const fontFaceCss = useMemo(
     () =>
       fonts
+        // Family/file come from the font registry; never let a value
+        // break out of the <style> element (e.g. a family containing
+        // "</style>") — skip unsafe entries and CSS-escape the rest.
+        .filter((f) => /^[\w .'-]+$/.test(f.family) && /^[\w.\[\],-]+$/.test(f.file))
         .map(
           (f) =>
-            `@font-face{font-family:${JSON.stringify(f.family)};src:url(/fonts/${encodeURIComponent(f.file)}) format('truetype');font-display:swap;}`,
+            `@font-face{font-family:${JSON.stringify(f.family).replace(/</g, "\\3C ")};src:url(/fonts/${encodeURIComponent(f.file)}) format('truetype');font-display:swap;}`,
         )
         .join("\n"),
     [fonts],
@@ -290,7 +318,7 @@ export function CaptionStyleEditor({
           override: draftOverride,
           text: SAMPLE_CAPTION_TEXT,
         }),
-        signal: controller.signal,
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
       })
         .then(async (res) => {
           if (!res.ok) {
@@ -355,6 +383,62 @@ export function CaptionStyleEditor({
     }
   }
 
+  useEffect(() => {
+    let cancelled = false;
+    apiGetJson<{ presets: CaptionPreset[] }>("/captions/presets")
+      .then((data) => { if (!cancelled) setPresets(data.presets || []); })
+      .catch((e) => {
+        if (!cancelled) setPresetError(apiErrorDetail(e, "Could not load your caption presets."));
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  async function savePreset() {
+    const name = presetName.trim();
+    if (!name) return;
+    setPresetBusy("save");
+    setPresetError("");
+    setPresetNote("");
+    try {
+      const data = await apiPostJson<{ preset: CaptionPreset }>("/captions/presets", {
+        name, override: absoluteOverride(draft, defaultStyle),
+      });
+      setPresets((cur) => [data.preset, ...cur]);
+      setPresetName("");
+      setPresetNote(`Preset “${data.preset.name}” saved. Apply it on any template or influencer.`);
+    } catch (e) {
+      setPresetError(apiErrorDetail(e, "Could not save that preset."));
+    } finally {
+      setPresetBusy("");
+    }
+  }
+
+  function applyPreset(preset: CaptionPreset) {
+    setPresetError("");
+    setSavedNote("");
+    setDraft(draftFromProps(defaultStyle, preset.override));
+    setPresetNote(
+      disabled
+        ? `Preset “${preset.name}” applied to the preview. Pick an influencer to save it as their style.`
+        : `Preset “${preset.name}” applied — press Save style to keep it for this influencer.`);
+  }
+
+  async function deletePreset(preset: CaptionPreset) {
+    if (!window.confirm(`Delete the caption preset “${preset.name}”?`)) return;
+    setPresetBusy(`delete-${preset.id}`);
+    setPresetError("");
+    setPresetNote("");
+    try {
+      await apiDeleteJson(`/captions/presets/${preset.id}`);
+      setPresets((cur) => cur.filter((row) => row.id !== preset.id));
+      setPresetNote(`Preset “${preset.name}” deleted.`);
+    } catch (e) {
+      setPresetError(apiErrorDetail(e, "Could not delete that preset."));
+    } finally {
+      setPresetBusy("");
+    }
+  }
+
   async function save() {
     setSaveError("");
     setSavedNote("");
@@ -409,6 +493,65 @@ export function CaptionStyleEditor({
         {defaultStyle.stroke ?? "—"} {defaultStyle.stroke_width}px · highlight{" "}
         {defaultStyle.highlight ?? "—"}. Your choice overrides the AI default for the fields you change.
       </p>
+
+      <section aria-label="Caption style presets" className="space-y-3 rounded-xl border border-stroke bg-inset p-3">
+        <div>
+          <h4 className="text-sm font-medium text-foreground/85">My presets</h4>
+          <p className="mt-0.5 text-xs text-muted">
+            Save this look under a name and apply it to any template or influencer.
+          </p>
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <label className="min-w-0 flex-1 text-sm">
+            <span className="sr-only">Preset name</span>
+            <input
+              className="field min-h-11"
+              value={presetName}
+              maxLength={80}
+              placeholder="Preset name, e.g. Bold yellow pop"
+              onChange={(e) => setPresetName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void savePreset(); } }}
+            />
+          </label>
+          <button
+            type="button"
+            className="action min-h-11 shrink-0"
+            disabled={!presetName.trim() || presetBusy !== ""}
+            onClick={() => void savePreset()}
+          >
+            {presetBusy === "save" ? "Saving preset…" : "Save as preset"}
+          </button>
+        </div>
+        {presets.length ? (
+          <ul className="flex flex-wrap gap-2">
+            {presets.map((preset) => (
+              <li key={preset.id} className="flex overflow-hidden rounded-full border border-stroke bg-surface">
+                <button
+                  type="button"
+                  className="min-h-11 px-3 py-2 text-sm hover:bg-surface-2"
+                  aria-label={`Apply preset ${preset.name}`}
+                  onClick={() => applyPreset(preset)}
+                >
+                  {preset.name}
+                </button>
+                <button
+                  type="button"
+                  className="min-h-11 border-l border-stroke px-3 py-2 text-sm text-danger hover:bg-surface-2 disabled:opacity-50"
+                  aria-label={`Delete preset ${preset.name}`}
+                  disabled={presetBusy !== ""}
+                  onClick={() => void deletePreset(preset)}
+                >
+                  {presetBusy === `delete-${preset.id}` ? "…" : "Delete"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-xs text-muted">No presets yet — style the captions, name the look, and save it.</p>
+        )}
+        {presetError ? <p role="alert" className="text-sm text-danger">{presetError}</p> : null}
+        {presetNote ? <p role="status" className="text-sm text-success">{presetNote}</p> : null}
+      </section>
 
       <div className="grid gap-5 md:grid-cols-[300px_minmax(0,1fr)]">
         <section className="space-y-2">
@@ -522,6 +665,7 @@ export function CaptionStyleEditor({
             </p>
             <p className="text-xs text-muted">Sample line in the chosen font.</p>
 
+            {isAdmin ? (
             <div className="space-y-2 rounded-xl border border-stroke bg-inset p-3">
               <label className="block text-sm">
                 <span className="text-foreground/70">Add a Google Font</span>
@@ -556,6 +700,9 @@ export function CaptionStyleEditor({
                 </p>
               ) : null}
             </div>
+            ) : (
+              <p className="text-xs text-muted">Adding a new font is administrator-only; pick from the registered fonts above.</p>
+            )}
           </div>
 
           <label className="block text-sm">

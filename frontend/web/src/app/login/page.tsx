@@ -35,9 +35,9 @@ export default function LoginPage() {
       <button disabled={busy} className="w-full rounded-lg bg-emerald-400 p-3 font-medium text-slate-950 disabled:opacity-50">{busy ? "Signing in…" : "Sign in"}</button>
     </form>
     <nav aria-label="Legal" className="flex flex-wrap justify-center gap-x-5 gap-y-1 text-xs text-muted">
-      <Link href="/privacy" className="hover:text-foreground">Privacy Policy</Link>
-      <Link href="/terms" className="hover:text-foreground">Terms of Service</Link>
-      <Link href="/data-deletion" className="hover:text-foreground">Data Deletion</Link>
+      <Link href="/privacy" className="inline-flex min-h-11 items-center hover:text-foreground">Privacy Policy</Link>
+      <Link href="/terms" className="inline-flex min-h-11 items-center hover:text-foreground">Terms of Service</Link>
+      <Link href="/data-deletion" className="inline-flex min-h-11 items-center hover:text-foreground">Data Deletion</Link>
     </nav>
   </main>;
 }

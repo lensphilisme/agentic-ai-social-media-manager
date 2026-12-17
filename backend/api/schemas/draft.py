@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+from backend.validation import validate_scheduled_time
 
 
 class DraftGenerateRequest(BaseModel):
@@ -38,4 +40,6 @@ class DraftApproveRequest(BaseModel):
     variant_id: int
     scheduled_time: datetime | None = None
     publish_now: bool = False
+
+    _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
 

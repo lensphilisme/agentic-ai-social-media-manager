@@ -13,6 +13,7 @@ type Influencer = {
   preferred_templates: string[];
   posting_frequency: number;
   status: string;
+  instagram_crosspost_enabled?: boolean | null;
   persona: Record<string, unknown>;
 };
 type Page = { id: number; platform: string; page_name?: string; page_id: string };
@@ -63,6 +64,7 @@ export default async function InfluencerDetailPage({ params }: { params: Promise
             currentPageIds={influencer.page_ids}
             currentTemplates={influencer.preferred_templates}
             postingFrequency={influencer.posting_frequency}
+            instagramCrosspostEnabled={influencer.instagram_crosspost_enabled}
           />
         }
         runs={

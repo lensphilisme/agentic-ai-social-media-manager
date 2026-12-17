@@ -100,7 +100,14 @@ class P2ScreenshotTestBase(unittest.TestCase):
             db.add(Agent(id=2, user_id=2, page_id=2, name="two", description="Other agent"))
             db.add(AuthSession(token_hash=token_digest("one-token"), user_id=1, expires_at=datetime.now(timezone.utc) + timedelta(hours=1)))
             db.commit()
-        self.patches = [patch("backend.db.session.SessionLocal", self.sessions)]
+        self.patches = [
+            patch("backend.db.session.SessionLocal", self.sessions),
+            # Hermetic DNS: validate_screenshot_url now checks the public
+            # destination (WAVE 2A SSRF); sandbox DNS may return
+            # non-global fake IPs for real hosts.
+            patch("backend.orchestrator.screenshots.public_destination",
+                  return_value=("x.com", 443, "93.184.216.34")),
+        ]
         for p in self.patches:
             p.start()
         self.media_patch = patch.object(settings, "media_local_dir", self.tmp.name)
@@ -315,7 +322,7 @@ class ElementCaptureTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as tmp:
             url = self._fixture(tmp, body)
-            out, report = capture_post_screenshot(url=url, output_path=Path(tmp) / "shot.png")
+            out, report = capture_post_screenshot(url=url, output_path=Path(tmp) / "shot.png", allow_file=True)
             self.assertTrue(out.exists())
             self.assertTrue(out.read_bytes().startswith(b"\x89PNG"))
             self.assertGreater(out.stat().st_size, 1000)
@@ -326,7 +333,7 @@ class ElementCaptureTests(unittest.TestCase):
         body = "<div><h1>Just a page</h1><p>No article element here.</p></div>"
         with tempfile.TemporaryDirectory() as tmp:
             url = self._fixture(tmp, body)
-            out, report = capture_post_screenshot(url=url, output_path=Path(tmp) / "shot.png")
+            out, report = capture_post_screenshot(url=url, output_path=Path(tmp) / "shot.png", allow_file=True)
             self.assertTrue(out.exists())
             self.assertEqual(report["method"], "viewport")
             self.assertIsNone(report["selector"])

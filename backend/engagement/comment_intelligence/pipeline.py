@@ -11,7 +11,12 @@ from backend.content_engine.engine import ContentGenerationEngine
 from backend.content_engine.models import ContentRequest, ViralPostSpec
 from backend.db.session import SessionLocal
 from backend.engagement.comment_intelligence.replies import ReplyContext, generate_reply_template
-from backend.engagement.comment_intelligence.sentiment import classify_comment
+from backend.engagement.comment_intelligence.sentiment import (
+    classify_comment, classify_comment_full, stored_category,
+)
+from backend.engagement.comment_intelligence.auto_reply import (
+    audit, evaluate_auto_reply, rules_for_agent,
+)
 from backend.integrations.facebook.service import build_facebook_mcp_client
 from backend.models.agent import Agent
 from backend.models.comment import Comment
@@ -230,13 +235,19 @@ def classify_pending_comments(*, db: Session, post_id: int, max_to_classify: int
     classified = 0
     skipped_spam = 0
     for c in pending:
-        cat = classify_comment(c.content)
-        c.sentiment = 'criticism' if cat == 'complaint' else cat
+        result = classify_comment_full(c.content)
+        # Legacy column keeps storing the category; new columns carry the
+        # explicit category / sentiment label / confidence for filters
+        # and the auto-reply threshold.
+        c.sentiment = result.category
+        c.category = result.category
+        c.sentiment_label = result.sentiment
+        c.classification_confidence = result.confidence
         classified += 1
-        if cat == "spam":
+        if result.category == "spam":
             skipped_spam += 1
             c.reply_status = "skipped"
-        elif cat == 'complaint':
+        elif result.category == 'criticism':
             c.reply_status = 'review'
     if classified:
         db.commit()
@@ -252,8 +263,12 @@ def reply_to_pending_comments(*, db: Session, agent: Agent, page: Page, post: Po
 
     if not agent.auto_reply_enabled:
         return 0
-
-    # Enforce per-agent reply rate limit (max replies per hour).
+    rules = rules_for_agent(agent)
+    # Wave 3B: rules are OFF by default. When off (or a rule blocks a
+    # specific comment) we still generate the draft and park it in
+    # review for bulk approve — we just never auto-send.
+    # Enforce per-agent reply rate limit (max replies per hour); the
+    # rules may set a tighter cap.
     hour_ago = _utcnow() - timedelta(hours=1)
     recent = (
         db.query(AgentActionLog)
@@ -262,16 +277,17 @@ def reply_to_pending_comments(*, db: Session, agent: Agent, page: Page, post: Po
         .filter(AgentActionLog.created_at >= hour_ago)
         .count()
     )
-    remaining = max(int(agent.max_replies_per_hour or 0) - int(recent), 0)
-    if remaining <= 0:
-        return 0
+    cap = int(agent.max_replies_per_hour or 0)
+    if rules.get("max_per_hour"):
+        cap = min(cap, int(rules["max_per_hour"]))
+    remaining = max(cap - int(recent), 0)
 
     pending = (
         db.query(Comment)
         .filter(Comment.post_id == post.id)
         .filter(Comment.reply_status == "pending")
         .order_by(Comment.id.asc())
-        .limit(min(max_replies, remaining))
+        .limit(max_replies)
         .all()
     )
 
@@ -279,7 +295,7 @@ def reply_to_pending_comments(*, db: Session, agent: Agent, page: Page, post: Po
         return 0
 
     try:
-        engine = ContentGenerationEngine()
+        engine = ContentGenerationEngine(user_id=agent.user_id)
     except RuntimeError:
         engine = None
     replied = 0
@@ -292,17 +308,24 @@ def reply_to_pending_comments(*, db: Session, agent: Agent, page: Page, post: Po
     )
 
     for c in pending:
-        category = c.sentiment or classify_comment(c.content)
+        if not c.category:
+            result = classify_comment_full(c.content)
+            c.sentiment = result.category
+            c.category = result.category
+            c.sentiment_label = result.sentiment
+            c.classification_confidence = result.confidence
+        category = stored_category(c)
         if category == "spam":
             c.reply_status = "skipped"
             continue
         if category in {'complaint', 'criticism'}:
             c.sentiment = 'criticism'
+            c.category = 'criticism'
             c.reply_status = 'review'
             continue
 
         # Baseline safe reply
-        template = generate_reply_template(c.sentiment or "positive", c.content, ctx)
+        template = generate_reply_template(category if category in {"positive", "question"} else "positive", c.content, ctx)
         reply_text = template
 
         # Build thread context (reply chains). If the user replies to our reply, include that.
@@ -331,7 +354,7 @@ def reply_to_pending_comments(*, db: Session, agent: Agent, page: Page, post: Po
                     f"Post: {post.content}\n\n" 
                     + (("Thread:\n" + "\n".join(thread_lines) + "\n\n") if thread_lines else "")
                     + f"User comment: {c.content}\n\n" 
-                    f"Comment category: {c.sentiment or 'unknown'}\n" 
+                    f"Comment category: {category}\n" 
                     f"Engagement style: {agent.engagement_style or ''}" 
                 ), 
                 tone=[x for x in [agent.tone or "engaging", agent.writing_style or "", "short"] if x], 
@@ -365,11 +388,49 @@ def reply_to_pending_comments(*, db: Session, agent: Agent, page: Page, post: Po
             c.reply_status = "skipped"
             continue
 
+        # Auto-reply rules + self-judge gate. Blocked replies become a
+        # review draft (never silently dropped, never auto-sent).
+        decision = evaluate_auto_reply(agent, c, reply_text)
+        if not decision.allowed or remaining <= 0:
+            reason = decision.reason if not decision.allowed else "hourly auto-reply limit reached"
+            c.suggested_reply = reply_text
+            c.reply_status = "review"
+            audit(db, agent_id=agent.id, action_type="auto_reply_blocked", comment=c, detail={
+                "reason": reason, "category": decision.category,
+                "confidence": round(decision.confidence, 3),
+                "judge_passed": bool((decision.judge or {}).get("passed", True)),
+                "judge_reasons": (decision.judge or {}).get("reasons", []),
+            })
+            db.commit()
+            continue
         try:
             if publish_comment_reply(db=db, agent=agent, page=page, post=post, comment=c, text=reply_text):
                 replied += 1
+                remaining -= 1
+                audit(db, agent_id=agent.id, action_type="auto_reply_sent", comment=c, detail={
+                    "reason": decision.reason, "category": decision.category,
+                    "confidence": round(decision.confidence, 3),
+                    "judge_score": (decision.judge or {}).get("score"),
+                })
+                db.commit()
+            else:
+                c.suggested_reply = reply_text
+                if c.reply_status == "pending":
+                    c.reply_status = "review"
+                audit(db, agent_id=agent.id, action_type="auto_reply_blocked", comment=c, detail={
+                    "reason": "publishing guardrails or hourly limit blocked the send",
+                    "category": decision.category,
+                    "confidence": round(decision.confidence, 3),
+                })
+                db.commit()
         except Exception:
             logger.exception("Reply failed for comment %s", c.id)
+            audit(db, agent_id=agent.id, action_type="auto_reply_failed", comment=c, detail={
+                "reason": c.reply_error or "send failed",
+                "category": decision.category,
+                "confidence": round(decision.confidence, 3),
+            })
+            db.commit()
 
     db.commit()
     return replied

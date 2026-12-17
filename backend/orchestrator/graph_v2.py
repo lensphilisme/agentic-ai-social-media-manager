@@ -34,6 +34,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from backend.orchestrator.judge import derive_topic_noun, score_draft
+from backend.errors import safe_error_message
 
 _CHECKPOINTER = MemorySaver()
 
@@ -441,9 +442,9 @@ def _screenshot_adapt_node(state: OrchestratorState, db, agent, pages: list[dict
                 post.post_status = "draft"
                 post.approved = False
                 post.approved_at = None
-                post.error_message = str(exc)
+                post.error_message = safe_error_message(exc, "The screenshot could not be captured. The post was held as a draft.")
                 db.commit()
-        state = _errors(state, f"adapt: screenshot capture failed: {exc}")
+        state = _errors(state, "adapt: screenshot capture failed")
         return _steps(state, "adapt: screenshot capture failed — publish post held as draft")
     specs = adapt_screenshot_repost(
         caption=state.get("screenshot_caption") or state.get("draft_text") or "",
@@ -670,12 +671,20 @@ def adapt_node(state: OrchestratorState) -> OrchestratorState:
             try:
                 media_path: str | None = None
                 if spec.form in {"quote_image", "story"}:
+                    # Wave 4: a user_style:<id>:<base> preference renders the
+                    # base template with the owner's saved colours (foreign
+                    # or deleted styles fall back to the plain base).
+                    from backend.wave4 import resolve_render_style
+
+                    base_template, user_style_kwargs = resolve_render_style(
+                        db, user_id=agent.user_id,
+                        template_id=spec.template_id or "quote")
                     result = render_template(
-                        spec.template_id or "quote",
+                        base_template,
                         text=spec.text,
                         display_name=agent.name,
                         handle=(getattr(agent, "persona", None) or {}).get("username") or f"@{agent.name}",
-                        **style_kwargs,
+                        **{**style_kwargs, **user_style_kwargs},
                     )
                     media_path = f"{run_dir}/{spec.platform}-{spec.page_id}-{spec.form}-{idx}.png"
                     with open(media_path, "wb") as fh:
@@ -1056,7 +1065,7 @@ def run_cycle_v2(
     except Exception as exc:
         _persist_run(
             agent_id=agent_id, user_id=user_id, thread_id=thread_id,
-            state=dict(initial), interrupted=False, error=str(exc),
+            state=dict(initial), interrupted=False, error=safe_error_message(exc, "That run could not be completed. Try again."),
         )
         raise
     interrupted = "__interrupt__" in (result or {})

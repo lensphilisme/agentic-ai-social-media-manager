@@ -4,6 +4,7 @@ import base64
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.errors import safe_error_message
 from sqlalchemy.orm import Session
 from backend.models.agent import Agent
 
@@ -109,9 +110,9 @@ def remove_background(payload: RemoveBackgroundRequest, db: Session = Depends(ge
             b64_image=b64_img,
         )
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Remove background failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Remove background failed."))
 
 
 @router.post("/replace-background-and-relight/start", response_model=ReplaceBgRelightStartResponse)
@@ -174,9 +175,9 @@ def replace_bg_relight_start(payload: ReplaceBgRelightStartRequest) -> ReplaceBg
         )
         return ReplaceBgRelightStartResponse(job_id=job_id)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Replace background and relight start failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Replace background and relight start failed."))
 
 
 @router.get("/results/{job_id}", response_model=AsyncResultStatusResponse)
@@ -186,9 +187,9 @@ def stability_results(job_id: str, output_format: str = "png") -> AsyncResultSta
         res = _stability().fetch_async_result(job_id=job_id, output_format=out_fmt)
         return AsyncResultStatusResponse(job_id=job_id, status=str(res.get("status") or "unknown"), endpoint_used=res.get("endpoint_used"))
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Fetch async results failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Fetch async results failed."))
 
 
 @router.post("/replace-background-and-relight/download-and-store", response_model=ReplaceBgRelightDownloadAndStoreResponse)
@@ -247,6 +248,6 @@ def replace_bg_relight_download_and_store(
             b64_image=b64_img,
         )
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Replace background and relight download/store failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Replace background and relight download/store failed."))

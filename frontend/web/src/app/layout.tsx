@@ -1,9 +1,19 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Agentic AI Social Media Manager",
   description: "Monitor agents, schedules, comments, and analytics.",
+  manifest: "/manifest.webmanifest",
+  icons: { icon: "/app-icon-1024.png", apple: "/app-icon-1024.png" },
+  appleWebApp: { capable: true, title: "Agentic Panel", statusBarStyle: "black-translucent" },
+};
+
+export const viewport: Viewport = {
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#0b0c10" },
+    { media: "(prefers-color-scheme: light)", color: "#f4f1ea" },
+  ],
 };
 
 // Runs before first paint so the chosen theme applies with no flash.

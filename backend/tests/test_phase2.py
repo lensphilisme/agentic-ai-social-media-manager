@@ -297,10 +297,17 @@ class InfluencerApiTests(Phase2TestBase):
 
     def test_screenshot_with_failing_caption_is_held(self):
         client = self.api_client()
-        resp = client.post("/influencers/1/screenshot", json={
-            "url": "https://example.com/post/1", "caption": SPAM_CAPTION,
-            "handle": "NASA",
-        })
+        # Hermetic DNS: validate_screenshot_url checks the public
+        # destination (WAVE 2A SSRF); sandbox DNS may return
+        # non-global fake IPs for real hosts (same mock as
+        # test_p2_screenshot). Private/file rejection stays unmocked
+        # in test_screenshot_rejects_private_and_file_urls.
+        with patch("backend.orchestrator.screenshots.public_destination",
+                   return_value=("example.com", 443, "93.184.216.34")):
+            resp = client.post("/influencers/1/screenshot", json={
+                "url": "https://example.com/post/1", "caption": SPAM_CAPTION,
+                "handle": "NASA",
+            })
         self.assertEqual(resp.status_code, 422, resp.text)
         self.assertIn("judge gate", resp.text)
         with self.sessions() as db:
@@ -332,7 +339,12 @@ class InfluencerApiTests(Phase2TestBase):
             Path(output_path).write_bytes(b"\x89PNG\r\n\x1a\nfake")
             return Path(output_path), {"method": "viewport", "selector": None}
 
-        with patch("backend.orchestrator.screenshot_repost.capture_post_screenshot", _fake_capture):
+        # Hermetic DNS for the SSRF public-destination check (see
+        # test_screenshot_with_failing_caption_is_held); capture is
+        # already faked, so no network is touched either way.
+        with patch("backend.orchestrator.screenshots.public_destination",
+                   return_value=("example.com", 443, "93.184.216.34")), \
+             patch("backend.orchestrator.screenshot_repost.capture_post_screenshot", _fake_capture):
             resp = client.post("/influencers/1/screenshot", json={
                 "url": "https://example.com/post/1", "caption": caption,
                 "handle": "NASA",
@@ -366,7 +378,7 @@ class ScreenshotCaptureTests(unittest.TestCase):
             )
             url = fixture.as_uri()
             self.assertEqual(validate_screenshot_url(url, allow_file=True), url)
-            out = capture_screenshot(url=url, output_path=Path(tmp) / "shot.png")
+            out = capture_screenshot(url=url, output_path=Path(tmp) / "shot.png", allow_file=True)
             self.assertTrue(out.exists())
             self.assertTrue(out.read_bytes().startswith(b"\x89PNG"))
             self.assertGreater(out.stat().st_size, 1000)
@@ -408,7 +420,7 @@ class PerInfluencerIngestTests(Phase2TestBase):
     def test_ingest_with_no_sources_adds_nothing(self):
         with self.sessions() as db:
             result = ingest_for_influencer(db=db, agent_id=1)
-        self.assertEqual(result, {"agent_id": 1, "niche": "space", "sources": 0, "topics_added": 0})
+        self.assertEqual(result, {"agent_id": 1, "niche": "space", "sources": 0, "topics_added": 0, "failed": 0, "results": []})
 
     def test_ingest_missing_agent_raises(self):
         with self.sessions() as db:

@@ -28,7 +28,14 @@ class EngagementTask(Base):
     target_url: Mapped[str] = mapped_column(Text, nullable=False)
     target_label: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
-    status: Mapped[str] = mapped_column(String(50), default="proposed", nullable=False)  # proposed|approved|done|skipped
+    status: Mapped[str] = mapped_column(String(50), default="proposed", nullable=False)  # proposed|approved|done|skipped|failed
+    # Wave 3B queue polish: 0=low 1=normal 2=high 3=urgent (higher first),
+    # plus user-reported error/retry state for the manual execution step.
+    priority: Mapped[int] = mapped_column(Integer, default=1, index=True, nullable=False)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     suggested_text: Mapped[str | None] = mapped_column(Text, nullable=True)  # suggested comment/caption
     approved_text: Mapped[str | None] = mapped_column(Text, nullable=True)  # user-edited final text

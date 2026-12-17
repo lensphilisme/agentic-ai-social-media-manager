@@ -5,11 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, field_serializer
 
-
-def as_utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+from backend.validation import as_utc, validate_scheduled_time
 
 
 class PostCreateRequest(BaseModel):
@@ -24,7 +20,7 @@ class PostCreateRequest(BaseModel):
     publish_now: bool = Field(default=False, description="If true, enqueue immediate publish via workers")
     approved: bool = Field(default=False, description="If true, this post is approved for publishing when due")
 
-    _to_utc = field_validator('scheduled_time')(as_utc)
+    _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
 
 
 class PostResponse(BaseModel):
@@ -40,12 +36,24 @@ class PostResponse(BaseModel):
     content_type: str
     post_status: str
     error_message: str | None = None
+    platform_post_id: str | None = None
+    instagram_media_id: str | None = None
+    instagram_status: str | None = None
+    instagram_caption_truncated: bool = False
     approved: bool = False
     approved_at: datetime | None = None
+    # Wave 4 evergreen recycling state (default off).
+    evergreen: bool = False
+    evergreen_cooldown_days: int = 30
+    evergreen_max_recycles: int = 6
+    evergreen_recycle_count: int = 0
+    evergreen_last_recycled_at: datetime | None = None
+    evergreen_vary_caption: bool = False
+    evergreen_source_id: int | None = None
     scheduled_time: datetime | None = None
     published_time: datetime | None = None
 
-    @field_serializer('approved_at', 'scheduled_time', 'published_time', when_used='json')
+    @field_serializer('approved_at', 'scheduled_time', 'published_time', 'evergreen_last_recycled_at', when_used='json')
     def serialize_timestamp(self, value: datetime | None):
         value = as_utc(value)
         return value.isoformat() if value else None
@@ -61,7 +69,7 @@ class PostUpdateRequest(BaseModel):
     post_status: str | None = None
     approved: bool | None = None
 
-    _to_utc = field_validator('scheduled_time')(as_utc)
+    _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
 
 
 class PostReconcileRequest(BaseModel):

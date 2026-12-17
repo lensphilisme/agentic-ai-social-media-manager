@@ -20,7 +20,8 @@ from backend.security.guardrails import validate_post
 def publish_comment_reply(*, db: Session, agent: Agent, page: Page, post: Post, comment: Comment, text: str, manual: bool = False, replace: bool = False) -> bool:
     if not manual and (not agent.auto_reply_enabled or agent.status != "active" or comment.reply_status != "pending"):
         return False
-    if not manual and comment.sentiment in {'complaint', 'criticism', 'spam'}:
+    if not manual and (comment.sentiment in {'complaint', 'criticism', 'spam'}
+                       or getattr(comment, 'category', None) in {'complaint', 'criticism', 'spam'}):
         return False
     if comment.reply_status in {"replying", "uncertain"} or (comment.reply_status == "replied" and not replace):
         return False

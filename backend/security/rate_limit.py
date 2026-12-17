@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import hashlib
+import re
 import threading
 from dataclasses import dataclass
 
@@ -18,9 +19,18 @@ class FixedWindowRateLimiter:
 
     Notes:
     - In production, prefer a shared store (Redis) so multiple API instances share limits.
+    - Every limiter MUST have its own ``namespace``: the namespace is
+      part of both the Redis key and the in-memory bucket key, so
+      e.g. the read budget and the write budget can never draw from
+      the same counter for the same client (601 GETs must not 429
+      the next POST just because both used key "global:<client>").
     """
 
-    def __init__(self, *, max_per_minute: int, redis_url: str | None = None) -> None:
+    def __init__(self, *, max_per_minute: int, redis_url: str | None = None,
+                 namespace: str = "default") -> None:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", namespace or ""):
+            raise ValueError(f"invalid rate-limit namespace: {namespace!r}")
+        self.namespace = namespace
         self._max = max(1, int(max_per_minute))
         self._buckets: dict[str, Bucket] = {}
         self._lock = threading.Lock()
@@ -35,8 +45,9 @@ class FixedWindowRateLimiter:
         if self._redis is not None:
             digest = hashlib.sha256(key.encode()).hexdigest()
             count = self._redis.eval("local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],120) end; return n",
-                                     1, f"api-rate:{window}:{digest}")
+                                     1, f"api-rate:{self.namespace}:{window}:{digest}")
             return int(count) <= self._max
+        key = f"{self.namespace}:{key}"
         with self._lock:
             if len(self._buckets) >= 10000:
                 self._buckets = {k: b for k, b in self._buckets.items() if b.window_start == window}

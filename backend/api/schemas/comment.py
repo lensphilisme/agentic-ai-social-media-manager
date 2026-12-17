@@ -10,11 +10,17 @@ from backend.api.schemas.post import as_utc
 class CommentResponse(BaseModel):
     id: int
     post_id: int
+    agent_id: int | None = None
     comment_id: str
     parent_comment_id: str | None = None
     author: str | None = None
     content: str
+    # sentiment is the true label (positive|negative|neutral); category is
+    # positive|question|criticism|spam|general. Both are derived for legacy
+    # rows that only stored the category in the old sentiment column.
     sentiment: str | None = None
+    category: str | None = None
+    classification_confidence: float | None = None
     reply_status: str
     like_count: int
     pinned: bool
@@ -46,7 +52,7 @@ class ApproveReplyRequest(BaseModel):
 
 
 class SuggestRepliesBatchRequest(BaseModel):
-    comment_ids: list[int]
+    comment_ids: list[int] = Field(max_length=25)
     regenerate: bool = False
 
 
@@ -58,3 +64,58 @@ class ReplyReconcileRequest(BaseModel):
     checked_on_facebook: Literal[True]
     outcome: Literal['replied', 'not_replied']
     platform_reply_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+
+class BulkCommentActionRequest(BaseModel):
+    comment_ids: list[int] = Field(min_length=1, max_length=50)
+    action: Literal['approve', 'ignore']
+
+
+class BulkCommentResult(BaseModel):
+    comment_id: int
+    ok: bool
+    detail: str
+
+
+class BulkCommentActionResponse(BaseModel):
+    results: list[BulkCommentResult]
+    sent: int = 0
+    ignored: int = 0
+    failed: int = 0
+
+
+class QuietHours(BaseModel):
+    start: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    timezone: str = "UTC"
+
+
+class AutoReplyRules(BaseModel):
+    enabled: bool = False
+    categories: list[Literal['positive', 'question', 'criticism', 'spam', 'general']] = Field(
+        default_factory=lambda: ['positive', 'question'])
+    keywords: list[str] = Field(default_factory=list, max_length=50)
+    exclude_keywords: list[str] = Field(default_factory=list, max_length=50)
+    min_confidence: float = Field(default=0.7, ge=0.0, le=1.0)
+    quiet_hours: QuietHours | None = None
+    max_per_hour: int | None = Field(default=None, ge=1, le=500)
+
+
+class AutoReplyRulesResponse(BaseModel):
+    agent_id: int
+    auto_reply_enabled: bool
+    rules: AutoReplyRules
+
+
+class CommentAuditEntry(BaseModel):
+    id: int
+    agent_id: int
+    comment_id: int | None = None
+    action_type: str
+    detail: dict = Field(default_factory=dict)
+    created_at: datetime
+
+    @field_serializer('created_at', when_used='json')
+    def serialize_timestamp(self, value: datetime | None):
+        value = as_utc(value)
+        return value.isoformat() if value else None

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.errors import safe_error_message
 from sqlalchemy.orm import Session
 
 from backend.api.schemas.browser import BrowserCaptureRequest, BrowserCaptureResponse
@@ -28,11 +29,11 @@ def capture(payload: BrowserCaptureRequest, db: Session = Depends(get_db)) -> Br
             viewport_height=payload.viewport_height,
         )
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Capture failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Capture failed."))
 
     asset = MediaAsset(agent_id=payload.agent_id, kind="screenshot", provider="playwright", prompt=payload.url, storage_url=r.url)
     db.add(asset)

@@ -47,6 +47,10 @@ class S3MediaStorage(MediaStorage):
     def put_png(self, *, key: str, png_bytes: bytes) -> str:
         return self.put_bytes(key=key, data=png_bytes, content_type="image/png")
 
+    def delete(self, *, key: str) -> None:
+        safe = key.replace("\\", "/").lstrip("/").replace("..", "_")
+        self._client.delete_object(Bucket=self._cfg.bucket, Key=safe)
+
 
 def build_s3_storage_from_settings() -> S3MediaStorage:
     if not settings.s3_bucket or not settings.s3_access_key_id or not settings.s3_secret_access_key:

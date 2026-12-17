@@ -71,6 +71,8 @@ class _AgentInput(BaseModel):
         guardrails = values.get("guardrails", {})
         if not isinstance(guardrails, dict):
             raise ValueError("guardrails must be an object")
+        if "instagram_crosspost" in guardrails and not isinstance(guardrails["instagram_crosspost"], bool):
+            raise ValueError("instagram_crosspost must be a boolean")
         if "preview_mode" in guardrails and not isinstance(guardrails["preview_mode"], bool):
             raise ValueError("preview_mode must be a boolean")
         if "page_ids" in values:
@@ -134,6 +136,7 @@ class AgentCreateRequest(_AgentInput):
     template_mix: dict = Field(default_factory=dict, description="Weighted template mix for text posts")
     quote_template_mix: dict = Field(default_factory=dict, description="Weighted template mix for quote images")
     story_enabled: bool = Field(default=False, description="If true, this agent can publish Facebook Page Stories (photo stories).")
+    instagram_crosspost_enabled: bool = Field(default=True, description="Cross-post feed posts to the Page's linked Instagram account. New agents default on.")
     story_share_all_posts: bool = Field(default=False, description="If true, every published feed post will also be cross-posted to Stories.")
     story_delay_seconds: int = Field(default=20, description="Delay between feed publish and story publish (best-effort).")
     story_template: str = Field(default="twitter_dark", description="Render template used to create a story snapshot when needed (twitter_light|twitter_dark|text_only).")
@@ -176,6 +179,7 @@ class AgentResponse(BaseModel):
     template_mix: dict
     quote_template_mix: dict
     story_enabled: bool
+    instagram_crosspost_enabled: bool | None = None
     story_share_all_posts: bool
     story_delay_seconds: int
     story_template: str
@@ -215,6 +219,7 @@ class AgentUpdateRequest(_AgentInput):
     template_mix: dict | None = None
     quote_template_mix: dict | None = None
     story_enabled: bool | None = None
+    instagram_crosspost_enabled: bool | None = None
     story_share_all_posts: bool | None = None
     story_delay_seconds: int | None = None
     story_template: str | None = None

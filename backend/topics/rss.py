@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import feedparser
 from sqlalchemy.orm import Session
@@ -8,6 +9,28 @@ from sqlalchemy.orm import Session
 from backend.models.topic import Topic
 from backend.models.topic_source import TopicSource
 from backend.security.http import safe_get
+
+
+class FeedIngestError(RuntimeError):
+    """The feed fetched but is not a usable RSS/Atom document."""
+
+
+def _link_key(link: str | None) -> str | None:
+    """Dedupe key for an entry link: tracking params/fragments stripped."""
+    if not link:
+        return None
+    try:
+        parts = urlsplit(link.strip())
+    except ValueError:
+        return link.strip().lower()
+    if not parts.netloc:
+        return link.strip().lower()
+    query = urlencode([
+        (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if not k.lower().startswith("utm_") and k.lower() not in {"fbclid", "gclid"}
+    ])
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(),
+                       parts.path.rstrip("/") or "/", query, ""))
 
 
 def fetch_feed(url: str):
@@ -66,25 +89,45 @@ def ingest_rss_for_source(*, db: Session, source: TopicSource, max_items: int = 
             # Discovery is best-effort; ingestion should not crash because of it.
             pass
 
-    if getattr(parsed, "bozo", False):
-        # If feed is malformed, feedparser sets bozo_exception; we still try best-effort.
-        pass
+    if not entries:
+        # A page that is not a feed (or a malformed one) must surface as a
+        # per-feed error, not silently ingest zero topics forever. A valid
+        # but currently-empty feed has feed metadata and stays ok.
+        feed_title = ""
+        try:
+            feed_title = str(getattr(parsed.feed, "title", "") or "").strip()
+        except Exception:
+            feed_title = ""
+        if getattr(parsed, "bozo", False) or not feed_title:
+            raise FeedIngestError(
+                "That URL did not return a valid RSS/Atom feed — "
+                "check it points at the feed itself, not a web page"
+            )
+
+    # Preload what the agent already has once, then dedupe in memory:
+    # same story from two feeds (or twice in one feed, tracking params
+    # and all) is inserted once.
+    existing_links: set[str] = set()
+    existing_titles: set[str] = set()
+    for url_value, title_value in (
+        db.query(Topic.url, Topic.title).filter(Topic.agent_id == source.agent_id).all()
+    ):
+        key = _link_key(url_value)
+        if key:
+            existing_links.add(key)
+        existing_titles.add((title_value or "").strip().lower())
 
     inserted = 0
-    entries = (entries or [])[:max_items]
-    for e in entries:
+    for e in (entries or [])[:max_items]:
         title = str(getattr(e, "title", "") or "").strip()
         link = str(getattr(e, "link", "") or "").strip() or None
         if not title:
             continue
-
-        # Dedup (agent + link) or (agent + title)
-        q = db.query(Topic).filter(Topic.agent_id == source.agent_id)
-        if link:
-            exists = q.filter(Topic.url == link).first()
-        else:
-            exists = q.filter(Topic.title == title).first()
-        if exists:
+        link_key = _link_key(link)
+        title_key = title.lower()
+        if link_key and link_key in existing_links:
+            continue
+        if not link_key and title_key in existing_titles:
             continue
 
         published_at = _parse_dt(e if isinstance(e, dict) else getattr(e, "__dict__", {}))
@@ -100,6 +143,9 @@ def ingest_rss_for_source(*, db: Session, source: TopicSource, max_items: int = 
                 created_at=datetime.now(timezone.utc),
             )
         )
+        if link_key:
+            existing_links.add(link_key)
+        existing_titles.add(title_key)
         inserted += 1
 
     if inserted:

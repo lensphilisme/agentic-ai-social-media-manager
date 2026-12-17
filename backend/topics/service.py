@@ -41,9 +41,23 @@ def ingest_for_influencer(*, db: Session, agent_id: int, max_items: int = 40) ->
         .all()
     )
     total = 0
+    results = []
     for source in sources:
-        total += ingest_rss_for_source(db=db, source=source, max_items=max_items)
-    return {"agent_id": agent_id, "niche": getattr(agent, "niche", "") or "", "sources": len(sources), "topics_added": total}
+        url = str((source.config or {}).get("url") or "")
+        try:
+            inserted = ingest_rss_for_source(db=db, source=source, max_items=max_items)
+        except Exception as exc:  # one bad feed never blocks the rest
+            db.rollback()
+            results.append({"source_id": source.id, "url": url, "ok": False,
+                            "inserted": 0, "error": str(exc)[:300] or type(exc).__name__})
+            continue
+        total += inserted
+        results.append({"source_id": source.id, "url": url, "ok": True,
+                        "inserted": inserted, "error": None})
+    failed = sum(1 for r in results if not r["ok"])
+    return {"agent_id": agent_id, "niche": getattr(agent, "niche", "") or "",
+            "sources": len(sources), "topics_added": total,
+            "failed": failed, "results": results}
 
 
 def recover_expired_topic_claims(*, db: Session, agent_id: int | None = None, user_id: int | None = None) -> int:

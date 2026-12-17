@@ -67,6 +67,7 @@ def settings(db: Session = Depends(get_db)):
         'daily_text_used': usage.get('text', 0),
         'daily_image_used': usage.get('image', 0),
         'totp_enabled': bool(user.totp_secret),
+        'is_admin': user.plan == 'admin',
     }
 
 
@@ -77,6 +78,14 @@ def update_settings(payload: SettingsRequest, db: Session = Depends(get_db)):
     except (ZoneInfoNotFoundError, ValueError):
         raise HTTPException(422, 'Choose a valid IANA timezone') from None
     user = owner(db)
+    # Daily generation limits are a quota, not a preference: non-admins may
+    # lower their own limits but never raise them (that would defeat the
+    # quota entirely). Raising is admin-only.
+    if user.plan != 'admin' and (
+        payload.daily_text_limit > user.daily_text_limit
+        or payload.daily_image_limit > user.daily_image_limit
+    ):
+        raise HTTPException(403, 'Only an administrator can raise daily generation limits')
     for key, value in payload.model_dump().items():
         setattr(user, key, value)
     event(db, user, 'account_settings_updated')

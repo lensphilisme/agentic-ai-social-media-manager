@@ -220,14 +220,14 @@ class TypedPostTests(ManualStudioTestBase):
             self.assertEqual(row.post_status, "scheduled")
             self.assertIsNotNone(row.scheduled_time)
 
-    def test_schedule_in_the_past_is_400(self):
+    def test_schedule_in_the_past_is_rejected(self):
         client = self.api_client()
         when = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
         res = client.post("/manual/typed", json={
             "agent_id": 1, "page_ids": [1], "text": "Too late.",
             "scheduled_time": when,
         })
-        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.status_code, 422)  # WAVE 2D: one past policy, schema-validated
 
 
 class DraftJudgeTests(ManualStudioTestBase):

@@ -3,8 +3,8 @@ import { MetricLineChart } from "@/components/MetricLineChart";
 import { StatCard } from "@/components/StatCard";
 import { TopBar } from "@/components/TopBar";
 import { apiGetJson } from "@/lib/server-api";
-import Link from "next/link";
 import { TopCommentsClient } from "./TopCommentsClient";
+import { OnboardingChecklist } from "@/components/OnboardingChecklist";
 
 type Overview = {
   user_id: number;
@@ -54,73 +54,7 @@ export default async function DashboardPage() {
 
       {!data ? <div role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-4 text-sm text-danger">Dashboard data could not be loaded. Check the API connection and refresh; the displayed zeros are not confirmed totals.</div> : null}
 
-      <section className="rounded-2xl border border-stroke bg-surface p-4 sm:p-5">
-        <div className="text-sm text-foreground/70">Get Started</div>
-        <div className="mt-3 grid grid-cols-1 gap-2 min-[480px]:grid-cols-2 sm:gap-3 md:grid-cols-4">
-          <div className="rounded-xl border border-stroke bg-inset p-3 sm:p-4">
-            <div className="text-xs text-muted-2">1. Connect a page</div>
-            <div className="mt-2 text-sm text-foreground/80">
-              {pagesConnected > 0 ? "Done" : "Connect with Facebook and pick your Pages."}
-            </div>
-            <div className="mt-3">
-              <Link
-                href="/pages/connect"
-                className="inline-flex min-h-11 items-center rounded-xl border border-stroke bg-surface px-3 py-2 text-xs text-foreground/80 hover:bg-surface-2"
-              >
-                Connect Page
-              </Link>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-stroke bg-inset p-3 sm:p-4">
-            <div className="text-xs text-muted-2">2. Create an agent</div>
-            <div className="mt-2 text-sm text-foreground/80">
-              {activeAgents > 0 ? "Done" : "Create a personality and posting strategy."}
-            </div>
-            <div className="mt-3">
-              <Link
-                href="/agents/new"
-                className="inline-flex min-h-11 items-center rounded-xl border border-stroke bg-surface px-3 py-2 text-xs text-foreground/80 hover:bg-surface-2"
-              >
-                Create Agent
-              </Link>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-stroke bg-inset p-3 sm:p-4">
-            <div className="text-xs text-muted-2">3. Add topics</div>
-            <div className="mt-2 text-sm text-foreground/80">
-              Agents need topic sources (seed topics or RSS) to generate unique posts.
-            </div>
-            <div className="mt-3">
-              <Link
-                href="/topics"
-                className="inline-flex min-h-11 items-center rounded-xl border border-stroke bg-surface px-3 py-2 text-xs text-foreground/80 hover:bg-surface-2"
-              >
-                Manage Topics
-              </Link>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-stroke bg-inset p-3 sm:p-4">
-            <div className="text-xs text-muted-2">4. Start the agent</div>
-            <div className="mt-2 text-sm text-foreground/80">
-              Use Run All Agents for an immediate cycle, then let workers run continuously.
-            </div>
-            <div className="mt-3">
-              <Link
-                href="/scheduler"
-                className="inline-flex min-h-11 items-center rounded-xl border border-stroke bg-surface px-3 py-2 text-xs text-foreground/80 hover:bg-surface-2"
-              >
-                Review scheduler
-              </Link>
-            </div>
-            <div className="mt-2 text-xs text-muted-2">
-              Tip: review approvals in Scheduler before anything posts.
-            </div>
-          </div>
-        </div>
-      </section>
+      <OnboardingChecklist />
 
       <section className="grid grid-cols-1 gap-4 md:grid-cols-4">
         <StatCard

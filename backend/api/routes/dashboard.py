@@ -3,11 +3,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.analytics.queries import follower_growth_over_time
+from backend.validation import unwrap_query_default
 from backend.db.session import get_db
 from backend.models.agent import Agent
 from backend.models.comment import Comment
@@ -22,10 +23,11 @@ router = APIRouter()
 
 
 @router.get("/overview")
-def overview(user_id: int, days: int = 30, db: Session = Depends(get_db)) -> dict:
+def overview(user_id: int, days: int = Query(30, ge=1, le=365), db: Session = Depends(get_db)) -> dict:
     """
     Dashboard overview metrics for the web UI.
     """
+    days = unwrap_query_default(days)
     pages_connected = db.query(Page).filter(Page.user_id == user_id).count()
     active_agents = db.query(Agent).filter(Agent.user_id == user_id).filter(Agent.status == "active").count()
 
@@ -130,11 +132,13 @@ def overview(user_id: int, days: int = 30, db: Session = Depends(get_db)) -> dic
 
     # Follower growth series: for MVP, pick the first page for this user.
     page = db.query(Page).filter(Page.user_id == user_id).order_by(Page.id.asc()).first()
-    follower_series = follower_growth_over_time(db=db, page_id=page.id, days=days) if page else []
-    measured_followers = follower_growth_over_time(db=db, page_id=page.id, days=days, followers=True) if page else []
+    tz = user.timezone if user else "UTC"
+    follower_series = follower_growth_over_time(db=db, page_id=page.id, days=days, timezone_name=tz) if page else []
+    measured_followers = follower_growth_over_time(db=db, page_id=page.id, days=days, followers=True, timezone_name=tz) if page else []
 
     return {
         "user_id": user_id,
+        "timezone": user.timezone if user else "UTC",
         "pages_connected": pages_connected,
         "active_agents": active_agents,
         "total_posts": int(total_posts),
@@ -153,14 +157,15 @@ def overview(user_id: int, days: int = 30, db: Session = Depends(get_db)) -> dic
 
 
 @router.get("/top-comments")
-def top_comments(user_id: int, limit: int = 15, db: Session = Depends(get_db)) -> dict:
+def top_comments(user_id: int, limit: int = Query(15, ge=1, le=50), offset: int = Query(0, ge=0, le=100000), db: Session = Depends(get_db)) -> dict:
+    limit, offset = unwrap_query_default(limit), unwrap_query_default(offset)
     rows = (
         db.query(Comment, Post, Agent)
         .join(Post, Post.id == Comment.post_id)
         .join(Agent, Agent.id == Post.agent_id)
         .filter(Agent.user_id == user_id)
         .order_by(Comment.like_count.desc(), Comment.id.desc())
-        .limit(min(limit, 50))
+        .offset(offset).limit(limit)
         .all()
     )
     out = []

@@ -48,6 +48,31 @@ class BulkDeleteTopicsRequest(BaseModel):
     topic_ids: list[int] = Field(default_factory=list)
 
 
+class BulkRssSourcesRequest(BaseModel):
+    """Paste-many RSS add: one result per input URL, never all-or-nothing."""
+
+    agent_id: int
+    urls: list[str] = Field(default_factory=list, max_length=100)
+    enabled: bool = True
+
+
+class BulkRssSourceResult(BaseModel):
+    input_url: str
+    # created | duplicate | error
+    status: str
+    url: str | None = None
+    source_id: int | None = None
+    error: str | None = None
+
+
+class BulkRssSourcesResponse(BaseModel):
+    ok: bool = True
+    created: int = 0
+    duplicates: int = 0
+    errors: int = 0
+    results: list[BulkRssSourceResult] = Field(default_factory=list)
+
+
 class DiscoverRssRequest(BaseModel):
     url: str
 

@@ -1,36 +1,18 @@
+import Link from "next/link";
 import { TopBar } from "@/components/TopBar";
-import { EmptyState } from "@/components/EmptyState";
 import { apiGetJson, apiPostJson } from "@/lib/server-api";
 import { EngagementTabs, type EngagementTab } from "./EngagementTabs";
+import { EngagementQueueClient } from "./EngagementQueueClient";
 
 type AgentRow = { id: number; name: string; page_id: number };
-
-type EngagementTask = {
-  id: number;
-  user_id: number;
-  agent_id: number;
-  platform: string;
-  action_type: string;
-  target_url: string;
-  target_label?: string | null;
-  status: string;
-  suggested_text?: string | null;
-  approved_text?: string | null;
-  scheduled_at?: string | null;
-  approved_at?: string | null;
-  completed_at?: string | null;
-  created_at: string;
-};
 
 const VALID_TABS: EngagementTab[] = ["queue", "create", "bulk"];
 
 export default async function EngagementPage({ searchParams }: { searchParams: Promise<{ tab?: string }> }) {
   const userId = Number(process.env.NEXT_PUBLIC_DEMO_USER_ID || 1);
 
-  const [agents, tasks, nextDue, params] = await Promise.all([
+  const [agents, params] = await Promise.all([
     apiGetJson<AgentRow[]>(`/agents?user_id=${userId}`).catch(() => []),
-    apiGetJson<EngagementTask[]>(`/engagement/tasks?user_id=${userId}`).catch(() => []),
-    apiGetJson<EngagementTask | null>(`/engagement/tasks/next-due?user_id=${userId}`).catch(() => null),
     searchParams,
   ]);
   const initialTab: EngagementTab = VALID_TABS.includes(params.tab as EngagementTab)
@@ -43,6 +25,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
     const actionType = String(formData.get("action_type") || "comment");
     const url = String(formData.get("target_url") || "").trim();
     const label = String(formData.get("target_label") || "").trim();
+    const priority = Number(formData.get("priority") || 1);
     if (!agentId || !url) return;
     await apiPostJson("/engagement/tasks", {
       user_id: userId,
@@ -51,45 +34,8 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
       action_type: actionType,
       target_url: url,
       target_label: label || null,
+      priority: [0, 1, 2, 3].includes(priority) ? priority : 1,
     });
-  }
-
-  async function suggestText(id: number) {
-    "use server";
-    await apiPostJson(`/engagement/tasks/${id}/suggest-text`, { regenerate: true });
-  }
-
-  async function approve(id: number) {
-    "use server";
-    await apiPostJson(`/engagement/tasks/${id}/approve`, {});
-  }
-
-  async function complete(id: number, status: "done" | "skipped") {
-    "use server";
-    await apiPostJson(`/engagement/tasks/${id}/complete`, { status });
-  }
-
-  async function suggestTextAction(formData: FormData) {
-    "use server";
-    const id = Number(formData.get("task_id") || 0);
-    if (!id) return;
-    await suggestText(id);
-  }
-
-  async function approveAction(formData: FormData) {
-    "use server";
-    const id = Number(formData.get("task_id") || 0);
-    if (!id) return;
-    await approve(id);
-  }
-
-  async function completeAction(formData: FormData) {
-    "use server";
-    const id = Number(formData.get("task_id") || 0);
-    const statusRaw = String(formData.get("status") || "").trim().toLowerCase();
-    const status = statusRaw === "done" ? "done" : statusRaw === "skipped" ? "skipped" : null;
-    if (!id || !status) return;
-    await complete(id, status);
   }
 
   async function bulkSchedule(formData: FormData) {
@@ -97,6 +43,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
     const agentId = Number(formData.get("bulk_agent_id") || 0);
     const urlsRaw = String(formData.get("target_urls") || "");
     const intervalMinutes = Number(formData.get("interval_minutes") || 60);
+    const priority = Number(formData.get("bulk_priority") || 1);
     if (!agentId) return;
     const targetUrls = urlsRaw
       .split(/\r?\n/g)
@@ -110,154 +57,15 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
       action_type: "follow",
       target_urls: targetUrls,
       interval_minutes: intervalMinutes,
+      priority: [0, 1, 2, 3].includes(priority) ? priority : 1,
     });
   }
 
-  // One walkthrough per tab: the old page stacked Queue + Create + Bulk
-  // vertically (Create/Bulk in a 420px column beside the task list).
-  // Every form, server action, button and API call below is unchanged —
-  // only regrouped into the three tab panels. All panels stay mounted
-  // (hidden, not unmounted) so tab switches never lose typed input.
-  const queuePanel = (
-    <div className="space-y-4">
-      {nextDue ? (
-        <div className="rounded-2xl border border-stroke bg-surface p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm text-muted">Next Due</div>
-            <div className="text-xs text-muted">
-              #{nextDue.id} · Agent #{nextDue.agent_id} · {nextDue.action_type.toUpperCase()}
-            </div>
-          </div>
-          <div className="mt-2 truncate text-sm text-foreground/80">
-            {nextDue.target_label || nextDue.target_url}
-          </div>
-          {nextDue.suggested_text ? (
-            <div className="mt-3 rounded-xl border border-stroke bg-inset p-3 text-sm text-foreground/85">
-              {nextDue.suggested_text}
-            </div>
-          ) : null}
-          <div className="mt-3 flex flex-wrap gap-2">
-            <a
-              href={nextDue.target_url}
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
-            >
-              Open
-            </a>
-            <form action={suggestTextAction}>
-              <input type="hidden" name="task_id" value={nextDue.id} />
-              <button
-                type="submit"
-                className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
-              >
-                Regenerate Text
-              </button>
-            </form>
-            <form action={completeAction}>
-              <input type="hidden" name="task_id" value={nextDue.id} />
-              <input type="hidden" name="status" value="done" />
-              <button
-                type="submit"
-                className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
-              >
-                Done
-              </button>
-            </form>
-            <form action={completeAction}>
-              <input type="hidden" name="task_id" value={nextDue.id} />
-              <input type="hidden" name="status" value="skipped" />
-              <button
-                type="submit"
-                className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-muted transition hover:bg-surface-2"
-              >
-                Skip
-              </button>
-            </form>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="rounded-2xl border border-stroke bg-surface p-5">
-        <div className="text-sm text-muted">Tasks (latest 200)</div>
-        <div className="mt-4 space-y-3">
-          {tasks.length ? (
-            tasks.map((t) => (
-              <div key={t.id} className="rounded-xl border border-stroke bg-inset p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-sm font-medium text-foreground/90">
-                    {t.action_type.toUpperCase()} {t.target_label ? `· ${t.target_label}` : ""}
-                  </div>
-                  <div className="text-xs text-muted">
-                    #{t.id} · {t.status}
-                  </div>
-                </div>
-
-                <div className="mt-2 truncate text-xs text-muted">{t.target_url}</div>
-
-                {t.suggested_text ? (
-                  <div className="mt-3 rounded-lg border border-stroke bg-inset-2 p-3 text-sm text-foreground/85">
-                    {t.suggested_text}
-                  </div>
-                ) : null}
-
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <form action={suggestTextAction}>
-                    <input type="hidden" name="task_id" value={t.id} />
-                    <button
-                      type="submit"
-                      className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
-                    >
-                      Generate Comment
-                    </button>
-                  </form>
-                  <a
-                    href={t.target_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
-                  >
-                    Open
-                  </a>
-                  <form action={approveAction}>
-                    <input type="hidden" name="task_id" value={t.id} />
-                    <button
-                      type="submit"
-                      className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
-                    >
-                      Approve
-                    </button>
-                  </form>
-                  <form action={completeAction}>
-                    <input type="hidden" name="task_id" value={t.id} />
-                    <input type="hidden" name="status" value="done" />
-                    <button
-                      type="submit"
-                      className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-foreground/80 transition hover:bg-surface-2"
-                    >
-                      Done
-                    </button>
-                  </form>
-                  <form action={completeAction}>
-                    <input type="hidden" name="task_id" value={t.id} />
-                    <input type="hidden" name="status" value="skipped" />
-                    <button
-                      type="submit"
-                      className="rounded-lg border border-stroke bg-surface px-3 py-1.5 text-xs text-muted transition hover:bg-surface-2"
-                    >
-                      Skip
-                    </button>
-                  </form>
-                </div>
-              </div>
-            ))
-          ) : (
-            <EmptyState compact icon="queue" title="Queue is empty" message="Engagement tasks are outreach actions an agent carries out for you. Add one from the Create tab." />
-          )}
-        </div>
-      </div>
-    </div>
-  );
+  // One walkthrough per tab. Queue is a client component (priority
+  // sorting, bulk actions, fail/retry); Create/Bulk stay server forms.
+  // All panels stay mounted (hidden, not unmounted) so tab switches
+  // never lose typed input.
+  const queuePanel = <EngagementQueueClient agents={agents} />;
 
   const createPanel = (
     <div className="max-w-xl">
@@ -267,7 +75,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
           {agents.length === 0 ? (
             <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-warning">
               No agent exists yet, so there is nothing to queue outreach for.{" "}
-              <a href="/agents/new" className="underline">Create an agent</a> first (it needs a connected Page).
+              <Link href="/agents/new" className="underline">Create an agent</Link> first (it needs a connected Page).
             </div>
           ) : null}
           <label className="block text-xs text-muted">
@@ -322,6 +130,21 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
             />
           </label>
 
+
+          <label className="block text-xs text-muted">
+            Priority
+            <select
+              name="priority"
+              className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
+              defaultValue="1"
+            >
+              <option value="0">Low</option>
+              <option value="1">Normal</option>
+              <option value="2">High</option>
+              <option value="3">Urgent</option>
+            </select>
+          </label>
+
           <button
             type="submit"
             disabled={agents.length === 0}
@@ -346,7 +169,7 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
           {agents.length === 0 ? (
             <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-warning">
               No agent exists yet, so there is nothing to queue outreach for.{" "}
-              <a href="/agents/new" className="underline">Create an agent</a> first (it needs a connected Page).
+              <Link href="/agents/new" className="underline">Create an agent</Link> first (it needs a connected Page).
             </div>
           ) : null}
           <label className="block text-xs text-muted">
@@ -386,6 +209,21 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
               className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               placeholder={"https://www.facebook.com/somepage\nhttps://www.facebook.com/profile.php?id=..."}
             />
+          </label>
+
+
+          <label className="block text-xs text-muted">
+            Priority
+            <select
+              name="bulk_priority"
+              className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
+              defaultValue="1"
+            >
+              <option value="0">Low</option>
+              <option value="1">Normal</option>
+              <option value="2">High</option>
+              <option value="3">Urgent</option>
+            </select>
           </label>
 
           <button

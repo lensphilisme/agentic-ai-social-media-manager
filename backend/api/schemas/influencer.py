@@ -38,6 +38,7 @@ class InfluencerCreateRequest(BaseModel):
     writing_style: str = ""
     posting_frequency: int = Field(default=1, ge=1, le=48)
     posting_schedule: dict = Field(default_factory=dict)
+    instagram_crosspost_enabled: bool = True
 
 
 class InfluencerUpdateRequest(BaseModel):
@@ -59,6 +60,7 @@ class InfluencerUpdateRequest(BaseModel):
     posting_frequency: int | None = None
     posting_schedule: dict | None = None
     status: str | None = None
+    instagram_crosspost_enabled: bool | None = None
 
 
 class PageSelectionRequest(BaseModel):
@@ -104,3 +106,4 @@ class InfluencerResponse(BaseModel):
     posting_frequency: int
     posting_schedule: dict
     status: str
+    instagram_crosspost_enabled: bool | None = None

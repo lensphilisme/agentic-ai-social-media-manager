@@ -18,7 +18,10 @@ from sqlalchemy.orm import Session
 
 from backend.db.session import get_db
 from backend.models.ab_test import AB_KINDS, ABTest, ABTestResult
+from backend.models.agent import Agent
 from backend.orchestrator.ab_select import (
+    DEFAULT_MIN_MARGIN_PCT,
+    DEFAULT_MIN_SAMPLES_PER_VARIANT,
     choose_template,
     decide_ab_test,
     sync_ab_results_from_analytics,
@@ -69,6 +72,55 @@ def ab_result_to_dict(row: ABTestResult) -> dict:
     }
 
 
+KIND_LABELS = {
+    "caption_template": "Caption style",
+    "carousel_cover": "Carousel cover",
+    "template": "Design template",
+}
+
+
+def _variant_summary(db: Session, test: ABTest) -> dict:
+    """Measured stats per variant from recorded rows only."""
+    rows = db.query(ABTestResult).filter(ABTestResult.ab_test_id == test.id).all()
+    out = {}
+    for label, key in (("a", test.template_a), ("b", test.template_b)):
+        mine = [r for r in rows if r.template_key == key]
+        rated = [float(r.engagement_rate) for r in mine if int(r.impressions) > 0]
+        out[label] = {
+            "template_key": key,
+            "samples": len(mine),
+            "samples_needed": max(0, DEFAULT_MIN_SAMPLES_PER_VARIANT - len(mine)),
+            "mean_engagement_rate": mean(rated) if rated else None,
+            "mean_engagement_points": mean(int(r.engagement_points) for r in mine) if mine else None,
+            "total_impressions": sum(int(r.impressions) for r in mine),
+        }
+    return out
+
+
+def _explain(test: ABTest, variants: dict) -> str:
+    if test.status == "decided" and test.winner:
+        margin = (f" by {float(test.winner_margin_pct):.1f}%"
+                  if test.winner_margin_pct is not None else "")
+        return f"“{test.winner}” won{margin} on measured posts. Nothing was published automatically."
+    short = [v for v in variants.values() if v["samples_needed"] > 0]
+    if short:
+        needs = ", ".join(f"“{v['template_key']}” needs {v['samples_needed']} more measured post(s)"
+                          for v in short)
+        return (f"Still collecting results: {needs}. A winner needs at least "
+                f"{DEFAULT_MIN_SAMPLES_PER_VARIANT} measured posts each and a "
+                f"{DEFAULT_MIN_MARGIN_PCT:.0f}% lead.")
+    return (f"Both options have enough measured posts, but neither leads by "
+            f"{DEFAULT_MIN_MARGIN_PCT:.0f}% yet — no winner for now.")
+
+
+def ab_test_detail(db: Session, test: ABTest) -> dict:
+    variants = _variant_summary(db, test)
+    return {**ab_test_to_dict(test), "kind_label": KIND_LABELS.get(test.kind, test.kind),
+            "variants": variants, "explanation": _explain(test, variants),
+            "can_decide": test.status != "decided"
+            and all(v["samples_needed"] == 0 for v in variants.values())}
+
+
 @router.post("/tests")
 def create_test(payload: ABTestCreate, request: Request, db: Session = Depends(get_db)) -> dict:
     require_user(request)
@@ -83,7 +135,17 @@ def create_test(payload: ABTestCreate, request: Request, db: Session = Depends(g
         raise HTTPException(status_code=400, detail="template_a and template_b must differ")
     niche = (payload.niche or "").strip()
     if not niche:
-        raise HTTPException(status_code=400, detail="niche is required")
+        raise HTTPException(status_code=400, detail="Give the test a topic area (for example, budget meals).")
+    if len(niche) > 255 or len(template_a) > 128 or len(template_b) > 128:
+        raise HTTPException(status_code=400, detail="One of those names is too long — shorten it and try again.")
+    if payload.topic and len(payload.topic.strip()) > 500:
+        raise HTTPException(status_code=400, detail="That topic note is too long — shorten it and try again.")
+    # Ownership: tests are agent-owned, never global. The scoped session
+    # hides other users' agents, so a foreign agent_id 404s here.
+    if payload.agent_id is None:
+        raise HTTPException(status_code=400, detail="agent_id is required")
+    if db.get(Agent, payload.agent_id) is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
     test = ABTest(
         agent_id=payload.agent_id,
         niche=niche,
@@ -95,7 +157,7 @@ def create_test(payload: ABTestCreate, request: Request, db: Session = Depends(g
     db.add(test)
     db.commit()
     db.refresh(test)
-    return {"ok": True, "test": ab_test_to_dict(test)}
+    return {"ok": True, "test": ab_test_detail(db, test)}
 
 
 @router.get("/tests")
@@ -108,6 +170,12 @@ def list_tests(
     db: Session = Depends(get_db),
 ) -> dict:
     require_user(request)
+    if status and status not in ("awaiting_metrics", "decided"):
+        raise HTTPException(status_code=400, detail="status must be awaiting_metrics or decided")
+    if kind and kind not in AB_KINDS:
+        raise HTTPException(status_code=400, detail=f"kind must be one of {list(AB_KINDS)}")
+    if agent_id is not None and db.get(Agent, agent_id) is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
     q = db.query(ABTest)
     if status:
         q = q.filter(ABTest.status == status)
@@ -118,7 +186,7 @@ def list_tests(
     if agent_id is not None:
         q = q.filter(ABTest.agent_id == agent_id)
     tests = q.order_by(ABTest.created_at.desc(), ABTest.id.desc()).all()
-    return {"tests": [ab_test_to_dict(t) for t in tests]}
+    return {"tests": [ab_test_detail(db, t) for t in tests]}
 
 
 @router.get("/tests/{test_id}")
@@ -133,7 +201,7 @@ def get_test(test_id: int, request: Request, db: Session = Depends(get_db)) -> d
         .order_by(ABTestResult.recorded_at.desc(), ABTestResult.id.desc())
         .all()
     )
-    return {"test": ab_test_to_dict(test), "results": [ab_result_to_dict(r) for r in results]}
+    return {"test": ab_test_detail(db, test), "results": [ab_result_to_dict(r) for r in results]}
 
 
 @router.post("/tests/{test_id}/decide")
@@ -141,7 +209,12 @@ def decide_test(test_id: int, request: Request, db: Session = Depends(get_db)) -
     require_user(request)
     if db.get(ABTest, test_id) is None:
         raise HTTPException(status_code=404, detail="AB test not found")
-    return {"ok": True, "test": decide_ab_test(db, test_id)}
+    # Pull the latest recorded metrics in first so one click is enough;
+    # sync only creates rows from real Analytics snapshots (scoped session).
+    synced = sync_ab_results_from_analytics(db)
+    decide_ab_test(db, test_id)
+    test = db.get(ABTest, test_id)
+    return {"ok": True, "test": ab_test_detail(db, test), "synced": synced}
 
 
 @router.post("/sync")
@@ -195,6 +268,8 @@ def performance(
     Empty lists when there are no rows — never invented numbers.
     """
     require_user(request)
+    if agent_id is not None and db.get(Agent, agent_id) is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
     q = db.query(ABTestResult, ABTest).join(ABTest, ABTest.id == ABTestResult.ab_test_id)
     if agent_id is not None:
         q = q.filter(ABTest.agent_id == agent_id)

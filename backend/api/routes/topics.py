@@ -1,10 +1,15 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+from backend.errors import safe_error_message
+from backend.validation import unwrap_query_default
 from sqlalchemy.orm import Session
 
 from backend.api.schemas.topic import (
     BulkDeleteTopicsRequest,
+    BulkRssSourceResult,
+    BulkRssSourcesRequest,
+    BulkRssSourcesResponse,
     DiscoverRssCandidate,
     DiscoverRssRequest,
     DiscoverRssResponse,
@@ -18,6 +23,7 @@ from backend.models.agent import Agent
 from backend.models.topic import Topic
 from backend.models.topic_source import TopicSource
 from backend.topics.rss import ingest_rss_for_source
+from backend.topics.urls import FeedUrlError, feed_url_key, normalize_feed_url
 
 router = APIRouter()
 
@@ -43,6 +49,23 @@ def _safe_discover_best_rss_url(raw_url: str, *, max_candidates: int) -> tuple[s
         return raw, None, []
 
 
+def _source_response(src: TopicSource) -> TopicSourceResponse:
+    return TopicSourceResponse(
+        id=src.id, agent_id=src.agent_id, kind=src.kind,
+        config=src.config or {}, enabled=bool(src.enabled),
+        created_at=src.created_at,
+    )
+
+
+def _existing_rss_keys(db: Session, agent_id: int) -> dict[str, TopicSource]:
+    rows = (
+        db.query(TopicSource)
+        .filter(TopicSource.agent_id == agent_id, TopicSource.kind == "rss")
+        .all()
+    )
+    return {feed_url_key(str((r.config or {}).get("url") or "")): r for r in rows}
+
+
 @router.post("/sources", response_model=TopicSourceResponse)
 def create_source(payload: TopicSourceCreateRequest, db: Session = Depends(get_db)) -> TopicSourceResponse:
     agent = db.get(Agent, payload.agent_id)
@@ -51,26 +74,73 @@ def create_source(payload: TopicSourceCreateRequest, db: Session = Depends(get_d
     if payload.kind not in ["seed", "rss"]:
         raise HTTPException(status_code=400, detail="kind must be 'seed' or 'rss'")
 
-    cfg = payload.config or {}
-    # RSS convenience: keep creation fast and reliable. Discovery is handled via the explicit
-    # `/topics/rss/discover` endpoint (called by the UI), not implicitly here.
+    cfg = dict(payload.config or {})
     if payload.kind == "rss":
-        raw = str((cfg or {}).get("url") or "").strip()
-        if raw and not (raw.lower().startswith("http://") or raw.lower().startswith("https://")):
-            cfg = dict(cfg)
-            cfg["url"] = "https://" + raw.lstrip("/")
+        # Validate + dedupe: an invalid feed URL is a 400 the user can fix,
+        # and re-adding a feed the agent already has returns that source
+        # instead of piling up duplicate rows that ingest twice.
+        try:
+            cfg["url"] = normalize_feed_url(str(cfg.get("url") or ""))
+        except FeedUrlError as exc:
+            raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
+        existing = _existing_rss_keys(db, payload.agent_id).get(feed_url_key(cfg["url"]))
+        if existing is not None:
+            return _source_response(existing)
 
-    src = TopicSource(agent_id=payload.agent_id, kind=payload.kind, config=cfg or {}, enabled=bool(payload.enabled))
+    src = TopicSource(agent_id=payload.agent_id, kind=payload.kind, config=cfg, enabled=bool(payload.enabled))
     db.add(src)
     db.commit()
     db.refresh(src)
-    return TopicSourceResponse(
-        id=src.id,
-        agent_id=src.agent_id,
-        kind=src.kind,
-        config=src.config or {},
-        enabled=bool(src.enabled),
-        created_at=src.created_at,
+    return _source_response(src)
+
+
+@router.post("/sources/bulk", response_model=BulkRssSourcesResponse)
+def create_rss_sources_bulk(payload: BulkRssSourcesRequest, db: Session = Depends(get_db)) -> BulkRssSourcesResponse:
+    """Add many RSS feeds at once (paste a list, one URL per line in the UI).
+
+    Every input gets its own result — created, duplicate (already stored
+    or repeated in this batch), or error with the reason — so one bad
+    line never blocks the rest and nothing is silently dropped.
+    """
+    agent = db.get(Agent, payload.agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    known = _existing_rss_keys(db, payload.agent_id)
+    results: list[BulkRssSourceResult] = []
+    created = duplicates = errors = 0
+    for raw in payload.urls:
+        input_url = str(raw or "").strip()
+        if not input_url:
+            continue
+        try:
+            url = normalize_feed_url(input_url)
+        except FeedUrlError as exc:
+            errors += 1
+            results.append(BulkRssSourceResult(input_url=input_url, status="error", error=safe_error_message(exc, "That feed could not be added. Check the link and try again.")))
+            continue
+        key = feed_url_key(url)
+        if key in known:
+            duplicates += 1
+            results.append(BulkRssSourceResult(
+                input_url=input_url, status="duplicate", url=url,
+                source_id=known[key].id,
+                error="This feed is already added for this agent",
+            ))
+            continue
+        src = TopicSource(agent_id=payload.agent_id, kind="rss",
+                          config={"url": url}, enabled=bool(payload.enabled))
+        db.add(src)
+        db.flush()  # id available for the result + later in-batch dedupe
+        known[key] = src
+        created += 1
+        results.append(BulkRssSourceResult(
+            input_url=input_url, status="created", url=url, source_id=src.id))
+    if created:
+        db.commit()
+    return BulkRssSourcesResponse(
+        ok=errors == 0, created=created, duplicates=duplicates,
+        errors=errors, results=results,
     )
 
 
@@ -151,11 +221,12 @@ def seed_topics(payload: SeedTopicsRequest, db: Session = Depends(get_db)) -> di
 
 
 @router.get("", response_model=list[TopicResponse])
-def list_topics(agent_id: int, status: str | None = None, limit: int = 100, db: Session = Depends(get_db)) -> list[TopicResponse]:
+def list_topics(agent_id: int, status: str | None = None, limit: int = Query(100, ge=1, le=300), offset: int = Query(0, ge=0, le=100000), db: Session = Depends(get_db)) -> list[TopicResponse]:
+    limit, offset = unwrap_query_default(limit), unwrap_query_default(offset)
     q = db.query(Topic).filter(Topic.agent_id == agent_id)
     if status:
         q = q.filter(Topic.status == status)
-    rows = q.order_by(Topic.published_at.desc().nullslast(), Topic.id.desc()).limit(min(limit, 300)).all()
+    rows = q.order_by(Topic.published_at.desc().nullslast(), Topic.id.desc()).offset(offset).limit(limit).all()
     return [
         TopicResponse(
             id=t.id,
@@ -173,15 +244,38 @@ def list_topics(agent_id: int, status: str | None = None, limit: int = 100, db: 
 
 @router.post("/ingest/rss")
 def ingest_rss(agent_id: int | None = None, db: Session = Depends(get_db)) -> dict:
+    """Ingest every enabled RSS source, one result per feed.
+
+    A dead or malformed feed is reported in ``results`` and never stops
+    the feeds after it (previously the first bad feed raised and the
+    whole ingest — including healthy feeds — was lost).
+    """
     q = db.query(TopicSource).filter(TopicSource.kind == "rss").filter(TopicSource.enabled == True)  # noqa: E712
     if agent_id is not None:
         q = q.filter(TopicSource.agent_id == agent_id)
-    sources = q.all()
+    sources = q.order_by(TopicSource.id).all()
 
     total = 0
-    for s in sources[:50]:
-        total += ingest_rss_for_source(db=db, source=s, max_items=40)
-    return {"ok": True, "sources": len(sources), "inserted": total}
+    results = []
+    for s in sources:
+        url = str((s.config or {}).get("url") or "")
+        try:
+            inserted = ingest_rss_for_source(db=db, source=s, max_items=40)
+        except Exception as exc:  # per-feed error state, keep going
+            db.rollback()
+            results.append({"source_id": s.id, "url": url, "ok": False,
+                            "inserted": 0, "error": _feed_error_message(exc)})
+            continue
+        total += inserted
+        results.append({"source_id": s.id, "url": url, "ok": True,
+                        "inserted": inserted, "error": None})
+    failed = sum(1 for r in results if not r["ok"])
+    return {"ok": failed == 0, "sources": len(sources), "inserted": total,
+            "failed": failed, "results": results}
+
+
+def _feed_error_message(exc: Exception) -> str:
+    return safe_error_message(exc, "That feed could not be fetched. Check the link and try again.")
 
 
 @router.delete("/{topic_id}")

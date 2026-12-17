@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.models.base import Base
@@ -16,6 +16,9 @@ class AgentActionLog(Base):
 
     action_type: Mapped[str] = mapped_column(String(50), index=True, nullable=False)
     target_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Wave 3B audit detail: internal comment id + JSON-safe reason/verdict.
+    comment_id: Mapped[int | None] = mapped_column(ForeignKey("comments.id"), index=True, nullable=True)
+    detail: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 

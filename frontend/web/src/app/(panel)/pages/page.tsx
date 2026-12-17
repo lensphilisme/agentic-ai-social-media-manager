@@ -2,6 +2,7 @@ import { TopBar } from "@/components/TopBar";
 import { EmptyState } from "@/components/EmptyState";
 import { apiGetJson } from "@/lib/server-api";
 import Link from "next/link";
+import { DisconnectPageButton } from "@/components/DisconnectPageButton";
 
 type PageConn = {
   id: number;
@@ -42,6 +43,7 @@ export default async function PagesPage() {
               <h2 className="break-words text-base font-medium">{page.page_name || "Unnamed Page"}</h2>
               <p className="mt-2 break-all text-sm text-muted">Facebook Page ID {page.page_id}</p>
               {page.instagram_username ? <p className="mt-1 break-all text-sm text-muted">Instagram @{page.instagram_username}</p> : null}
+              <DisconnectPageButton pageId={page.id} pageName={page.page_name || "this Page"} />
             </li>
           ))}
         </ul>

@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import random
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -11,6 +12,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from backend.agents.workflow import build_agent_cycle_graph
+from backend.errors import safe_error_message
 from backend.db.session import SessionLocal
 from backend.integrations.facebook.service import build_facebook_mcp_client
 from backend.models.agent import Agent
@@ -37,7 +39,7 @@ _AGENT_CYCLE_GRAPH = build_agent_cycle_graph()
 
 
 @celery_app.task(name="agent_engine.run_cycle")
-def run_agent_cycle(agent_id: int) -> dict:
+def run_agent_cycle(agent_id: int, max_generation_slots: int | None = None, deadline_monotonic: float | None = None) -> dict:
     """
     Run one agent workflow loop iteration:
     generate content (if due) -> publish -> monitor -> reply -> analyze -> adjust.
@@ -58,19 +60,28 @@ def run_agent_cycle(agent_id: int) -> dict:
 
     try:
         # LangGraph invoke runs synchronously in this worker process.
-        state = _AGENT_CYCLE_GRAPH.invoke({"agent_id": agent_id})
+        invoke_state: dict = {"agent_id": agent_id}
+        if max_generation_slots is not None:
+            invoke_state["max_generation_slots"] = max(0, int(max_generation_slots))
+        if deadline_monotonic is not None:
+            invoke_state["deadline_monotonic"] = float(deadline_monotonic)
+        state = _AGENT_CYCLE_GRAPH.invoke(invoke_state)
         return {"ok": True, "state": state}
     except Exception as e:
-        return {"ok": False, "error": str(e)}
+        return {"ok": False, "error": safe_error_message(e, "That background job failed.")}
 
 
 @celery_app.task(name="scheduler.tick")
-def scheduler_tick(user_id: int | None = None) -> dict:
+def scheduler_tick(user_id: int | None = None, max_generation_slots: int | None = None, deadline_monotonic: float | None = None, publish_first: bool = True) -> dict:
     """
     Module 5 scheduler tick:
-    1) ensure upcoming scheduled posts exist for active agents
-    2) enqueue scheduled posts that are due for publishing
+    1) publish posts that are already due (never behind generation)
+    2) refresh RSS, then ensure upcoming scheduled posts exist
+       (bounded by max_generation_slots / deadline_monotonic when the
+       cron tick passes them; unbounded for Celery/manual callers)
+    3) publish again (slots that became due while generating)
     """
+    published_first = publish_due_scheduled_posts(user_id=user_id) if publish_first else None
     # Refresh topic sources (RSS) so agents don't stall when they run out of topics.
     try:
         from backend.db.session import SessionLocal
@@ -90,7 +101,14 @@ def scheduler_tick(user_id: int | None = None) -> dict:
                 .all()
             )
             for s in sources:
-                ingest_rss_for_source(db=db, source=s, max_items=40)
+                if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                    break
+                try:
+                    ingest_rss_for_source(db=db, source=s, max_items=40)
+                except Exception:
+                    # One dead feed must not starve every other agent's
+                    # topics for this tick.
+                    db.rollback()
         finally:
             db.close()
     except Exception:
@@ -105,9 +123,24 @@ def scheduler_tick(user_id: int | None = None) -> dict:
         mark_finish = None  # type: ignore[assignment]
 
     try:
-        ensured = ensure_scheduled_queue(user_id=user_id)
+        ensured = ensure_scheduled_queue(
+            user_id=user_id, max_generation_slots=max_generation_slots,
+            deadline_monotonic=deadline_monotonic)
+        # Wave 4 evergreen recycling: due evergreen posts get one
+        # variant at the agent's next slot (dedupe/cap/cooldown in
+        # backend/evergreen.py). Best-effort — never blocks publishing.
+        evergreen = None
+        try:
+            from backend.evergreen import recycle_due_evergreen
+
+            with SessionLocal() as _db:
+                evergreen = recycle_due_evergreen(_db, user_id=user_id)
+        except Exception:
+            logger.exception("evergreen recycling failed")
         published = publish_due_scheduled_posts(user_id=user_id)
-        out = {"ok": True, "ensured": ensured, "published": published}
+        out = {"ok": True, "published_first": published_first,
+               "ensured": ensured, "evergreen": evergreen,
+               "published": published}
         try:
             if mark_finish:
                 mark_finish("scheduler.tick", ok=True, meta=out)
@@ -117,7 +150,7 @@ def scheduler_tick(user_id: int | None = None) -> dict:
     except Exception as e:
         try:
             if mark_finish:
-                mark_finish("scheduler.tick", ok=False, error=str(e))
+                mark_finish("scheduler.tick", ok=False, error=safe_error_message(e, "Scheduler check failed."))
         except Exception:
             pass
         raise
@@ -158,9 +191,17 @@ def _normalize_schedule(agent: Agent, account_timezone: str | None = None) -> Sc
     return ScheduleConfig(type="frequency", timezone=tz, posts_per_day=posts_per_day)
 
 
-def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, agent_id: int | None = None, user_id: int | None = None) -> dict:
+def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, agent_id: int | None = None, user_id: int | None = None, max_generation_slots: int | None = None, deadline_monotonic: float | None = None) -> dict:
     """
     Create scheduled posts ahead of time for each active agent.
+
+    ``max_generation_slots`` caps how many slot generations this call
+    starts across all agents/pages and ``deadline_monotonic`` (a
+    time.monotonic() value) stops starting new ones after it; work
+    not started is reported as ``deferred_slots`` for the next tick.
+    One in-flight generation (gateway wait up to
+    muse_gateway_timeout_s) can overrun the deadline -- callers that
+    must not stall publishing run publish-due first/concurrently.
     """
     now = datetime.now(timezone.utc)
     db: Session = SessionLocal()
@@ -169,6 +210,9 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
     skipped_no_topics = 0
     blocked_guardrails = 0
     generation_errors = 0
+    generation_slots_used = 0
+    deferred_slots = 0
+    budget_exhausted = False
     try:
         # Retain expired rows for audit and do not reuse their IDs. An old worker
         # can only finalize the exact still-active reservation it originally held.
@@ -195,7 +239,7 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
             agents_q = agents_q.filter(Agent.user_id == user_id)
         agents = agents_q.order_by(Agent.id).all()
         if not agents:
-            return {'created': 0, 'skipped_no_topics': 0, 'blocked_guardrails': 0, 'generation_errors': 0}
+            return {'created': 0, 'skipped_no_topics': 0, 'blocked_guardrails': 0, 'generation_errors': 0, 'generation_slots_used': 0, 'deferred_slots': 0}
         engine = ContentGenerationEngine()
         media_engine = MediaGenerationEngine()
         from backend.page_selection import selected_pages
@@ -245,7 +289,20 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                     work.append((page, slot))
                     needed -= 1
 
-            for page, slot in work:
+            if budget_exhausted:
+                deferred_slots += len(work)
+                continue
+            for work_index, (page, slot) in enumerate(work):
+                if (max_generation_slots is not None
+                        and generation_slots_used >= max(0, int(max_generation_slots))) or (
+                        deadline_monotonic is not None
+                        and time.monotonic() >= deadline_monotonic):
+                    # Cap/deadline: defer this and every later slot
+                    # (later agents are still scanned above so their
+                    # deferred work is counted, not generated).
+                    budget_exhausted = True
+                    deferred_slots += len(work) - work_index
+                    break
                 slot_min = slot.replace(second=0, microsecond=0)
 
                 generation_key = f"{agent.id}:{page.id}:{slot_min.isoformat()}"
@@ -257,6 +314,7 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                 except IntegrityError:
                     db.rollback()
                     continue
+                generation_slots_used += 1
                 reservation_id = reserved.id
                 used_topic_ids_claimed = []
                 completed = False
@@ -510,7 +568,7 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                     # Product rule: feed text posts stay text-only. Image templates are for quote/image posts
                     # and story snapshots only (see story_image flow above).
 
-                    approved = not bool((agent.guardrails or {}).get("preview_mode", True))
+                    approved = not bool((agent.guardrails or {}).get("preview_mode", False))  # one default: autonomous (approval.DEFAULT_REQUIRE_HUMAN_APPROVAL)
                     finalized = db.query(Post).filter(
                         Post.id == reservation_id, Post.post_status == "generating",
                         Post.generation_key == generation_key, Post.publish_started_at == lease_started,
@@ -571,6 +629,8 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
             "skipped_no_topics": skipped_no_topics,
             "blocked_guardrails": blocked_guardrails,
             "generation_errors": generation_errors,
+            "generation_slots_used": generation_slots_used,
+            "deferred_slots": deferred_slots,
         }
     finally:
         db.close()
@@ -699,7 +759,7 @@ def comment_intelligence_run_for_agent(agent_id: int) -> dict:
     except Exception as e:
         try:
             if mark_finish:
-                mark_finish("comment_intelligence.run_for_agent", ok=False, error=str(e), meta={"agent_id": int(agent_id)})
+                mark_finish("comment_intelligence.run_for_agent", ok=False, error=safe_error_message(e, "Comment check failed."), meta={"agent_id": int(agent_id)})
         except Exception:
             pass
         raise
@@ -759,7 +819,7 @@ def orchestrator_tick(user_id: int | None = None) -> dict:
     except Exception as e:
         try:
             if mark_finish:
-                mark_finish("orchestrator.tick", ok=False, error=str(e), meta={"agent_count": len(agent_ids)})
+                mark_finish("orchestrator.tick", ok=False, error=safe_error_message(e, "Agent check failed."), meta={"agent_count": len(agent_ids)})
         except Exception:
             pass
         raise

@@ -46,5 +46,75 @@ class ReadRateLimitTests(unittest.TestCase):
         self.assertEqual(statuses[-1], 429)
 
 
+class NamespaceAndTrustedHeaderTests(unittest.TestCase):
+    def test_redis_keys_namespaced_per_limiter(self) -> None:
+        """Read and write limiters must not alias in Redis: the same
+        client key draws from independent counters (previously both
+        hashed "global:<client>" into one api-rate key)."""
+        from backend.security.rate_limit import FixedWindowRateLimiter
+
+        class FakeRedis:
+            def __init__(self):
+                self.counts: dict[str, int] = {}
+                self.keys: list[str] = []
+
+            def eval(self, _script, _numkeys, key):
+                self.keys.append(key)
+                self.counts[key] = self.counts.get(key, 0) + 1
+                return self.counts[key]
+
+        fake = FakeRedis()
+        read = FixedWindowRateLimiter(max_per_minute=2, namespace="read")
+        write = FixedWindowRateLimiter(max_per_minute=2, namespace="write")
+        read._redis = fake
+        write._redis = fake
+        self.assertTrue(read.allow("global:client"))
+        self.assertTrue(read.allow("global:client"))
+        self.assertFalse(read.allow("global:client"))  # read budget spent
+        # Write budget for the same client is untouched.
+        self.assertTrue(write.allow("global:client"))
+        self.assertTrue(write.allow("global:client"))
+        self.assertFalse(write.allow("global:client"))
+        self.assertTrue(any(":read:" in k for k in fake.keys))
+        self.assertTrue(any(":write:" in k for k in fake.keys))
+
+    def test_601_gets_then_post_still_ok(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from backend.api.main import create_app
+        from config.settings import settings
+
+        patchers = [
+            patch.object(settings, "rate_limit_per_minute", 120),
+            patch.object(settings, "proxy_shared_secret", ""),
+        ]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        client = TestClient(create_app(), raise_server_exceptions=False)
+        statuses = [client.get("/niches").status_code for _ in range(601)]
+        # Read budget is 600/min: the 601st GET is the first 429.
+        self.assertNotIn(429, statuses[:600])
+        self.assertEqual(statuses[600], 429)
+        # The write budget (and gateway-write budget) is separate.
+        post = client.post("/pages/connect", json={})
+        self.assertNotEqual(post.status_code, 429, post.text)
+
+    def test_trusted_client_ip_header_validation(self) -> None:
+        from backend.security.production import validate_trusted_client_ip_header
+
+        self.assertIsNone(validate_trusted_client_ip_header(None))
+        self.assertIsNone(validate_trusted_client_ip_header("  "))
+        self.assertEqual(
+            validate_trusted_client_ip_header(" X-Real-IP "), "x-real-ip")
+        self.assertEqual(
+            validate_trusted_client_ip_header("cf-connecting-ip"),
+            "cf-connecting-ip")
+        for bad in ("x forwarded for", "a,b", "cookie", "authorization",
+                    "x-agentic-client", "x-cron-secret", "-bad", "x" * 65):
+            with self.assertRaises(RuntimeError, msg=bad):
+                validate_trusted_client_ip_header(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

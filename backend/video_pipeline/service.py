@@ -19,8 +19,11 @@ from backend.video_pipeline.moments import score_moments
 from config.settings import settings
 
 
-def _out_dir(job_id: str) -> Path:
-    out = Path(settings.media_local_dir) / "video_pipeline" / job_id
+def _out_dir(job_id: str, user_id: int | None = None) -> Path:
+    # Owner-namespaced so /media-files previews can prove ownership from
+    # the path (check_media_owner); legacy un-namespaced dirs stay denied.
+    base = Path(settings.media_local_dir) / "video_pipeline"
+    out = base / f"user_{user_id}" / job_id if user_id else base / job_id
     out.mkdir(parents=True, exist_ok=True)
     return out
 
@@ -37,6 +40,8 @@ def long_to_shorts(
     captions_mode: str = "captions",
     trim_silence: bool = True,
     remove_fillers: bool = True,
+    user_id: int | None = None,
+    agent_id: int | None = None,
 ) -> dict:
     """Run the full pipeline. Exactly one of source_url / source_path is required.
 
@@ -52,12 +57,25 @@ def long_to_shorts(
             "Refusing to ingest a URL without own_or_licensed=True — only the "
             "influencer's own uploads, licensed, or public-domain material."
         )
+    agent_ids: list[int] = []
+    if agent_id is not None and user_id is not None:
+        from backend.db.session import SessionLocal
+        from backend.models.agent import Agent
+
+        with SessionLocal() as db:
+            agent = db.get(Agent, agent_id)
+            if not agent or agent.user_id != user_id:
+                raise RuntimeError("Agent not found")
+        agent_ids = [agent_id]
     job_id = job_id or uuid.uuid4().hex[:12]
-    out_dir = _out_dir(job_id)
+    out_dir = _out_dir(job_id, user_id)
     if source_url:
-        src = ingest_mod.download(source_url, own_or_licensed=True)
+        src = ingest_mod.download(source_url, own_or_licensed=True,
+                                  user_id=user_id)
     else:
-        src = ingest_mod.ingest_local(source_path)  # type: ignore[arg-type]
+        # Caller-scoped: source_path must live in the user's own dirs.
+        src = ingest_mod.ingest_local(  # type: ignore[arg-type]
+            source_path, user_id=user_id, agent_ids=agent_ids)
     transcript = transcribe_file(src)
     if not transcript.segments:
         return {

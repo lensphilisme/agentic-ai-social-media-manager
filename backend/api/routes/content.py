@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from backend.errors import safe_error_message
 from sqlalchemy.orm import Session
 
 from backend.api.schemas.content import ContentGenerateRequest, ContentGenerateResponse
@@ -30,9 +31,9 @@ def generate_content(payload: ContentGenerateRequest, db: Session = Depends(get_
         res = engine.generate(agent=agent, req=req)
         return ContentGenerateResponse(**res.model_dump())
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
     except HTTPException:
         raise
     except Exception as e:
         # Keep message concise; callers need actionable failure info.
-        raise HTTPException(status_code=500, detail=f"Content generation failed: {e}")
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Content generation failed."))

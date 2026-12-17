@@ -2,17 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from config.settings import settings
-
 from backend.content_engine.models import ContentRequest, ContentResponse
 from backend.content_engine.prompts import AgentStyle, _agent_style_block, build_prompt
 from backend.prompts.loader import compose_system_prompt, resolve_platform, resolve_tone
-from backend.content_engine.providers.base import LLMProvider
-from backend.content_engine.providers.anthropic_provider import AnthropicProvider
-from backend.content_engine.providers.fallback_provider import FallbackProvider
-from backend.content_engine.providers.gemini_provider import GeminiProvider
-from backend.content_engine.providers.openai_provider import OpenAIProvider
-from backend.content_engine.providers.muse_provider import MuseGatewayProvider
+from backend import user_ai
+from backend.content_engine.providers.base import LLMProvider, call_generate_json
 from backend.models.agent import Agent
 from backend.db.session import SessionLocal
 from backend.models.post import Post
@@ -20,73 +14,49 @@ from backend.models.comment import Comment
 
 
 def _build_provider() -> LLMProvider:
-    provider = (settings.ai_provider or "").lower().strip()
-
-    providers: list[LLMProvider] = []
-
-    def _maybe_add_openai() -> None:
-        if settings.openai_api_key:
-            providers.append(OpenAIProvider(api_key=settings.openai_api_key, model=settings.openai_text_model))
-
-    def _maybe_add_anthropic() -> None:
-        if settings.anthropic_api_key:
-            providers.append(AnthropicProvider(api_key=settings.anthropic_api_key, model=settings.anthropic_text_model))
-
-    def _maybe_add_gemini() -> None:
-        if settings.gemini_api_key:
-            providers.append(GeminiProvider(api_key=settings.gemini_api_key, model=settings.gemini_text_model))
-
-    if provider == "muse":
-        # Live gateway first; paid/free API providers remain as
-        # fallback when their keys are configured.
-        providers.append(MuseGatewayProvider())
-        _maybe_add_gemini()
-        _maybe_add_openai()
-        _maybe_add_anthropic()
-    elif provider == "openai":
-        _maybe_add_openai()
-        _maybe_add_anthropic()
-        _maybe_add_gemini()
-    elif provider == "anthropic":
-        _maybe_add_anthropic()
-        _maybe_add_openai()
-        _maybe_add_gemini()
-    elif provider == "gemini":
-        _maybe_add_gemini()
-        _maybe_add_openai()
-        _maybe_add_anthropic()
-    else:
-        raise RuntimeError("AI_PROVIDER must be 'openai', 'anthropic', 'gemini', or 'muse'")
-
-    if not providers:
-        raise RuntimeError(
-            "No AI providers configured. Set AI_PROVIDER=muse (live gateway) or one of: OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY."
-        )
-
-    # If multiple keys are configured, automatically fall back when quota/rate/model errors occur.
-    return providers[0] if len(providers) == 1 else FallbackProvider(providers)
+    """Server-environment default provider chain (no per-user override)."""
+    return user_ai.build_env_provider()
 
 
 class ContentGenerationEngine:
-    def __init__(self) -> None:
-        self._provider = _build_provider()
+    def __init__(self, user_id: int | None = None) -> None:
+        # Lazy per-owner resolution: the agent's owner may have saved their
+        # own provider/key (Account -> AI provider), which must win over
+        # the env default -- and must work even when env has no key at all,
+        # so construction never builds (or fails on) a provider.
+        self._user_id = user_id
+        self._provider: LLMProvider | None = None
+        self._provider_cache: dict[int | None, LLMProvider] = {}
+
+    def _provider_for(self, agent: Agent | None = None) -> LLMProvider:
+        override = self.__dict__.get("_provider")
+        if override is not None:
+            return override
+        uid = getattr(agent, "user_id", None) or self.__dict__.get("_user_id")
+        cache = self.__dict__.setdefault("_provider_cache", {})
+        if uid not in cache:
+            cache[uid] = user_ai.build_provider_for_user(uid)
+        return cache[uid]
 
     @property
     def provider_name(self) -> str:
-        return self._provider.name
+        return self._provider_for().name
 
     def generate_json(self, *, agent: Agent, system_prompt: str, user_prompt: str) -> dict:
         """Raw provider JSON call (carousel AI write/rewrite) with the same
         quota accounting as generate(). Works with any configured provider,
         including the live Muse gateway."""
+        provider = self._provider_for(agent)
         from backend.security.quotas import reserve_generation, generation_slot
         with generation_slot(agent.user_id):
             reserve_generation(agent.user_id, 'text')
-            output = self._provider.generate_json(
-                system_prompt=system_prompt, user_prompt=user_prompt)
+            output = call_generate_json(
+                provider, system_prompt=system_prompt,
+                user_prompt=user_prompt, user_id=agent.user_id)
         return output if isinstance(output, dict) else {"value": output}
 
     def generate(self, *, agent: Agent, req: ContentRequest) -> ContentResponse:
+        self._provider_for(agent)  # fail on bad AI config before spending quota
         from backend.security.quotas import reserve_generation, generation_slot
         with generation_slot(agent.user_id):
             reserve_generation(agent.user_id, 'text')
@@ -176,7 +146,8 @@ class ContentGenerationEngine:
                 user_prompt = user_prompt + "\n" + memory + "\n"
         except Exception:
             pass
-        output: dict[str, Any] = self._provider.generate_json(system_prompt=system_prompt, user_prompt=user_prompt)
+        provider = self._provider_for(agent)
+        output: dict[str, Any] = call_generate_json(provider, system_prompt=system_prompt, user_prompt=user_prompt, user_id=agent.user_id)
 
         # Normalize: ensure hashtags is a list of strings when present.
         if isinstance(output, dict) and "hashtags" in output and isinstance(output["hashtags"], str):
@@ -187,6 +158,6 @@ class ContentGenerationEngine:
             platform=req.platform,
             content_type=req.content_type,
             topic=req.spec.topic,
-            provider=self._provider.name,
+            provider=provider.name,
             output=output,
         )

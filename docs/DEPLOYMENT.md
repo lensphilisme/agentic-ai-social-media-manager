@@ -17,10 +17,15 @@ and Redis ports bind to loopback. Restrict host access with the OS firewall.
 Do not trust arbitrary client `X-Forwarded-For` headers. Uvicorn starts with
 `--no-proxy-headers`; the Next server signs gateway identities with a fresh HMAC
 that binds the HTTP method and path. Backend requests must carry that signature
-when `PROXY_SHARED_SECRET` is configured. Set the frontend's optional
-`TRUSTED_CLIENT_IP_HEADER` only when the HTTPS gateway overwrites that header and
-direct access to Next.js is blocked. Otherwise leave it unset and use account
-rate limiting. Never set it to an unverified client-controlled header.
+when `PROXY_SHARED_SECRET` is configured. Set the optional
+`TRUSTED_CLIENT_IP_HEADER` to the SAME header name on the frontend and the
+backend, only when the HTTPS gateway overwrites that header on every request
+and direct access to Next.js is blocked. The frontend accepts only a single
+well-formed IP from it as the signed rate-limit identity (chains/junk fall
+back to the shared `gateway` bucket), and backend production startup rejects
+malformed names and credential/identity headers. Otherwise leave it unset on
+both and use account rate limiting. Never set it to an unverified
+client-controlled header: callers could mint fresh rate-limit buckets.
 
 Backend, workers and frontend run without root. Backend containers drop Linux
 capabilities and prohibit privilege escalation. Keep the media and beat volumes
@@ -52,14 +57,22 @@ Unset means the endpoint returns 503 — it is never open. A wrong secret
 returns 401. This route is exempt from the gateway HMAC (an external cron
 cannot sign it); the secret is its auth, and attempts are rate-limited.
 
-Each tick runs, eagerly in-process, the work beat would: generation-job
-recovery, publish-due scheduled posts, the scheduler (RSS refresh,
-batch-create each active agent's buffered scheduled posts into future
-slots, publish due), and — when `ORCHESTRATOR_ENABLED=true` — per-agent
-cycles, per-agent engagement, and analytics. Overlapping ticks skip
-(`{"skipped": "already_running"}`), and queue filling/publishing are
-idempotent, so a 5-minute cadence is safe. The response is a small JSON
-summary with per-step counts and duration.
+Each tick runs, eagerly in-process, the work beat would — but ordered so a
+due post never waits behind slow generation: publish-due first (own thread,
+`CRON_PUBLISH_DEADLINE_S`, default 120), then generation-job recovery, the
+scheduler (RSS refresh, batch-create each active agent's buffered scheduled
+posts into future slots), publish-due again, and — when
+`ORCHESTRATOR_ENABLED=true` — per-agent cycles, publish-due again, per-agent
+engagement, and analytics. Optional steps are not started after
+`CRON_TICK_BUDGET_S` (default 240), and at most
+`CRON_TICK_MAX_GENERATION_SLOTS` (default 2) generations start per tick
+across scheduler + agent cycles; the rest defer to the next tick. A tick
+that arrives while a previous tick is still running does not stack
+generation (`{"skipped": "already_running"}`) but still runs the
+publish-due phase. Tick/publish mutual exclusion uses a Postgres advisory
+lock when available, with an in-process lock fallback. Queue
+filling/publishing are idempotent, so a 5-minute cadence is safe. The
+response is a small JSON summary with per-step counts and duration.
 
 Free cron options:
 
@@ -102,9 +115,16 @@ These routes are exempt from the gateway HMAC like the cron tick; the
 shared secret is their auth (pending-count excepted, count only).
 Prompt content is untrusted data: it is answered as model output only,
 never executed or treated as agent instructions. Queue depth
-(`MUSE_GATEWAY_MAX_PENDING`, default 20), prompt size
-(`MUSE_GATEWAY_MAX_PROMPT_CHARS`), and request lifetime are capped;
-stale requests expire lazily. Logs never contain prompts or secrets.
+(`MUSE_GATEWAY_MAX_PENDING`, default 20; per user
+`MUSE_GATEWAY_MAX_PENDING_PER_USER`, default 8 — text rows carry their
+owner), prompt size (`MUSE_GATEWAY_MAX_PROMPT_CHARS`), params size
+(`MUSE_GATEWAY_MAX_PARAMS_BYTES`), and request lifetime are capped;
+stale requests expire lazily. Claims and respond/fail transitions are
+compare-and-set: concurrent claims are disjoint, and respond/fail after a
+terminal state or expiry returns 409 (empty or kind-mismatched answers and
+non-http(s)/non-`/media-files/` media URLs return 422) without writing any
+uploaded file. Status reads are owner-only, including for system rows.
+Logs never contain prompts or secrets.
 
 Latency expectations: each call waits for an agent wake-up —
 seconds-to-minutes, not milliseconds. The text provider waits up to

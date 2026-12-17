@@ -1,0 +1,964 @@
+"""Wave 3D workspace features: hashtag/SEO suggestions, the viral-bank
+browser, onboarding progress, and export/import.
+
+Ownership rule for everything here: callers pass the signed-in user and
+every query is filtered to that user (the tenant-scoped session in
+``backend/security/tenant.py`` is the second line of defence). Exports
+never include page access tokens or AI keys; imports never create pages
+or restore tokens, and imported agents always start paused.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy.orm import Session
+
+from backend.models.agent import Agent
+from backend.models.page import Page
+from backend.models.post import Post
+from backend.models.topic import Topic
+from backend.models.user import User
+from backend.models.user_workspace import CaptionStylePreset, OnboardingState
+
+log = logging.getLogger(__name__)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+VIRAL_BANK_PATH = REPO_ROOT / "data" / "viral-bank" / "bank.json"
+
+# ---------------------------------------------------------------------------
+# Hashtag / SEO suggestions
+# ---------------------------------------------------------------------------
+
+#: Suggested hashtag counts per platform (this app's guidance, shown in the
+#: Studio caption editor) plus the caption character limit that matters
+#: when inserting tags. ``ideal`` is the count the UI nudges toward.
+PLATFORM_GUIDANCE: dict[str, dict] = {
+    "facebook": {
+        "label": "Facebook", "min_hashtags": 2, "ideal_hashtags": 3,
+        "max_hashtags": 5, "caption_limit": 63206,
+        "note": "2–5 focused hashtags work best on Facebook; more reads as spam.",
+    },
+    "instagram": {
+        "label": "Instagram", "min_hashtags": 5, "ideal_hashtags": 8,
+        "max_hashtags": 15, "caption_limit": 2200,
+        "note": "5–15 specific hashtags on Instagram; mix niche and topic tags.",
+    },
+    "tiktok": {
+        "label": "TikTok", "min_hashtags": 3, "ideal_hashtags": 5,
+        "max_hashtags": 6, "caption_limit": 2200,
+        "note": "3–6 hashtags on TikTok, led by the search phrase viewers type.",
+    },
+    "x": {
+        "label": "X", "min_hashtags": 1, "ideal_hashtags": 2,
+        "max_hashtags": 2, "caption_limit": 280,
+        "note": "1–2 hashtags on X; every character counts toward 280.",
+    },
+    "youtube": {
+        "label": "YouTube", "min_hashtags": 3, "ideal_hashtags": 4,
+        "max_hashtags": 5, "caption_limit": 5000,
+        "note": "3–5 hashtags in the YouTube description; put search phrases in the title.",
+    },
+    "linkedin": {
+        "label": "LinkedIn", "min_hashtags": 3, "ideal_hashtags": 4,
+        "max_hashtags": 5, "caption_limit": 3000,
+        "note": "3–5 professional hashtags on LinkedIn.",
+    },
+    "threads": {
+        "label": "Threads", "min_hashtags": 1, "ideal_hashtags": 2,
+        "max_hashtags": 3, "caption_limit": 500,
+        "note": "1–3 hashtags on Threads; one clear topic tag is often enough.",
+    },
+}
+
+_STOPWORDS = {
+    "the", "a", "an", "and", "or", "but", "if", "then", "than", "that",
+    "this", "these", "those", "with", "without", "from", "into", "onto",
+    "for", "of", "on", "in", "at", "to", "by", "is", "are", "was", "were",
+    "be", "been", "it", "its", "you", "your", "yours", "we", "our", "i",
+    "my", "me", "how", "why", "what", "when", "where", "who", "will",
+    "can", "could", "should", "would", "not", "no", "yes", "so", "as",
+    "do", "does", "did", "have", "has", "had", "get", "got", "one",
+    "all", "any", "more", "most", "very", "just", "about", "over",
+    "after", "before", "out", "up", "down", "off", "again", "here",
+    "there", "them", "they", "their", "he", "she", "his", "her", "him",
+}
+
+_TAG_RE = re.compile(r"#([\w]+)", re.UNICODE)
+_WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9']+")
+
+
+def normalise_tag(raw: object) -> str | None:
+    """One clean ``#CamelCase`` hashtag, or None when nothing usable."""
+    text = str(raw or "").strip().lstrip("#")
+    words = _WORD_RE.findall(text.replace("_", " ").replace("-", " "))
+    if not words:
+        return None
+    tag = "".join(w[:1].upper() + w[1:] for w in words)
+    tag = re.sub(r"[^A-Za-z0-9]", "", tag)
+    if len(tag) < 2 or len(tag) > 50:
+        return None
+    return f"#{tag}"
+
+
+def caption_hashtags(caption: str) -> list[str]:
+    return [f"#{m}" for m in _TAG_RE.findall(caption or "")]
+
+
+def _keywords(text: str, *, limit: int = 12) -> list[str]:
+    counts: Counter[str] = Counter()
+    for word in _WORD_RE.findall((text or "").lower()):
+        word = word.strip("'")
+        if len(word) >= 3 and word not in _STOPWORDS:
+            counts[word] += 1
+    return [w for w, _ in counts.most_common(limit)]
+
+
+def _seo_phrases(caption: str, niche_name: str, *, limit: int = 6) -> list[str]:
+    """Search-style phrases from the caption's keyword bigrams + niche."""
+    words = [w for w in _WORD_RE.findall((caption or "").lower())
+             if len(w) >= 3 and w not in _STOPWORDS]
+    phrases: list[str] = []
+    seen: set[str] = set()
+    for a, b in zip(words, words[1:]):
+        phrase = f"{a} {b}"
+        if phrase not in seen:
+            seen.add(phrase)
+            phrases.append(phrase)
+    if niche_name:
+        for phrase in (niche_name.lower(), f"{niche_name.lower()} tips"):
+            if phrase not in seen:
+                phrases.append(phrase)
+    return phrases[:limit]
+
+
+def _niche_context(agent: Agent | None, niche_id: str | None) -> dict:
+    """Resolve the niche-bank row for the agent/request, if any."""
+    wanted = (niche_id or "").strip().lower()
+    if not wanted and agent is not None:
+        wanted = (getattr(agent, "niche", "") or "").strip().lower()
+    row = None
+    if wanted:
+        try:
+            from backend.niches.bank import get_niche, search_bank
+
+            row = get_niche(wanted)
+            if row is None:
+                matches = search_bank(wanted)
+                row = matches[0] if matches else None
+        except Exception:  # bank unavailable -> suggestions still work
+            log.exception("niche bank lookup failed")
+            row = None
+    return {"id": wanted, "row": row}
+
+
+def _bank_suggestions(agent: Agent | None, niche: dict, caption: str) -> list[dict]:
+    """Hashtag candidates from the agent bank, niche bank, and caption."""
+    out: list[dict] = []
+
+    def add(raw: object, source: str, why: str) -> None:
+        tag = normalise_tag(raw)
+        if tag:
+            out.append({"tag": tag, "source": source, "why": why})
+
+    if agent is not None:
+        for raw in (agent.permanent_hashtags or []):
+            add(raw, "agent", "Always used by this agent")
+        for raw in (agent.hashtag_bank or []):
+            add(raw, "agent-bank", "From this agent's hashtag bank")
+
+    row = niche.get("row")
+    if row:
+        add(row.get("name"), "niche-bank", f"Your niche: {row.get('name')}")
+        add(str(row.get("id") or "").replace("-", " "), "niche-bank", "Niche bank tag")
+        for word in _keywords(str(row.get("description") or ""), limit=5):
+            add(word, "niche-bank", "From the niche bank description")
+        for fmt in (row.get("formats") or [])[:2]:
+            add(str(fmt).replace("-", " "), "niche-bank", "Format that fits this niche")
+    elif niche.get("id"):
+        add(niche["id"].replace("-", " "), "niche", "Your chosen niche")
+
+    for word in _keywords(caption, limit=6):
+        add(word, "caption", "Keyword from your caption")
+    return out
+
+
+def _ai_suggestions(agent: Agent, caption: str, platform: str,
+                    niche: dict, guidance: dict) -> dict:
+    """One AI call for hashtags + SEO phrases. Raises on provider failure."""
+    from backend.content_engine.engine import ContentGenerationEngine
+
+    niche_name = ""
+    if niche.get("row"):
+        niche_name = str(niche["row"].get("name") or "")
+    elif niche.get("id"):
+        niche_name = niche["id"]
+    system = (
+        "You suggest social-media hashtags and SEO search phrases. "
+        "Reply with JSON only: {\"hashtags\": [\"#Tag\", ...], "
+        "\"seo_keywords\": [\"search phrase\", ...], \"tip\": \"one short sentence\"}. "
+        "Never claim a tag is trending or invent view counts."
+    )
+    user = (
+        f"Platform: {guidance['label']}. Suggested hashtag count: "
+        f"{guidance['min_hashtags']}–{guidance['max_hashtags']}.\n"
+        f"Niche: {niche_name or 'not set'}. Agent: {agent.name}. "
+        f"Tone: {agent.tone or 'not set'}.\n"
+        f"Caption:\n{caption[:1500] or '(no caption yet — suggest from the niche)'}\n"
+        "Give up to 12 specific, relevant hashtags (no generic spam like "
+        "#viral #fyp unless truly relevant) and up to 6 SEO search phrases "
+        "a viewer would type to find this post."
+    )
+    output = ContentGenerationEngine(user_id=agent.user_id).generate_json(
+        agent=agent, system_prompt=system, user_prompt=user)
+    return output if isinstance(output, dict) else {}
+
+
+def suggest_hashtags(*, agent: Agent | None, caption: str, platform: str,
+                     niche_id: str | None = None, use_ai: bool = True,
+                     limit: int = 18) -> dict:
+    """AI + niche-bank hashtag/SEO suggestions for one caption.
+
+    Bank/caption suggestions always return, even with no AI provider
+    configured; an AI failure degrades to a plain note, never an error
+    that blocks the editor. Tags already in the caption are excluded.
+    """
+    platform_key = (platform or "facebook").strip().lower()
+    if platform_key not in PLATFORM_GUIDANCE:
+        raise ValueError(
+            f"Unknown platform {platform!r}. Choose one of: "
+            + ", ".join(sorted(PLATFORM_GUIDANCE)))
+    guidance = PLATFORM_GUIDANCE[platform_key]
+    caption = caption or ""
+    existing = {t.lower() for t in caption_hashtags(caption)}
+    niche = _niche_context(agent, niche_id)
+    niche_name = str((niche.get("row") or {}).get("name") or niche.get("id") or "")
+
+    candidates = _bank_suggestions(agent, niche, caption)
+    seo = _seo_phrases(caption, niche_name)
+    tip = ""
+    ai_used = False
+    ai_note = None
+    if use_ai:
+        if agent is None:
+            ai_note = "Pick an agent to add AI suggestions; bank suggestions are shown."
+        else:
+            try:
+                ai = _ai_suggestions(agent, caption, platform_key, niche, guidance)
+                ai_used = True
+                for raw in (ai.get("hashtags") or []):
+                    tag = normalise_tag(raw)
+                    if tag:
+                        candidates.append({"tag": tag, "source": "ai",
+                                           "why": "AI suggestion for this caption"})
+                for raw in (ai.get("seo_keywords") or []):
+                    phrase = " ".join(str(raw or "").split())[:80]
+                    if phrase and phrase.lower() not in {s.lower() for s in seo}:
+                        seo.append(phrase)
+                tip = " ".join(str(ai.get("tip") or "").split())[:240]
+            except Exception as exc:  # degrade to bank suggestions, plainly
+                log.warning("AI hashtag suggestions unavailable: %s",
+                            type(exc).__name__)
+                ai_note = ("AI suggestions are unavailable right now — "
+                           "niche-bank and caption suggestions are shown.")
+
+    seen: set[str] = set()
+    suggestions: list[dict] = []
+    for cand in candidates:
+        key = cand["tag"].lower()
+        if key in seen or key in existing:
+            continue
+        seen.add(key)
+        suggestions.append(cand)
+        if len(suggestions) >= max(1, min(limit, 30)):
+            break
+
+    return {
+        "platform": platform_key,
+        "guidance": guidance,
+        "current_hashtag_count": len(existing),
+        "caption_length": len(caption),
+        "suggestions": suggestions,
+        "seo_keywords": seo[:8],
+        "tip": tip,
+        "ai_used": ai_used,
+        "ai_note": ai_note,
+        "niche": niche_name or None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Viral / competitor bank
+# ---------------------------------------------------------------------------
+
+_bank_cache: dict = {"key": None, "rows": []}
+
+
+def load_viral_bank(path: Path | None = None) -> list[dict]:
+    """Load (and cache by mtime/size) ``data/viral-bank/bank.json``."""
+    bank_path = Path(path) if path is not None else VIRAL_BANK_PATH
+    try:
+        stat = bank_path.stat()
+    except FileNotFoundError as exc:
+        raise ValueError("The viral bank file is missing on this server.") from exc
+    key = (str(bank_path), stat.st_mtime_ns, stat.st_size)
+    if _bank_cache["key"] == key:
+        return _bank_cache["rows"]
+    try:
+        rows = json.loads(bank_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError("The viral bank file could not be read.") from exc
+    if not isinstance(rows, list):
+        raise ValueError("The viral bank file is not a list of entries.")
+    rows = [r for r in rows if isinstance(r, dict)]
+    _bank_cache.update({"key": key, "rows": rows})
+    return rows
+
+
+def viral_entry_id(row: dict) -> str:
+    """Stable id for a bank row (the file has no ids of its own)."""
+    basis = "|".join(str(row.get(k) or "") for k in
+                     ("platform", "creator", "title", "url"))
+    return hashlib.sha256(basis.encode("utf-8")).hexdigest()[:16]
+
+
+def _safe_url(raw: object) -> str | None:
+    url = str(raw or "").strip()
+    return url if url.lower().startswith(("http://", "https://")) else None
+
+
+def viral_entry_public(row: dict) -> dict:
+    creator = str(row.get("creator") or "unknown")
+    platform = str(row.get("platform") or "")
+    url = _safe_url(row.get("url"))
+    return {
+        "id": viral_entry_id(row),
+        "platform": platform,
+        "category": str(row.get("category") or ""),
+        "format": str(row.get("format") or ""),
+        "creator": creator,
+        "title": str(row.get("title") or ""),
+        "url": url,
+        "hook": row.get("hook"),
+        "caption_style": row.get("caption_style"),
+        "edit_tags": [str(t) for t in (row.get("edit_tags") or [])][:8],
+        "why_it_worked": str(row.get("why_it_worked") or ""),
+        "view_count": row.get("view_count"),
+        "like_count": row.get("like_count"),
+        "outcome": row.get("outcome"),
+        "credit": f"Inspired by {creator} on {platform}" + (f": {url}" if url else ""),
+    }
+
+
+def search_viral_bank(*, q: str = "", platform: str = "", category: str = "",
+                      format: str = "", limit: int = 24, offset: int = 0,
+                      rows: list[dict] | None = None) -> dict:
+    bank = rows if rows is not None else load_viral_bank()
+    query = (q or "").strip().lower()
+    terms = [t for t in re.split(r"\s+", query) if t]
+
+    def matches(row: dict) -> bool:
+        if platform and str(row.get("platform") or "").lower() != platform.lower():
+            return False
+        if category and str(row.get("category") or "").lower() != category.lower():
+            return False
+        if format and str(row.get("format") or "").lower() != format.lower():
+            return False
+        if not terms:
+            return True
+        haystack = " ".join([
+            str(row.get("creator") or ""), str(row.get("title") or ""),
+            str(row.get("category") or ""), str(row.get("format") or ""),
+            str(row.get("platform") or ""), str(row.get("why_it_worked") or ""),
+            str(row.get("hook") or ""),
+            " ".join(str(t) for t in (row.get("edit_tags") or [])),
+        ]).lower()
+        return all(t in haystack for t in terms)
+
+    found = [r for r in bank if matches(r)]
+
+    def rank(row: dict):
+        title = str(row.get("title") or "").lower()
+        creator = str(row.get("creator") or "").lower()
+        exact = 0 if query and (query in title or query in creator) else 1
+        views = row.get("view_count")
+        return (exact, -(views if isinstance(views, (int, float)) else -1))
+
+    found.sort(key=rank)
+    limit = max(1, min(int(limit), 60))
+    offset = max(0, int(offset))
+    facets = {
+        field: [{"value": value, "count": count}
+                for value, count in Counter(
+                    str(r.get(field) or "") for r in bank if r.get(field)
+                ).most_common()]
+        for field in ("platform", "category", "format")
+    }
+    return {
+        "total": len(found),
+        "bank_total": len(bank),
+        "limit": limit,
+        "offset": offset,
+        "items": [viral_entry_public(r) for r in found[offset:offset + limit]],
+        "facets": facets,
+    }
+
+
+def find_viral_entry(entry_id: str, *, rows: list[dict] | None = None) -> dict | None:
+    bank = rows if rows is not None else load_viral_bank()
+    for row in bank:
+        if viral_entry_id(row) == entry_id:
+            return row
+    return None
+
+
+def inspiration_topic_title(row: dict) -> str:
+    """A draft-topic brief that learns the pattern without copying the post.
+
+    The original title/hook/wording are never carried over; the creator
+    credit and source URL are preserved in the brief itself.
+    """
+    public = viral_entry_public(row)
+    tags = ", ".join(public["edit_tags"][:3]) or public["format"] or "the format"
+    why = " ".join(public["why_it_worked"].split())[:280]
+    title = (
+        f"Original {public['category'] or 'content'} {public['format'] or 'post'} "
+        f"idea using {tags} — make your own version for your niche, in your "
+        f"own words and footage. Pattern to learn from: {why} "
+        f"Inspiration credit: {public['creator']} on {public['platform']}"
+        + (f" — {public['url']}" if public["url"] else "")
+        + ". Do not copy the original title, wording, or footage."
+    )
+    return title[:1200]
+
+
+def create_inspiration_topic(db: Session, *, agent: Agent, row: dict) -> tuple[Topic, bool]:
+    """Create (or return the existing) draft topic for a bank entry."""
+    title = inspiration_topic_title(row)
+    url = _safe_url(row.get("url"))
+    existing = (
+        db.query(Topic)
+        .filter(Topic.agent_id == agent.id, Topic.title == title)
+        .first()
+    )
+    if existing is not None:
+        return existing, False
+    topic = Topic(agent_id=agent.id, source_id=None, title=title, url=url,
+                  published_at=None, status="new")
+    db.add(topic)
+    db.commit()
+    db.refresh(topic)
+    return topic, True
+
+
+# ---------------------------------------------------------------------------
+# Onboarding checklist
+# ---------------------------------------------------------------------------
+
+ONBOARDING_STEPS = [
+    {"key": "connect_page", "label": "Connect a page",
+     "description": "Connect Facebook and pick the Pages your agents will run.",
+     "href": "/pages/connect", "action": "Connect a Page"},
+    {"key": "create_agent", "label": "Create an agent",
+     "description": "Give an agent a niche, personality, and posting strategy.",
+     "href": "/agents/new", "action": "Create an agent"},
+    {"key": "pick_templates", "label": "Pick templates",
+     "description": "Choose the visual templates your agent should use.",
+     "href": "/templates", "action": "Pick templates"},
+    {"key": "first_post", "label": "Make your first post",
+     "description": "Create a draft or post in the Studio and review it.",
+     "href": "/studio?tab=manual", "action": "Open the Studio"},
+    {"key": "enable_schedule", "label": "Enable the schedule",
+     "description": "Activate an agent so it posts on its schedule by itself.",
+     "href": "/agents", "action": "Activate an agent"},
+]
+
+
+def compute_onboarding(db: Session, user: User) -> dict:
+    pages = db.query(Page).filter(Page.user_id == user.id).count()
+    agents = db.query(Agent).filter(Agent.user_id == user.id).all()
+    posts = (
+        db.query(Post).join(Agent, Post.agent_id == Agent.id)
+        .filter(Agent.user_id == user.id).count()
+    )
+    templates_picked = any(
+        (a.preferred_templates or []) or (a.template_mix or {})
+        or (a.quote_template_mix or {}) or (a.caption_styles or {})
+        for a in agents
+    )
+    done = {
+        "connect_page": pages > 0,
+        "create_agent": len(agents) > 0,
+        "pick_templates": templates_picked,
+        "first_post": posts > 0,
+        "enable_schedule": any((a.status or "") == "active" for a in agents),
+    }
+    steps = [{**step, "done": bool(done[step["key"]])} for step in ONBOARDING_STEPS]
+    completed = [s["key"] for s in steps if s["done"]]
+    return {"steps": steps, "completed_steps": completed,
+            "completed_count": len(completed), "total_steps": len(steps),
+            "all_done": len(completed) == len(steps)}
+
+
+def onboarding_payload(db: Session, user: User, *, persist: bool = True) -> dict:
+    """Live progress + persisted dismissal/snapshot for one user."""
+    progress = compute_onboarding(db, user)
+    state = (
+        db.query(OnboardingState)
+        .filter(OnboardingState.user_id == user.id)
+        .first()
+    )
+    if state is None:
+        state = OnboardingState(user_id=user.id, completed_steps=[],
+                                dismissed=False)
+        db.add(state)
+    if list(state.completed_steps or []) != progress["completed_steps"]:
+        state.completed_steps = progress["completed_steps"]
+    if persist:
+        db.commit()
+        db.refresh(state)
+    return {
+        **progress,
+        "dismissed": bool(state.dismissed),
+        "dismissed_at": state.dismissed_at.isoformat() if state.dismissed_at else None,
+        "updated_at": state.updated_at.isoformat() if state.updated_at else None,
+    }
+
+
+def set_onboarding_dismissed(db: Session, user: User, dismissed: bool) -> dict:
+    state = (
+        db.query(OnboardingState)
+        .filter(OnboardingState.user_id == user.id)
+        .first()
+    )
+    if state is None:
+        state = OnboardingState(user_id=user.id, completed_steps=[])
+        db.add(state)
+    state.dismissed = bool(dismissed)
+    state.dismissed_at = datetime.now(timezone.utc) if dismissed else None
+    db.commit()
+    return onboarding_payload(db, user)
+
+
+# ---------------------------------------------------------------------------
+# Export / import
+# ---------------------------------------------------------------------------
+
+EXPORT_SCHEMA_VERSION = 1
+EXPORT_POST_LIMIT = 5000
+IMPORT_AGENT_LIMIT = 100
+IMPORT_PRESET_LIMIT = 100
+
+_AGENT_EXPORT_FIELDS = (
+    "name", "description", "niche", "persona", "preferred_templates",
+    "template_colors", "caption_styles", "watermark_enabled",
+    "watermark_text", "watermark_position", "personality", "tone",
+    "writing_style", "instructions", "posting_frequency", "content_mix",
+    "content_types", "posting_schedule", "hashtags_strategy",
+    "permanent_hashtags", "hashtag_bank", "hashtags_per_post",
+    "engagement_style", "auto_reply_enabled", "max_replies_per_hour",
+    "autolike_enabled", "like_comments_enabled", "max_likes_per_hour",
+    "pin_enabled", "pin_min_like_count", "pin_top_n", "guardrails",
+    "template_mix", "quote_template_mix", "story_enabled",
+    "instagram_crosspost_enabled", "story_share_all_posts",
+    "story_delay_seconds", "story_template", "recent_headlines_days",
+    "status",
+)
+
+
+def _iso(value) -> str | None:
+    return value.isoformat() if isinstance(value, datetime) else None
+
+
+def export_workspace(db: Session, user: User) -> dict:
+    """Everything the user owns that is safe to carry away. No tokens/keys."""
+    from backend.page_selection import selected_pages
+    from backend.user_ai import get_setting
+
+    pages = (db.query(Page).filter(Page.user_id == user.id)
+             .order_by(Page.id).all())
+    agents = (db.query(Agent).filter(Agent.user_id == user.id)
+              .order_by(Agent.id).all())
+    posts = (
+        db.query(Post).join(Agent, Post.agent_id == Agent.id)
+        .filter(Agent.user_id == user.id)
+        .order_by(Post.id).limit(EXPORT_POST_LIMIT + 1).all()
+    )
+    truncated = len(posts) > EXPORT_POST_LIMIT
+    posts = posts[:EXPORT_POST_LIMIT]
+    page_by_id = {p.id: p for p in pages}
+    agent_names = {a.id: a.name for a in agents}
+    presets = (db.query(CaptionStylePreset)
+               .filter(CaptionStylePreset.user_id == user.id)
+               .order_by(CaptionStylePreset.id).all())
+    ai_setting = get_setting(db, user.id)
+    onboarding = onboarding_payload(db, user)
+
+    return {
+        "schema_version": EXPORT_SCHEMA_VERSION,
+        "kind": "agentic-ai-social-media-manager/export",
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "agents": [
+            {
+                "id": agent.id,
+                **{field: getattr(agent, field, None)
+                   for field in _AGENT_EXPORT_FIELDS},
+                "page_ids": [int(p.id) for p in selected_pages(db, agent)],
+                # Portable page references: import re-links by platform id
+                # to pages this account has connected. Tokens never export.
+                "page_refs": [
+                    {"platform": p.platform, "page_id": p.page_id,
+                     "page_name": p.page_name}
+                    for p in selected_pages(db, agent)
+                ],
+            }
+            for agent in agents
+        ],
+        "pages": [
+            {
+                "id": page.id, "platform": page.platform,
+                "page_id": page.page_id, "page_name": page.page_name,
+                "instagram_id": page.instagram_id,
+                "instagram_username": page.instagram_username,
+                "created_at": _iso(page.created_at),
+            }
+            for page in pages
+        ],
+        "posts": [
+            {
+                "id": post.id, "agent_id": post.agent_id,
+                "agent_name": agent_names.get(post.agent_id),
+                "page_id": post.page_id,
+                "page_ref": (
+                    {"platform": page_by_id[post.page_id].platform,
+                     "page_id": page_by_id[post.page_id].page_id}
+                    if post.page_id in page_by_id else None
+                ),
+                "content": post.content, "content_type": post.content_type,
+                "content_json": post.content_json,
+                "media_url": post.media_url, "media_urls": post.media_urls,
+                "post_status": post.post_status, "approved": bool(post.approved),
+                "platform_post_id": post.platform_post_id,
+                "instagram_media_id": post.instagram_media_id,
+                "instagram_status": post.instagram_status,
+                "scheduled_time": _iso(post.scheduled_time),
+                "published_time": _iso(post.published_time),
+                "template_key": post.template_key,
+            }
+            for post in posts
+        ],
+        "posts_truncated": truncated,
+        "settings": {
+            "timezone": user.timezone,
+            "daily_text_limit": user.daily_text_limit,
+            "daily_image_limit": user.daily_image_limit,
+            # Provider name only — a saved API key never exports.
+            "ai_provider": ai_setting.provider if ai_setting else "env",
+            "onboarding": {
+                "dismissed": onboarding["dismissed"],
+                "completed_steps": onboarding["completed_steps"],
+            },
+            "caption_presets": [
+                {"name": p.name, "override": p.override or {}} for p in presets
+            ],
+        },
+    }
+
+
+def _validate_import_agent(raw: object, *, user: User, pages: list[Page],
+                           existing_names: set[str],
+                           duplicate_policy: str) -> tuple[Agent | None, str | None]:
+    """Build one importable Agent (paused) or return a plain error."""
+    from pydantic import ValidationError
+
+    from backend.api.schemas.agent import AgentCreateRequest
+    from backend.captions.style_override import resolve_caption_styles
+    from backend.page_selection import set_agent_pages
+    from backend.template_catalog import unknown_template_ids
+
+    if not isinstance(raw, dict):
+        return None, "Agent entry is not an object."
+    if len(json.dumps(raw, default=str)) > 128_000:
+        return None, "Agent entry is too large to import."
+    name = str(raw.get("name") or "").strip()
+    if not name:
+        return None, "Agent entry has no name."
+    if duplicate_policy == "skip" and name.lower() in existing_names:
+        return None, f"Skipped “{name}”: an agent with that name already exists."
+
+    # Re-link pages by portable ref first, then by internal id when the
+    # export came from this same account. Only owned pages can match.
+    owned_by_ref = {(p.platform, str(p.page_id)): p for p in pages}
+    owned_by_id = {p.id: p for p in pages}
+    matched: list[Page] = []
+    for ref in (raw.get("page_refs") or []):
+        if isinstance(ref, dict):
+            page = owned_by_ref.get((str(ref.get("platform") or ""),
+                                     str(ref.get("page_id") or "")))
+            if page is not None and page not in matched:
+                matched.append(page)
+    if not matched:
+        for pid in (raw.get("page_ids") or []):
+            if isinstance(pid, int) and pid in owned_by_id:
+                matched.append(owned_by_id[pid])
+    if not matched:
+        return None, (f"Skipped “{name}”: none of its pages are connected "
+                      "to this account. Connect the Page first, then import again.")
+
+    preferred = [str(t) for t in (raw.get("preferred_templates") or [])]
+    unknown = unknown_template_ids(preferred)
+    if unknown:
+        return None, f"Skipped “{name}”: unknown templates {', '.join(unknown[:5])}."
+    caption_styles = raw.get("caption_styles") or {}
+    if not isinstance(caption_styles, dict):
+        return None, f"Skipped “{name}”: caption_styles must be an object."
+    try:
+        resolve_caption_styles(caption_styles)
+    except ValueError as exc:
+        return None, f"Skipped “{name}”: invalid caption style ({exc})."
+    persona = raw.get("persona") or {}
+    template_colors = raw.get("template_colors") or {}
+    if not isinstance(persona, dict) or not isinstance(template_colors, dict):
+        return None, f"Skipped “{name}”: persona/template_colors must be objects."
+    if len(json.dumps(persona, default=str)) > 32_000:
+        return None, f"Skipped “{name}”: persona is too large."
+
+    create_fields = {
+        field: raw[field] for field in _AGENT_EXPORT_FIELDS
+        if field in raw and field not in {
+            "persona", "template_colors", "caption_styles",
+            "watermark_enabled", "watermark_text", "watermark_position",
+            "status",
+        } and raw[field] is not None
+    }
+    try:
+        payload = AgentCreateRequest(
+            user_id=user.id, page_ids=[p.id for p in matched], **create_fields)
+    except ValidationError as exc:
+        first = exc.errors()[0] if exc.errors() else {}
+        return None, f"Skipped “{name}”: {first.get('msg', 'invalid agent settings')}."
+    schedule = dict(payload.posting_schedule or {})
+    if "timezone" not in schedule:
+        schedule["timezone_mode"] = "account"
+    agent = Agent(
+        user_id=user.id, page_id=int(matched[0].id), name=payload.name,
+        description=payload.description, niche=(payload.niche or "").strip(),
+        persona=persona, preferred_templates=preferred,
+        template_colors=template_colors, caption_styles=caption_styles,
+        watermark_enabled=bool(raw.get("watermark_enabled", True)),
+        watermark_text=str(raw.get("watermark_text") or "")[:255],
+        watermark_position=(str(raw.get("watermark_position") or "bottom-right")
+                            if str(raw.get("watermark_position") or "")
+                            in {"bottom-right", "bottom-left", "top-right",
+                                "top-left"} else "bottom-right"),
+        personality=payload.personality, tone=payload.tone,
+        writing_style=payload.writing_style, instructions=payload.instructions,
+        posting_frequency=payload.posting_frequency,
+        content_mix=payload.content_mix or payload.content_types,
+        content_types=payload.content_types, posting_schedule=schedule,
+        hashtags_strategy=payload.hashtags_strategy,
+        permanent_hashtags=payload.permanent_hashtags,
+        hashtag_bank=payload.hashtag_bank,
+        hashtags_per_post=payload.hashtags_per_post,
+        engagement_style=payload.engagement_style,
+        auto_reply_enabled=payload.auto_reply_enabled,
+        max_replies_per_hour=payload.max_replies_per_hour,
+        autolike_enabled=payload.autolike_enabled,
+        like_comments_enabled=payload.like_comments_enabled,
+        max_likes_per_hour=payload.max_likes_per_hour,
+        pin_enabled=payload.pin_enabled,
+        pin_min_like_count=payload.pin_min_like_count,
+        pin_top_n=payload.pin_top_n,
+        guardrails={"preview_mode": False, **(payload.guardrails or {})},
+        template_mix=payload.template_mix,
+        quote_template_mix=payload.quote_template_mix,
+        story_enabled=payload.story_enabled,
+        instagram_crosspost_enabled=payload.instagram_crosspost_enabled,
+        story_share_all_posts=payload.story_share_all_posts,
+        story_delay_seconds=payload.story_delay_seconds,
+        story_template=payload.story_template,
+        recent_headlines_days=payload.recent_headlines_days,
+        # Imported agents never start running on their own.
+        status="paused",
+    )
+    if "instagram_crosspost_enabled" in raw:
+        # Preserve the explicit not-yet-chosen state (NULL = cross-post
+        # stays OFF until the user opts in); the create schema defaults
+        # new agents to ON, which an import must not silently do.
+        value = raw.get("instagram_crosspost_enabled")
+        # Applied after the insert flush in import_workspace: the column's
+        # Python-side default (True) would otherwise replace an explicit
+        # None on INSERT.
+        agent._import_instagram_crosspost = value if isinstance(value, bool) else None
+    set_agent_pages(agent, matched)
+    return agent, None
+
+
+def import_workspace(db: Session, user: User, payload: object, *,
+                     duplicate_policy: str = "skip") -> dict:
+    """Import agents + settings from an export payload, with validation.
+
+    Pages and posts in the file are reference data only: pages are never
+    created (no tokens travel in an export) and posts are not re-created.
+    Invalid agents are skipped with a named reason; valid ones import in
+    one transaction, always paused.
+    """
+    if duplicate_policy not in {"skip", "create"}:
+        raise ValueError("duplicate_policy must be 'skip' or 'create'.")
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        data = payload
+    if not isinstance(data, dict):
+        raise ValueError("Import file must be a JSON object from an export.")
+    if data.get("schema_version") != EXPORT_SCHEMA_VERSION:
+        raise ValueError(
+            f"Unsupported export version {data.get('schema_version')!r}; "
+            f"expected {EXPORT_SCHEMA_VERSION}.")
+    raw_agents = data.get("agents") or []
+    settings_in = data.get("settings") or {}
+    if not isinstance(raw_agents, list) or len(raw_agents) > IMPORT_AGENT_LIMIT:
+        raise ValueError(f"Import file must contain at most {IMPORT_AGENT_LIMIT} agents.")
+    if not isinstance(settings_in, dict):
+        raise ValueError("Import settings must be an object.")
+
+    pages = db.query(Page).filter(Page.user_id == user.id).all()
+    existing_names = {
+        a.name.strip().lower()
+        for a in db.query(Agent).filter(Agent.user_id == user.id).all()
+    }
+    errors: list[str] = []
+    warnings: list[str] = []
+    created: list[Agent] = []
+    for raw in raw_agents:
+        agent, error = _validate_import_agent(
+            raw, user=user, pages=pages, existing_names=existing_names,
+            duplicate_policy=duplicate_policy)
+        if error:
+            errors.append(error)
+            continue
+        db.add(agent)
+        created.append(agent)
+        existing_names.add(agent.name.strip().lower())
+    if created:
+        db.flush()  # ids + column defaults, still inside the transaction
+        for agent in created:
+            if hasattr(agent, "_import_instagram_crosspost"):
+                agent.instagram_crosspost_enabled = agent._import_instagram_crosspost
+
+    # --- settings -------------------------------------------------------
+    applied: list[str] = []
+    timezone_name = settings_in.get("timezone")
+    if timezone_name is not None:
+        try:
+            ZoneInfo(str(timezone_name))
+        except (ZoneInfoNotFoundError, ValueError):
+            warnings.append(f"Timezone {timezone_name!r} is not valid; kept {user.timezone}.")
+        else:
+            user.timezone = str(timezone_name)[:64]
+            applied.append("timezone")
+    for field, cap in (("daily_text_limit", 10000), ("daily_image_limit", 1000)):
+        value = settings_in.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= cap:
+            warnings.append(f"{field} in the file is invalid; kept your current limit.")
+            continue
+        if user.plan != "admin" and value > getattr(user, field):
+            warnings.append(
+                f"{field} was not raised: only an administrator can raise daily limits.")
+            continue
+        setattr(user, field, value)
+        applied.append(field)
+
+    provider = settings_in.get("ai_provider")
+    if provider is not None:
+        from backend.user_ai import KEY_PROVIDERS, PROVIDERS, get_setting
+
+        if provider not in PROVIDERS:
+            warnings.append(f"AI provider {provider!r} is not supported; kept your setting.")
+        elif provider in KEY_PROVIDERS:
+            row = get_setting(db, user.id)
+            has_key = bool(row and row.api_key_encrypted
+                           and row.api_key_provider == provider)
+            if has_key:
+                row.provider = provider
+                applied.append("ai_provider")
+            else:
+                warnings.append(
+                    f"AI provider {provider} needs its API key saved in "
+                    "Account → AI provider first; kept your current provider.")
+        else:
+            # Set without save_setting(): it commits, and the import must
+            # stay one transaction.
+            from backend.models.user_ai_setting import UserAiSetting
+
+            row = get_setting(db, user.id)
+            if row is None:
+                row = UserAiSetting(user_id=user.id)
+                db.add(row)
+            row.provider = provider
+            applied.append("ai_provider")
+
+    onboarding_in = settings_in.get("onboarding")
+    if isinstance(onboarding_in, dict) and "dismissed" in onboarding_in:
+        state = (db.query(OnboardingState)
+                 .filter(OnboardingState.user_id == user.id).first())
+        if state is None:
+            state = OnboardingState(user_id=user.id, completed_steps=[])
+            db.add(state)
+        state.dismissed = bool(onboarding_in["dismissed"])
+        state.dismissed_at = datetime.now(timezone.utc) if state.dismissed else None
+        applied.append("onboarding")
+
+    presets_in = settings_in.get("caption_presets") or []
+    presets_created = 0
+    if isinstance(presets_in, list):
+        from backend.captions.style_override import CaptionStyleOverride
+
+        existing_presets = {
+            p.name.strip().lower()
+            for p in db.query(CaptionStylePreset)
+            .filter(CaptionStylePreset.user_id == user.id).all()
+        }
+        for raw in presets_in[:IMPORT_PRESET_LIMIT]:
+            if not isinstance(raw, dict):
+                continue
+            name = str(raw.get("name") or "").strip()[:80]
+            if not name or name.lower() in existing_presets:
+                continue
+            try:
+                override = CaptionStyleOverride.model_validate(raw.get("override") or {})
+            except ValueError:
+                warnings.append(f"Caption preset “{name}” was invalid and was skipped.")
+                continue
+            if override.is_empty():
+                continue
+            db.add(CaptionStylePreset(
+                user_id=user.id, name=name,
+                override=override.model_dump(exclude_none=True)))
+            existing_presets.add(name.lower())
+            presets_created += 1
+        if presets_created:
+            applied.append("caption_presets")
+
+    db.commit()
+    for agent in created:
+        db.refresh(agent)
+    return {
+        "ok": True,
+        "agents_created": len(created),
+        "agent_ids": [a.id for a in created],
+        "agents_skipped": len(errors),
+        "caption_presets_created": presets_created,
+        "settings_applied": applied,
+        "errors": errors,
+        "warnings": warnings,
+        "note": ("Imported agents start paused. Pages and posts in the file "
+                 "are reference only — pages must be connected here first."),
+    }

@@ -28,3 +28,10 @@ class LocalMediaStorage(MediaStorage):
 
     def put_png(self, *, key: str, png_bytes: bytes) -> str:
         return self.put_bytes(key=key, data=png_bytes, content_type="image/png")
+
+    def delete(self, *, key: str) -> None:
+        safe = key.replace("\\", "/").lstrip("/").replace("..", "_")
+        path = (self._root / safe).resolve()
+        if self._root.resolve() not in path.parents:
+            raise RuntimeError("Invalid storage key")
+        path.unlink(missing_ok=True)

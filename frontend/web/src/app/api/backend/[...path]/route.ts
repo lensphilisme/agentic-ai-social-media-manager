@@ -29,8 +29,20 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   }
   // Configure this header only when the HTTPS gateway overwrites it and the
   // Next server cannot be reached directly. Never trust arbitrary XFF values.
-  const trustedHeader = process.env.TRUSTED_CLIENT_IP_HEADER;
-  const client = trustedHeader ? request.headers.get(trustedHeader)?.slice(0, 128) || "gateway" : "gateway";
+  // The same name must be set on the backend (production startup validates
+  // it there). Only a single well-formed IP is accepted as the client
+  // identity: a chain ("1.2.3.4, 5.6.7.8"), junk, or an over-long value
+  // falls back to the shared "gateway" bucket instead of minting a fresh
+  // rate-limit identity per caller-supplied string.
+  const trustedHeader = process.env.TRUSTED_CLIENT_IP_HEADER?.trim().toLowerCase();
+  const rawClient = trustedHeader && /^[a-z0-9][a-z0-9-]{0,63}$/.test(trustedHeader)
+    ? request.headers.get(trustedHeader)?.trim() || ""
+    : "";
+  const isIpv4 = /^(\d{1,3}\.){3}\d{1,3}$/.test(rawClient)
+    && rawClient.split(".").every((part) => Number(part) <= 255);
+  const isIpv6 = rawClient.length <= 45 && rawClient.includes(":")
+    && /^[0-9a-fA-F:]+$/.test(rawClient) && !rawClient.includes(":::");
+  const client = isIpv4 || isIpv6 ? rawClient : "gateway";
   const targetUrl = new URL(target);
   const signedPath = decodeURIComponent(targetUrl.pathname) + targetUrl.search;
   for (const [name, value] of Object.entries(gatewayHeaders(request.method, signedPath, client))) headers.set(name, value);

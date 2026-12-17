@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
+from backend.errors import safe_error_message
 
 from backend.api.schemas.image import ImageGenerateRequest, ImageGenerateResponse
 from backend.content_engine.image_engine import ImageGenerationEngine
@@ -15,5 +16,5 @@ def generate_image(payload: ImageGenerateRequest) -> ImageGenerateResponse:
         img = engine.generate(prompt=payload.prompt, size=payload.size)
         return ImageGenerateResponse(provider=img.provider, model=img.model, prompt=img.prompt, b64_png=img.b64_png, url=img.url)
     except RuntimeError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
 

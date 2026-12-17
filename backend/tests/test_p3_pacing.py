@@ -220,7 +220,8 @@ class PacingTableTests(unittest.TestCase):
 
     def test_manual_put_writes_log_row(self):
         seed_pacing_table(self.db)
-        pacing_routes.require_user = lambda request: SimpleNamespace(id=1)
+        pacing_routes.require_admin = lambda request: SimpleNamespace(id=1, plan='admin')
+        pacing_routes.require_user = lambda request: SimpleNamespace(id=1, plan='admin')
         try:
             updated = pacing_routes.update_pacing(
                 "finance",
@@ -232,6 +233,7 @@ class PacingTableTests(unittest.TestCase):
         finally:
             import backend.security.auth as _auth
 
+            pacing_routes.require_admin = _auth.require_admin
             pacing_routes.require_user = _auth.require_user
         self.assertEqual(updated["payoff_interval_s"], 6.0)
         self.assertEqual(updated["hook_style"], "question")
@@ -247,7 +249,7 @@ class PacingTableTests(unittest.TestCase):
         self.assertEqual(len(listed["log"]), 2)  # payoff + hook_style
 
     def test_manual_put_rejects_unknown_template(self):
-        pacing_routes.require_user = lambda request: SimpleNamespace(id=1)
+        pacing_routes.require_admin = lambda request: SimpleNamespace(id=1, plan='admin')
         try:
             with self.assertRaises(HTTPException):
                 pacing_routes.update_pacing(
@@ -258,7 +260,7 @@ class PacingTableTests(unittest.TestCase):
         finally:
             import backend.security.auth as _auth
 
-            pacing_routes.require_user = _auth.require_user
+            pacing_routes.require_admin = _auth.require_admin
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
+from backend.errors import safe_error_message
 from pydantic import BaseModel, Field
 
 from backend.captions.ass_templates import list_templates
@@ -12,7 +13,8 @@ from backend.captions.models import CaptionStyle
 from backend.captions.service import MAX_DOWNLOAD_BYTES, start_transcription
 from backend.db.session import SessionLocal
 from backend.models.caption_job import CaptionJob
-from backend.security.auth import require_user
+from backend.security.auth import require_admin, require_user
+from backend.security.quotas import check_generation_concurrency, reserve_generation
 from backend.workers.caption_tasks import burn_in_task, transcribe_task
 
 router = APIRouter()
@@ -72,6 +74,20 @@ def _reload(job_id: int) -> CaptionJob:
     return job
 
 
+MAX_UPLOAD_BYTES = 16 * 1024 * 1024 - 64 * 1024  # 16 MiB request cap incl. multipart overhead
+
+
+def _reserve_caption_work(user_id: int) -> None:
+    """Daily quota + queued-work concurrency for caption jobs."""
+    with SessionLocal() as db:
+        active = db.query(CaptionJob).filter(
+            CaptionJob.user_id == user_id,
+            CaptionJob.status.in_(["pending", "running"]),
+        ).count()
+    check_generation_concurrency(active)
+    reserve_generation(user_id, "text")
+
+
 @router.post("/transcribe")
 def transcribe(payload: TranscribeRequest, request: Request) -> dict:
     user = require_user(request)
@@ -82,6 +98,7 @@ def transcribe(payload: TranscribeRequest, request: Request) -> dict:
             agent = db.get(Agent, payload.agent_id)
             if not agent or agent.user_id != user.id:
                 raise HTTPException(status_code=404, detail="Agent not found")
+    _reserve_caption_work(user.id)
     try:
         job = start_transcription(
             user_id=user.id,
@@ -91,7 +108,7 @@ def transcribe(payload: TranscribeRequest, request: Request) -> dict:
             model=payload.model,
         )
     except (ValueError, FileNotFoundError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     transcribe_task.delay(job.id)  # eager in local dev, queued in production
     return {"job_id": job.id, "status": _reload(job.id).status}
 
@@ -99,11 +116,12 @@ def transcribe(payload: TranscribeRequest, request: Request) -> dict:
 @router.post("/upload")
 async def upload(request: Request, file: UploadFile = File(...)) -> dict:
     user = require_user(request)
-    data = await file.read()
-    if len(data) > MAX_DOWNLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 200 MB cap")
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds the 16 MB cap")
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    _reserve_caption_work(user.id)
     job = start_transcription(
         user_id=user.id, file_bytes=data, filename=file.filename or "upload.mp4"
     )
@@ -167,14 +185,17 @@ def add_caption_font(payload: AddFontRequest, request: Request) -> dict:
     Downloads the Regular file from google/fonts, verifies it, and
     registers it in both font dirs + the README record. 400 for an
     unknown family, a non-OFL licence, or a failed download.
+
+    Admin-only: the font lands in shared directories served to every
+    tenant, so a regular user must not add files there.
     """
-    require_user(request)
+    require_admin(request)
     from backend.captions.fonts import add_google_font
 
     try:
         entry = add_google_font(payload.name)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     return {"font": entry.model_dump()}
 
 
@@ -201,7 +222,7 @@ def preview_caption_style(payload: StylePreviewRequest, request: Request) -> Res
             else None
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     try:
         if payload.video_template:
             from backend.video_pipeline.video_templates import resolve_video_template
@@ -221,12 +242,126 @@ def preview_caption_style(payload: StylePreviewRequest, request: Request) -> Res
             else base
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     png = render_preview(
         payload.text or "What if the Moon vanished tonight? $40,000",
         effective, override,
     )
     return Response(content=png, media_type="image/png")
+
+
+
+# ---------------------------------------------------------------------------
+# Caption style presets (Wave 3D) — named user presets for the editor.
+# A preset is the absolute look (font/colours/size/gradients) saved under a
+# name, owned by the signed-in user, applicable to any template/influencer.
+# ---------------------------------------------------------------------------
+
+MAX_CAPTION_PRESETS = 100
+
+
+class CaptionPresetRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    override: dict
+
+
+def _preset_payload(preset) -> dict:
+    return {
+        "id": preset.id,
+        "name": preset.name,
+        "override": preset.override or {},
+        "created_at": preset.created_at.isoformat() if preset.created_at else None,
+        "updated_at": preset.updated_at.isoformat() if preset.updated_at else None,
+    }
+
+
+@router.get("/presets")
+def list_caption_presets(request: Request) -> dict:
+    """The signed-in user's saved caption style presets, newest first."""
+    user = require_user(request)
+    from backend.models.user_workspace import CaptionStylePreset
+
+    with SessionLocal() as db:
+        rows = (
+            db.query(CaptionStylePreset)
+            .filter(CaptionStylePreset.user_id == user.id)
+            .order_by(CaptionStylePreset.id.desc())
+            .limit(MAX_CAPTION_PRESETS)
+            .all()
+        )
+        return {"presets": [_preset_payload(r) for r in rows]}
+
+
+@router.post("/presets")
+def create_caption_preset(payload: CaptionPresetRequest, request: Request) -> dict:
+    """Save the editor's current look under a name (409 on a duplicate)."""
+    user = require_user(request)
+    from backend.captions.style_override import CaptionStyleOverride
+    from backend.models.user_workspace import CaptionStylePreset
+
+    name = " ".join(payload.name.split())
+    if not name:
+        raise HTTPException(status_code=400, detail="Give the preset a name.")
+    try:
+        override = CaptionStyleOverride.model_validate(payload.override or {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=safe_error_message(
+            exc, "That caption style could not be saved. Check the colours and sizes.")) from exc
+    if override.is_empty():
+        raise HTTPException(
+            status_code=400,
+            detail="Change at least one style field before saving it as a preset.")
+    if override.font_family:
+        from backend.captions.fonts import get_font
+
+        try:
+            get_font(override.font_family)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=safe_error_message(
+                exc, "That font is not available for captions.")) from exc
+    stored = override.model_dump(exclude_none=True)
+    for key in ("fill_gradient", "stroke_gradient"):
+        if isinstance(stored.get(key), dict) and not stored[key].get("enabled"):
+            stored.pop(key, None)
+    with SessionLocal() as db:
+        existing = (
+            db.query(CaptionStylePreset)
+            .filter(CaptionStylePreset.user_id == user.id)
+            .all()
+        )
+        if any(p.name.strip().lower() == name.lower() for p in existing):
+            raise HTTPException(
+                status_code=409,
+                detail=f"A preset named “{name}” already exists. Delete it first or pick another name.")
+        if len(existing) >= MAX_CAPTION_PRESETS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"You already have {MAX_CAPTION_PRESETS} caption presets. Delete one first.")
+        preset = CaptionStylePreset(user_id=user.id, name=name, override=stored)
+        db.add(preset)
+        db.commit()
+        db.refresh(preset)
+        return {"preset": _preset_payload(preset)}
+
+
+@router.delete("/presets/{preset_id}")
+def delete_caption_preset(preset_id: int, request: Request) -> dict:
+    """Delete one of the signed-in user's presets (404 for anyone else's)."""
+    user = require_user(request)
+    from backend.models.user_workspace import CaptionStylePreset
+
+    with SessionLocal() as db:
+        preset = (
+            db.query(CaptionStylePreset)
+            .filter(CaptionStylePreset.id == preset_id,
+                    CaptionStylePreset.user_id == user.id)
+            .first()
+        )
+        if preset is None:
+            raise HTTPException(status_code=404, detail="Caption preset not found")
+        db.delete(preset)
+        db.commit()
+    return {"ok": True, "deleted": preset_id}
 
 
 @router.get("/{job_id}")
@@ -243,6 +378,7 @@ def burn_in(job_id: int, payload: BurnInRequest, request: Request) -> dict:
         raise HTTPException(
             status_code=409, detail=f"Caption job is not transcribed yet (status={job.status})"
         )
+    _reserve_caption_work(user.id)
     style = (payload.style or CaptionStyle()).model_dump()
     burn_in_task.delay(job.id, style)
     reloaded = _reload(job.id)

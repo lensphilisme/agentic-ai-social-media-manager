@@ -141,7 +141,31 @@ def create_job(db: Session, user: User, kind: str, payload: dict, key: str | Non
     return job
 
 
+DISPATCH_STALE_AFTER = timedelta(minutes=5)
+
+
 def dispatch_job(job_id: str) -> bool:
+    """Enqueue once: CAS-claim ``dispatched_at`` before touching the broker.
+
+    Concurrent dispatchers (request path + recovery sweep) used to both
+    enqueue; run_job's claim prevented double execution but not duplicate
+    broker messages. The claim is released on broker failure so the sweep
+    can retry, and a claim older than DISPATCH_STALE_AFTER (message lost,
+    job still queued) may be reclaimed.
+    """
+    from sqlalchemy import or_
+
+    from backend.db.session import SessionLocal
+
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        claimed = db.query(Job).filter(
+            Job.id == job_id, Job.status == "queued",
+            or_(Job.dispatched_at.is_(None), Job.dispatched_at < now - DISPATCH_STALE_AFTER),
+        ).update({Job.dispatched_at: now}, synchronize_session=False)
+        db.commit()
+    if not claimed:
+        return False
     try:
         from backend.workers.jobs import execute_job
         execute_job.apply_async(args=[job_id], retry=False)
@@ -149,6 +173,10 @@ def dispatch_job(job_id: str) -> bool:
     except Exception:
         # The committed queued record is retried by the outbox sweep. Do not turn
         # broker failure into a new user submission or lose the accepted request.
+        with SessionLocal() as db:
+            db.query(Job).filter(Job.id == job_id, Job.dispatched_at == now).update(
+                {Job.dispatched_at: None}, synchronize_session=False)
+            db.commit()
         return False
 
 
@@ -268,6 +296,7 @@ def recover_jobs() -> dict:
         expired = db.query(Job).filter(Job.status == "queued", Job.created_at < now - timedelta(hours=24)).update(
             {Job.status: "canceled", Job.finished_at: now, Job.error: "Queued request expired after 24 hours."}, synchronize_session=False)
         db.commit()
-        ids = [row[0] for row in db.query(Job.id).filter(Job.status == "queued").order_by(Job.created_at.asc()).limit(100).all()]
+        from sqlalchemy import or_
+        ids = [row[0] for row in db.query(Job.id).filter(Job.status == "queued", or_(Job.dispatched_at.is_(None), Job.dispatched_at < now - DISPATCH_STALE_AFTER)).order_by(Job.created_at.asc()).limit(100).all()]
     dispatched = sum(dispatch_job(job_id) for job_id in ids)
     return {"ok": True, "interrupted": interrupted, "expired": expired, "dispatched": dispatched}

@@ -253,7 +253,10 @@ class OrchestratorApiTests(OrchestratorTestBase):
         updated = self.client.post("/orchestrator/settings", json={"require_human_approval": True})
         self.assertEqual(updated.status_code, 200, updated.text)
         self.assertTrue(updated.json()["require_human_approval"])
-        self.assertTrue(self.settings_file.exists())
+        # WAVE 2D: flag persists in app_settings DB, not the local file.
+        from backend.models.app_setting import AppSetting
+        with self.sessions() as db:
+            self.assertEqual(db.get(AppSetting, "require_human_approval").value, "true")
         # Flip it back so no test leaves the flag on.
         self.client.post("/orchestrator/settings", json={"require_human_approval": False})
 

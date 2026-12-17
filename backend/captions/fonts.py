@@ -48,6 +48,11 @@ _NAME_ID_FAMILY = 1
 
 _TTF_MAGIC = (b"\x00\x01\x00\x00", b"true", b"OTTO")
 
+#: Download caps: METADATA.pb is a few KB; a single Regular TTF is well
+#: under 10 MB. Anything larger is refused before it touches disk.
+MAX_METADATA_BYTES = 256 * 1024
+MAX_FONT_BYTES = 10 * 1024 * 1024
+
 
 class FontEntry(BaseModel):
     """One registered font family."""
@@ -201,11 +206,14 @@ def font_path(family: str) -> Path:
     return FONTS_DIR / get_font(family).file
 
 
-def _http_get(url: str, *, timeout: int = 30) -> bytes:
+def _http_get(url: str, *, timeout: int = 30, max_bytes: int = MAX_FONT_BYTES) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read()
+            data = resp.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise ValueError(f"Download exceeds the {max_bytes // (1024 * 1024)} MB cap for {url}")
+            return data
     except urllib.error.HTTPError as exc:
         raise ValueError(f"Download failed ({exc.code}) for {url}") from exc
     except urllib.error.URLError as exc:
@@ -255,6 +263,26 @@ def _pick_metadata_font(metadata: str) -> tuple[str, str]:
     return first["filename"], first.get("name", first["filename"])
 
 
+def _validate_font_filename(filename: str) -> str:
+    """The METADATA.pb filename must be a bare font basename.
+
+    It is joined onto the shared font directories, so any path separator,
+    parent reference, or non-font suffix is refused outright.
+    """
+    name = (filename or "").strip()
+    if (
+        not name
+        or name != Path(name).name
+        or "/" in name
+        or "\\" in name
+        or name in {".", ".."}
+        or Path(name).suffix.lower() not in {".ttf", ".otf"}
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name)
+    ):
+        raise ValueError(f"Refusing unsafe font filename {filename!r}")
+    return name
+
+
 def add_google_font(
     family: str, *, http_get=None
 ) -> FontEntry:
@@ -278,18 +306,27 @@ def add_google_font(
     directory = _metadata_dir(name)
     metadata_url = f"{_GOOGLE_FONTS_RAW}/ofl/{directory}/METADATA.pb"
     try:
-        metadata = get(metadata_url).decode("utf-8", errors="replace")
+        raw_metadata = get(metadata_url)
+        if len(raw_metadata) > MAX_METADATA_BYTES:
+            raise ValueError(f"METADATA.pb for {name!r} exceeds the size cap")
+        metadata = raw_metadata.decode("utf-8", errors="replace")
     except ValueError as exc:
         raise ValueError(
             f"Unknown Google Font {name!r} — no family {directory!r} in "
             f"google/fonts (ofl/). Check the spelling on Google Fonts."
         ) from exc
     filename, _full = _pick_metadata_font(metadata)
+    filename = _validate_font_filename(filename)
     file_url = f"{_GOOGLE_FONTS_RAW}/ofl/{directory}/{filename}"
     try:
         font_bytes = get(file_url)
     except ValueError as exc:
         raise ValueError(f"Could not download {name!r} ({filename}): {exc}") from exc
+    if len(font_bytes) > MAX_FONT_BYTES:
+        raise ValueError(
+            f"Downloaded font for {name!r} exceeds the "
+            f"{MAX_FONT_BYTES // (1024 * 1024)} MB cap — not registered"
+        )
     if not font_bytes[:4] in _TTF_MAGIC:
         raise ValueError(
             f"Downloaded file for {name!r} is not a font "

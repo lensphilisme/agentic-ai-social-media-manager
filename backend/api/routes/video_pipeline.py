@@ -7,9 +7,11 @@ publishes; clips land in the media dir for review / the judge gate.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from backend.db.session import get_db
 from backend.security.auth import require_user
 
 router = APIRouter()
@@ -24,8 +26,8 @@ class LongToShortsRequest(BaseModel):
 
 
 @router.post("/long-to-shorts", status_code=202)
-def long_to_shorts(payload: LongToShortsRequest, request: Request) -> dict:
-    require_user(request)
+def long_to_shorts(payload: LongToShortsRequest, request: Request, db: Session = Depends(get_db)) -> dict:
+    user = require_user(request)
     if bool(payload.source_url) == bool(payload.source_path):
         raise HTTPException(
             status_code=422, detail="Provide exactly one of source_url or source_path"
@@ -36,13 +38,27 @@ def long_to_shorts(payload: LongToShortsRequest, request: Request) -> dict:
             detail="Refusing URL ingest without own_or_licensed=True — only the "
             "influencer's own uploads, licensed, or public-domain material.",
         )
-    from backend.video_pipeline.tasks import long_to_shorts_task
+    from backend.video_pipeline.job_tracking import enqueue_long_to_shorts
 
-    job = long_to_shorts_task.delay(
-        source_url=payload.source_url,
-        source_path=payload.source_path,
-        own_or_licensed=payload.own_or_licensed,
-        topic=payload.topic,
-        top_n=payload.top_n,
-    )
+    job = enqueue_long_to_shorts(db, user_id=user.id, payload={
+        "source_url": payload.source_url,
+        "source_path": payload.source_path,
+        "own_or_licensed": payload.own_or_licensed,
+        "topic": payload.topic,
+        "top_n": payload.top_n,
+        # Caller scope for source_path validation in the worker.
+        "user_id": user.id,
+    })
     return {"ok": True, "task_id": job.id}
+
+
+@router.get("/long-to-shorts/{task_id}")
+def long_to_shorts_status(task_id: str, request: Request, db: Session = Depends(get_db)) -> dict:
+    user = require_user(request)
+    from backend.video_pipeline.job_tracking import (
+        owned_long_to_shorts_job,
+        sync_long_to_shorts_status,
+    )
+
+    job = owned_long_to_shorts_job(db, task_id=task_id, user_id=user.id)
+    return sync_long_to_shorts_status(db, job)

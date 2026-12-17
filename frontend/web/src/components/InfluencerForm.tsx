@@ -44,6 +44,7 @@ export function InfluencerForm({ pages }: { pages: Page[]; templates?: Template[
   const [selectedPages, setSelectedPages] = useState<number[]>([]);
   const [selectedTemplates, setSelectedTemplates] = useState<string[]>([]);
   const [frequency, setFrequency] = useState(1);
+  const [instagramCrosspost, setInstagramCrosspost] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const errorRef = useRef<HTMLParagraphElement>(null);
@@ -154,6 +155,7 @@ export function InfluencerForm({ pages }: { pages: Page[]; templates?: Template[
         page_ids: selectedPages,
         preferred_templates: selectedTemplates,
         posting_frequency: frequency,
+        instagram_crosspost_enabled: instagramCrosspost,
       });
       router.push(`/influencers/${created.id}`);
     } catch (e) {
@@ -246,6 +248,10 @@ export function InfluencerForm({ pages }: { pages: Page[]; templates?: Template[
               <input className="field mt-1" type="number" min={1} max={48} value={frequency} onChange={(e) => setFrequency(Number(e.target.value))} />
             </label>
           </div>
+          <label className="flex min-h-11 items-center gap-3 text-sm">
+            <input type="checkbox" checked={instagramCrosspost} onChange={(e) => setInstagramCrosspost(e.target.checked)} />
+            Cross-post to linked Instagram (on by default for new influencers)
+          </label>
         </section>
       ) : null}
 
@@ -421,6 +427,10 @@ export function InfluencerForm({ pages }: { pages: Page[]; templates?: Template[
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
               <dt className="w-32 shrink-0 text-muted">Posts per day</dt>
               <dd>{frequency}</dd>
+            </div>
+            <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
+              <dt className="w-32 shrink-0 text-muted">Instagram</dt>
+              <dd>{instagramCrosspost ? "Cross-post on" : "Cross-post off"}</dd>
             </div>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
               <dt className="w-32 shrink-0 text-muted">Niche</dt>

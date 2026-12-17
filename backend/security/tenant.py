@@ -4,7 +4,7 @@ Both reads and ORM bulk updates/deletes are filtered. Flush validation prevents
 cross-tenant foreign keys and forged user_id fields in new/edited objects.
 """
 from fastapi import HTTPException
-from sqlalchemy import event, select
+from sqlalchemy import and_, event, select
 from sqlalchemy.orm import Session, with_loader_criteria
 
 from backend.models.user import User
@@ -22,6 +22,17 @@ from backend.models.draft import Draft
 from backend.models.draft_variant import DraftVariant
 from backend.models.engagement_task import EngagementTask
 from backend.models.auth_session import AuthSession
+from backend.models.user_ai_setting import UserAiSetting
+from backend.models.user_workspace import CaptionStylePreset, OnboardingState
+from backend.models.wave4 import ContentIdea, TemplatePreference, UserTemplateStyle
+from backend.models.ab_test import ABTest, ABTestResult
+from backend.models.ai_video_job import AiVideoJob
+from backend.models.caption_job import CaptionJob
+from backend.models.channel_asset import ChannelAsset
+from backend.models.keyword_action import KeywordAction
+from backend.models.orchestrator_run import OrchestratorRun
+from backend.models.sub_score import SubScore
+from backend.models.notification import Notification
 from backend.models.operations import Job, ReplyAttempt, SecurityEvent, AlertAcknowledgement, GenerationUsage, GenerationLease
 
 
@@ -30,9 +41,16 @@ def _criteria(uid: int) -> dict:
     agents = select(Agent.id).where(Agent.user_id == uid)
     posts = select(Post.id).where(Post.page_id.in_(pages))
     drafts = select(Draft.id).where(Draft.page_id.in_(pages))
+    # Agent-owned learning-loop rows. A NULL agent_id (legacy "global"
+    # ABTest/SubScore) matches no tenant: fail closed in scoped sessions;
+    # unscoped background workers still see them.
+    ab_tests = select(ABTest.id).where(ABTest.agent_id.in_(agents))
     return {
         User: User.id == uid, Page: Page.user_id == uid, Agent: Agent.user_id == uid,
-        AuthSession: AuthSession.user_id == uid, EngagementTask: EngagementTask.user_id == uid,
+        AuthSession: AuthSession.user_id == uid, UserAiSetting: UserAiSetting.user_id == uid,
+        CaptionStylePreset: CaptionStylePreset.user_id == uid, OnboardingState: OnboardingState.user_id == uid,
+        UserTemplateStyle: UserTemplateStyle.user_id == uid, TemplatePreference: TemplatePreference.user_id == uid, ContentIdea: ContentIdea.user_id == uid, EngagementTask: EngagementTask.user_id == uid,
+        Notification: Notification.user_id == uid,
         Job: Job.user_id == uid, ReplyAttempt: ReplyAttempt.user_id == uid,
         SecurityEvent: SecurityEvent.user_id == uid, AlertAcknowledgement: AlertAcknowledgement.user_id == uid,
         GenerationUsage: GenerationUsage.user_id == uid,
@@ -42,6 +60,16 @@ def _criteria(uid: int) -> dict:
         MediaAsset: MediaAsset.agent_id.in_(agents), AgentActionLog: AgentActionLog.agent_id.in_(agents),
         Comment: Comment.post_id.in_(posts), Analytics: Analytics.post_id.in_(posts),
         DraftVariant: DraftVariant.draft_id.in_(drafts),
+        ABTest: ABTest.agent_id.in_(agents),
+        ABTestResult: ABTestResult.ab_test_id.in_(ab_tests),
+        KeywordAction: KeywordAction.agent_id.in_(agents),
+        SubScore: SubScore.agent_id.in_(agents),
+        ChannelAsset: and_(ChannelAsset.user_id == uid,
+                           ChannelAsset.agent_id.in_(agents)),
+        AiVideoJob: AiVideoJob.user_id == uid,
+        CaptionJob: CaptionJob.user_id == uid,
+        OrchestratorRun: and_(OrchestratorRun.user_id == uid,
+                              OrchestratorRun.agent_id.in_(agents)),
     }
 
 
@@ -66,7 +94,7 @@ def _check_ownership(db: Session, _context, _instances) -> None:
     if uid is None:
         return
     criteria = _criteria(uid)
-    parents = {"agent_id": Agent, "page_id": Page, "post_id": Post, "draft_id": Draft, "source_id": TopicSource}
+    parents = {"agent_id": Agent, "page_id": Page, "post_id": Post, "draft_id": Draft, "source_id": TopicSource, "ab_test_id": ABTest}
     for obj in set(db.new) | set(db.dirty) | set(db.deleted):
         if hasattr(obj, "user_id") and obj.user_id != uid:
             raise HTTPException(403, "Resource does not belong to the signed-in user")

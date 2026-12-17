@@ -157,7 +157,7 @@ export function ActivityClient({ zone }: { zone: string }) {
       for (const [key, value] of new URLSearchParams(scopeQuery)) params.set(key, value);
       if (reportStatus) params.set("status", reportStatus);
       params.set("include_metadata", "true");
-      const response = await fetch("/api/backend/operations/export.csv?" + params, { cache: "no-store" });
+      const response = await fetch("/api/backend/operations/export.csv?" + params, { cache: "no-store", signal: AbortSignal.timeout(60000) });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
         throw new Error(typeof body?.detail === "string" ? body.detail : "Could not export performance.");

@@ -9,11 +9,13 @@ from urllib.parse import urlparse
 from config.settings import settings
 
 from backend.captions.burn import burn_in as _burn_in, validate_media_path
+from backend.errors import safe_error_message
 from backend.captions.models import CaptionStyle, Transcript
 from backend.captions.srt import to_srt
 from backend.captions.transcribe import transcribe_file
 from backend.db.session import SessionLocal
 from backend.models.caption_job import CaptionJob
+from backend.security.http import safe_get
 
 MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024  # ~200 MB cap for media_url downloads
 AUDIO_SUFFIXES = {".mp3", ".wav", ".m4a", ".ogg", ".flac", ".aac", ".opus"}
@@ -30,34 +32,38 @@ def _source_kind(filename: str) -> str:
     return "audio" if Path(filename).suffix.lower() in AUDIO_SUFFIXES else "video"
 
 
-def _save_bytes(data: bytes, filename: str) -> Path:
+def _save_bytes(data: bytes, filename: str, *, user_id: int | None = None) -> Path:
     suffix = Path(filename).suffix.lower() or ".bin"
-    dest = captions_dir() / f"{uuid.uuid4().hex}{suffix}"
+    directory = captions_dir()
+    if user_id is not None:
+        # Per-user dir so a later source_path can be caller-scoped to it
+        # (see backend.captions.burn.allowed_roots).
+        directory = directory / f"user_{int(user_id)}"
+        directory.mkdir(parents=True, exist_ok=True)
+    dest = directory / f"{uuid.uuid4().hex}{suffix}"
     dest.write_bytes(data)
     return dest
 
 
-def download_media_url(media_url: str) -> Path:
-    """Download a media URL — public http/https only, size-capped."""
+def download_media_url(media_url: str, *, user_id: int | None = None) -> Path:
+    """Download a media URL via the SSRF-safe transport, size-capped.
+
+    safe_get validates every hop (initial URL and each redirect) against
+    public destinations and pins DNS, so private/loopback/link-local
+    targets and redirect-to-private are rejected.
+    """
     parsed = urlparse(media_url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         raise ValueError("media_url must be a public http(s) URL")
-    import requests
-
-    with requests.get(media_url, stream=True, timeout=60) as resp:
+    try:
+        resp = safe_get(media_url, max_bytes=MAX_DOWNLOAD_BYTES, timeout=60)
         resp.raise_for_status()
-        length = resp.headers.get("Content-Length")
-        if length is not None and int(length) > MAX_DOWNLOAD_BYTES:
-            raise ValueError(f"media_url exceeds the {MAX_DOWNLOAD_BYTES // (1024 * 1024)} MB cap")
-        chunks: list[bytes] = []
-        total = 0
-        for chunk in resp.iter_content(chunk_size=1 << 20):
-            total += len(chunk)
-            if total > MAX_DOWNLOAD_BYTES:
-                raise ValueError(f"media_url exceeds the {MAX_DOWNLOAD_BYTES // (1024 * 1024)} MB cap")
-            chunks.append(chunk)
-    suffix = Path(parsed.path).suffix.lower() or ".mp4"
-    return _save_bytes(b"".join(chunks), f"download{suffix}")
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"media_url download failed: {exc}") from exc
+    suffix = Path(urlparse(resp.url or media_url).path).suffix.lower() or ".mp4"
+    return _save_bytes(resp.content, f"download{suffix}", user_id=user_id)
 
 
 def start_transcription(
@@ -74,18 +80,29 @@ def start_transcription(
     sources = [bool(source_path), bool(media_url), file_bytes is not None]
     if sum(sources) != 1:
         raise ValueError("Provide exactly one of source_path, media_url, or an uploaded file")
+    agent_ids: list[int] = []
+    if agent_id is not None:
+        from backend.models.agent import Agent
+
+        with SessionLocal() as db:
+            agent = db.get(Agent, agent_id)
+            if not agent or agent.user_id != user_id:
+                raise ValueError("Agent not found")
+        agent_ids = [agent_id]
     if source_path:
-        path = validate_media_path(source_path)
+        path = validate_media_path(
+            source_path, user_id=user_id, agent_ids=agent_ids)
         if not path.exists():
             raise FileNotFoundError(f"Media file not found: {path}")
         kind = _source_kind(str(path))
         stored = str(path)
     elif media_url:
-        path = download_media_url(media_url)
+        path = download_media_url(media_url, user_id=user_id)
         kind = _source_kind(str(path))
         stored = str(path)
     else:
-        path = _save_bytes(file_bytes or b"", filename or "upload.mp4")
+        path = _save_bytes(file_bytes or b"", filename or "upload.mp4",
+                           user_id=user_id)
         kind = _source_kind(filename or "upload.mp4")
         stored = str(path)
 
@@ -135,7 +152,7 @@ def transcribe_job(job_id: int, *, transcriber=None) -> CaptionJob:
             job.error = None
         except Exception as exc:  # noqa: BLE001 - record the failure on the row
             job.status = "failed"
-            job.error = str(exc)[:2000]
+            job.error = safe_error_message(exc, "Transcription failed. Try again.")
             raise
         finally:
             db.commit()
@@ -161,7 +178,7 @@ def burn_in_job(job_id: int, *, style: CaptionStyle | None = None) -> CaptionJob
             job.error = None
         except Exception as exc:  # noqa: BLE001 - record the failure on the row
             job.status = "failed"
-            job.error = str(exc)[:2000]
+            job.error = safe_error_message(exc, "Transcription failed. Try again.")
             db.commit()
             raise
         db.commit()

@@ -35,6 +35,18 @@ def generation_slot(user_id: int):
             db.commit()
 
 
+def check_generation_concurrency(active: int) -> None:
+    """Reject enqueueing more background generation than the per-user cap.
+
+    ``active`` is the caller's count of that user's pending/running jobs
+    (AI-video, captions, long-to-shorts, gateway media). The lease-based
+    generation_slot only covers synchronous work held in-request; queued
+    work needs this count check at enqueue time instead.
+    """
+    if active >= max(1, settings.generation_concurrency):
+        raise HTTPException(429, 'Generation is busy; wait for your current operations to finish')
+
+
 def reserve_generation(user_id: int, kind: str, amount: int = 1) -> None:
     from backend.db.session import SessionLocal
     if kind not in {'text', 'image'} or not 1 <= amount <= 100:

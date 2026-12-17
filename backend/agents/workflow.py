@@ -68,11 +68,12 @@ def choose_action(state: AgentCycleState) -> str:
     db = SessionLocal()
     try:
         agent = db.get(Agent, ctx["agent_id"])
-        preview_mode = True
+        from backend.orchestrator.approval import DEFAULT_REQUIRE_HUMAN_APPROVAL
+        preview_mode = DEFAULT_REQUIRE_HUMAN_APPROVAL
         try:
-            preview_mode = bool((agent.guardrails or {}).get("preview_mode", True)) if agent else True
+            preview_mode = bool((agent.guardrails or {}).get("preview_mode", DEFAULT_REQUIRE_HUMAN_APPROVAL)) if agent else DEFAULT_REQUIRE_HUMAN_APPROVAL
         except Exception:
-            preview_mode = True
+            preview_mode = DEFAULT_REQUIRE_HUMAN_APPROVAL
 
         if preview_mode:
             # If we're running approval-first, prefer to *not* generate during the agent cycle
@@ -117,7 +118,11 @@ def generate_content(state: AgentCycleState) -> AgentCycleState:
     """The scheduler owns generation for every entry point, including agents."""
     try:
         from backend.workers.tasks import ensure_scheduled_queue
-        state["generation"] = ensure_scheduled_queue(agent_id=state["agent_id"])
+        state["generation"] = ensure_scheduled_queue(
+            agent_id=state["agent_id"],
+            max_generation_slots=state.get("max_generation_slots"),
+            deadline_monotonic=state.get("deadline_monotonic"),
+        )
     except Exception as exc:
         return _append_error(state, f"Content generation failed: {exc}")
     return state
@@ -136,6 +141,15 @@ def publish_post(state: AgentCycleState) -> AgentCycleState:
 
 def monitor_and_reply(state: AgentCycleState) -> AgentCycleState:
     """Use the same settings, rate limits and thread rules as the comment worker."""
+    deadline = state.get("deadline_monotonic")
+    if deadline is not None:
+        import time
+
+        if time.monotonic() >= deadline:
+            # Reply generation can wait on the gateway too; do not
+            # start it past the cron tick budget.
+            state["replied_comments"] = 0
+            return state
     try:
         from backend.engagement.comment_intelligence.pipeline import run_comment_pipeline_for_agent
         result = run_comment_pipeline_for_agent(agent_id=state["agent_id"])

@@ -50,6 +50,16 @@ class Settings(BaseSettings):
     auth_session_hours: int = 12
     auth_cookie_secure: bool | None = None  # Auto-enabled outside local/development/test.
     rate_limit_per_minute: int = 120
+    # Mirror of the FRONTEND's TRUSTED_CLIENT_IP_HEADER (same env name).
+    # The backend never reads this header itself -- the Next.js proxy
+    # turns it into the HMAC-signed gateway identity -- but production
+    # validation checks the configured name here so a typo or a
+    # sensitive/client-controlled header fails startup loudly instead
+    # of silently collapsing every client into one rate-limit bucket.
+    # Set it (on BOTH frontend and backend) only when the HTTPS edge
+    # overwrites that header on every request and direct access to
+    # Next.js is blocked; otherwise leave unset. See docs/DEPLOYMENT.md.
+    trusted_client_ip_header: str | None = None
     cors_allow_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     auto_migrate: bool = True
     proxy_shared_secret: str | None = None
@@ -58,25 +68,47 @@ class Settings(BaseSettings):
     # disabled (503). Use a long random value (>= 32 chars).
     cron_secret: str | None = None
     generation_concurrency: int = 2
+    # Free-cron tick bounds (backend/api/routes/cron.py). Publish-due
+    # always runs first and is never gated by the generation phase, so
+    # a due post does not wait behind a slow (up to
+    # muse_gateway_timeout_s) generation. The budget bounds when new
+    # optional work may START; one in-flight generation can overrun it.
+    # The slot cap bounds how many scheduled-post generations one tick
+    # starts across all agents/pages; the rest defer to the next tick.
+    cron_tick_budget_s: int = 240
+    cron_tick_max_generation_slots: int = 2
+    # Publish-due runs first, in its own thread, with this deadline:
+    # the tick waits at most this long for it before moving on
+    # (publishing continues in the background; post claims are CAS
+    # so a later tick cannot double-send).
+    cron_publish_deadline_s: int = 120
 
     # AI Providers
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None
     gemini_api_key: str | None = None
-    ai_provider: str = "openai"  # openai|anthropic|gemini|muse (live gateway to the user's personal agent)
+    groq_api_key: str | None = None  # Groq free tier; per-user keys live in Account -> AI provider
+    ai_provider: str = "openai"  # openai|anthropic|gemini|groq|muse (live gateway to the user's personal agent)
     # Live Muse gateway (AI_PROVIDER=muse): model calls queue in the DB
     # and the user's personal agent answers them. Latency is
     # seconds-to-minutes per call; on timeout the provider falls
     # through to Gemini/OpenAI/Anthropic when a key is configured.
     muse_gateway_timeout_s: int = 240
     muse_gateway_max_pending: int = 20
+    # Fairness inside the global cap: one account (text generation
+    # rows carry user_id too) may hold at most this many active
+    # pending/processing requests, so one user cannot fill the queue.
+    muse_gateway_max_pending_per_user: int = 8
     muse_gateway_max_prompt_chars: int = 60000
+    # Serialized params_json cap at enqueue (prompt has its own cap).
+    muse_gateway_max_params_bytes: int = 16384
     # Per OpenAI model selection guidance, start with gpt-5.4 for complex reasoning/coding/agentic workflows.
     # If your account doesn't have access, the OpenAIProvider will automatically fall back to smaller models.
     openai_text_model: str = "gpt-5.4"
     openai_image_model: str = "gpt-image-1"
     anthropic_text_model: str = "claude-3-5-sonnet-latest"
     gemini_text_model: str = "gemini-3-flash-preview"
+    groq_text_model: str = "llama-3.3-70b-versatile"
     # Vision tasks also use generateContent; default to the same text model unless overridden.
     gemini_vision_model: str = "gemini-3-flash-preview"
     # Video understanding tasks also use generateContent; default to the same text model unless overridden.

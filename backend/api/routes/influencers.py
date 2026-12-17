@@ -3,8 +3,8 @@
 An influencer IS an Agent (PHASE2.md: extend, don't duplicate). These routes
 are the influencer-facing view of the Agent model: create/edit with a niche,
 an Eliza-style persona, preferred templates, a schedule policy, and the
-user-selected pages it feeds (many-to-many). Admin-only for writes; reads
-are the authed user's own influencers.
+user-selected pages it feeds (many-to-many). Every route is scoped to the signed-in user's own influencers
+(non-admins manage their own; another user's influencer is a 404).
 
 Also: per-influencer runs/assets, per-influencer RSS ingest, and the
 screenshot-post endpoint (first-class viral pattern: snapshot a post or a
@@ -13,7 +13,9 @@ accept image posts/stories; the caption is judge-scored).
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from backend.errors import safe_error_message
+from backend.validation import unwrap_query_default
 from sqlalchemy.orm import Session
 
 from backend.api.schemas.influencer import (
@@ -32,7 +34,7 @@ from backend.models.channel_asset import ChannelAsset
 from backend.models.orchestrator_run import OrchestratorRun
 from backend.models.page import Page
 from backend.models.post import Post
-from backend.security.auth import require_admin, require_user
+from backend.security.auth import require_user
 
 from backend.template_catalog import unknown_template_ids
 
@@ -68,6 +70,7 @@ def _to_response(agent: Agent, db: Session) -> InfluencerResponse:
         posting_frequency=int(agent.posting_frequency or 1),
         posting_schedule=dict(agent.posting_schedule or {}),
         status=agent.status,
+        instagram_crosspost_enabled=getattr(agent, "instagram_crosspost_enabled", None),
     )
 
 
@@ -84,7 +87,7 @@ def _validate_caption_styles(raw: dict | None) -> dict:
     try:
         styles = resolve_caption_styles(raw or {})
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     unknown = [k for k in styles if k != "default" and k not in VIDEO_TEMPLATES]
     if unknown:
         raise HTTPException(
@@ -107,10 +110,10 @@ def _validate_pages(page_ids: list[int], user_id: int, db: Session) -> list[Page
     found = {int(p.id) for p in pages}
     missing = [pid for pid in page_ids if int(pid) not in found]
     if missing:
-        raise HTTPException(status_code=400, detail=f"Pages not found: {missing}")
+        raise HTTPException(status_code=400, detail=safe_error_message(missing, "Pages not found."))
     foreign = [p.id for p in pages if p.user_id != user_id]
     if foreign:
-        raise HTTPException(status_code=403, detail=f"Pages do not belong to user: {foreign}")
+        raise HTTPException(status_code=403, detail=safe_error_message(foreign, "Pages do not belong to user."))
     # Keep the requested order (first selected = primary page).
     by_id = {int(p.id): p for p in pages}
     return [by_id[int(pid)] for pid in page_ids]
@@ -118,15 +121,15 @@ def _validate_pages(page_ids: list[int], user_id: int, db: Session) -> list[Page
 
 @router.post("", response_model=InfluencerResponse)
 def create_influencer(payload: InfluencerCreateRequest, request: Request, db: Session = Depends(get_db)) -> InfluencerResponse:
-    user = require_admin(request)
+    user = require_user(request)
     if payload.user_id != user.id:
-        raise HTTPException(status_code=403, detail="user_id does not match the admin user")
+        raise HTTPException(status_code=403, detail="user_id does not match the signed-in user")
     pages = _validate_pages(list(dict.fromkeys(payload.page_ids)), user.id, db)
     from backend.media_engine.providers.phase2_templates import TEMPLATES
 
     unknown = unknown_template_ids(list(payload.preferred_templates))
     if unknown:
-        raise HTTPException(status_code=400, detail=f"Unknown templates: {unknown}")
+        raise HTTPException(status_code=400, detail=safe_error_message(unknown, "Unknown templates."))
     # P4 niche bank: the niche is the user's choice, stored verbatim
     # (bank id or custom text, empty = no niche, global defaults).
     # A bank niche gets its pacing row seeded here so get_pacing /
@@ -157,6 +160,7 @@ def create_influencer(payload: InfluencerCreateRequest, request: Request, db: Se
         posting_frequency=int(payload.posting_frequency or 1),
         posting_schedule=dict(payload.posting_schedule or {}),
         status="paused",
+        instagram_crosspost_enabled=bool(payload.instagram_crosspost_enabled),
     )
     agent.pages = pages
     db.add(agent)
@@ -235,7 +239,7 @@ def get_caption_styles(agent_id: int, request: Request, db: Session = Depends(ge
 
 @router.patch("/{agent_id}", response_model=InfluencerResponse)
 def update_influencer(agent_id: int, payload: InfluencerUpdateRequest, request: Request, db: Session = Depends(get_db)) -> InfluencerResponse:
-    user = require_admin(request)
+    user = require_user(request)
     agent = _get_owned(agent_id, user.id, db)
     data = payload.model_dump(exclude_unset=True)
     if "page_ids" in data and data["page_ids"] is not None:
@@ -248,7 +252,7 @@ def update_influencer(agent_id: int, payload: InfluencerUpdateRequest, request: 
 
         unknown = unknown_template_ids(list(data["preferred_templates"]))
         if unknown:
-            raise HTTPException(status_code=400, detail=f"Unknown templates: {unknown}")
+            raise HTTPException(status_code=400, detail=safe_error_message(unknown, "Unknown templates."))
     if "caption_styles" in data and data["caption_styles"] is not None:
         data["caption_styles"] = _validate_caption_styles(data["caption_styles"])
     if "niche" in data and data["niche"]:
@@ -273,7 +277,7 @@ def update_influencer(agent_id: int, payload: InfluencerUpdateRequest, request: 
 
 @router.delete("/{agent_id}")
 def delete_influencer(agent_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
-    user = require_admin(request)
+    user = require_user(request)
     agent = _get_owned(agent_id, user.id, db)
     from backend.models.post import Post as _Post
     from backend.models.topic import Topic as _Topic
@@ -293,7 +297,7 @@ def delete_influencer(agent_id: int, request: Request, db: Session = Depends(get
 
 @router.post("/{agent_id}/pages", response_model=InfluencerResponse)
 def set_influencer_pages(agent_id: int, payload: PageSelectionRequest, request: Request, db: Session = Depends(get_db)) -> InfluencerResponse:
-    user = require_admin(request)
+    user = require_user(request)
     agent = _get_owned(agent_id, user.id, db)
     pages = _validate_pages(list(dict.fromkeys(payload.page_ids)), user.id, db)
     agent.pages = pages
@@ -307,11 +311,11 @@ def set_influencer_pages(agent_id: int, payload: PageSelectionRequest, request: 
 def set_influencer_templates(agent_id: int, payload: TemplatesRequest, request: Request, db: Session = Depends(get_db)) -> InfluencerResponse:
     from backend.media_engine.providers.phase2_templates import TEMPLATES
 
-    user = require_admin(request)
+    user = require_user(request)
     agent = _get_owned(agent_id, user.id, db)
     unknown = unknown_template_ids(list(payload.preferred_templates))
     if unknown:
-        raise HTTPException(status_code=400, detail=f"Unknown templates: {unknown}")
+        raise HTTPException(status_code=400, detail=safe_error_message(unknown, "Unknown templates."))
     agent.preferred_templates = list(payload.preferred_templates)
     db.commit()
     db.refresh(agent)
@@ -320,7 +324,7 @@ def set_influencer_templates(agent_id: int, payload: TemplatesRequest, request: 
 
 @router.post("/{agent_id}/schedule", response_model=InfluencerResponse)
 def set_influencer_schedule(agent_id: int, payload: ScheduleRequest, request: Request, db: Session = Depends(get_db)) -> InfluencerResponse:
-    user = require_admin(request)
+    user = require_user(request)
     agent = _get_owned(agent_id, user.id, db)
     if payload.posting_frequency is not None:
         agent.posting_frequency = int(payload.posting_frequency)
@@ -332,14 +336,15 @@ def set_influencer_schedule(agent_id: int, payload: ScheduleRequest, request: Re
 
 
 @router.get("/{agent_id}/runs")
-def influencer_runs(agent_id: int, request: Request, limit: int = 50, db: Session = Depends(get_db)) -> dict:
+def influencer_runs(agent_id: int, request: Request, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=100000), db: Session = Depends(get_db)) -> dict:
+    limit, offset = unwrap_query_default(limit), unwrap_query_default(offset)
     user = require_user(request)
     _get_owned(agent_id, user.id, db)
     rows = (
         db.query(OrchestratorRun)
         .filter(OrchestratorRun.agent_id == agent_id)
         .order_by(OrchestratorRun.id.desc())
-        .limit(min(int(limit or 50), 200))
+        .offset(offset).limit(limit)
         .all()
     )
     return {
@@ -355,14 +360,15 @@ def influencer_runs(agent_id: int, request: Request, limit: int = 50, db: Sessio
 
 
 @router.get("/{agent_id}/assets")
-def influencer_assets(agent_id: int, request: Request, limit: int = 50, db: Session = Depends(get_db)) -> dict:
+def influencer_assets(agent_id: int, request: Request, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=100000), db: Session = Depends(get_db)) -> dict:
+    limit, offset = unwrap_query_default(limit), unwrap_query_default(offset)
     user = require_user(request)
     _get_owned(agent_id, user.id, db)
     rows = (
         db.query(ChannelAsset)
         .filter(ChannelAsset.agent_id == agent_id)
         .order_by(ChannelAsset.id.desc())
-        .limit(min(int(limit or 50), 200))
+        .offset(offset).limit(limit)
         .all()
     )
     return {
@@ -386,12 +392,12 @@ def influencer_assets(agent_id: int, request: Request, limit: int = 50, db: Sess
 def influencer_ingest(agent_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
     from backend.topics.service import ingest_for_influencer
 
-    user = require_admin(request)
+    user = require_user(request)
     _get_owned(agent_id, user.id, db)
     try:
         return ingest_for_influencer(db=db, agent_id=agent_id)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=404, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
 
 
 @router.post("/{agent_id}/screenshot")
@@ -410,7 +416,7 @@ def influencer_screenshot(agent_id: int, payload: ScreenshotRequest, request: Re
     """
     from backend.manual.service import screenshot_repost as screenshot_repost_flow
 
-    user = require_admin(request)
+    user = require_user(request)
     agent = _get_owned(agent_id, user.id, db)
     selected = list(getattr(agent, "pages", None) or [])
     if not selected and agent.page_id:
@@ -427,7 +433,7 @@ def influencer_screenshot(agent_id: int, payload: ScreenshotRequest, request: Re
             default_scheduled=True,
         )
     except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=502, detail=safe_error_message(exc, "Something went wrong on our side. Try again in a moment.")) from exc
     posts = result.pop("posts")
     assets = result.pop("assets")
     return {

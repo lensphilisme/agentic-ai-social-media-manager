@@ -296,11 +296,23 @@ def _generate_ai_provider_video(
     from config.settings import settings as _settings
 
     if not judge.get("passed"):
-        reasons = "; ".join(judge.get("reasons") or ["script failed the judge gate"])
-        raise RuntimeError(
+        # Keep this authored, user-actionable message inside the
+        # safe_error_message contract (single line, <=240 chars) —
+        # otherwise Wave 2D sanitizing replaces it with a generic
+        # "Video generation failed" and the user never learns the
+        # script was held by the judge (retrying cannot help).
+        head = (
             f"Script failed the judge gate (score {judge.get('score')}/100) — "
-            f"no paid AI-video generation was started. Reasons: {reasons}"
+            "no paid AI-video generation was started. Reasons: "
         )
+        reasons = "; ".join(
+            " ".join(str(r).split())
+            for r in (judge.get("reasons") or ["script failed the judge gate"])
+        )
+        message = head + reasons
+        if len(message) > 240:
+            message = message[:237].rstrip() + "..."
+        raise RuntimeError(message)
     beat_seconds = [max(0.1, s.end - s.start) for s in segments]
     clips = plan_clips(cues, beat_seconds, max_clips=_settings.fal_max_clips)
     chained = generate_chained_video(

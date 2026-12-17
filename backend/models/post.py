@@ -26,6 +26,11 @@ class Post(Base):
     content_type: Mapped[str] = mapped_column(String(50), default="text", nullable=False)
 
     platform_post_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # Instagram cross-post outcome, persisted on the Post (not just logs):
+    # media id + status (published|failed|skipped) + caption truncation flag.
+    instagram_media_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    instagram_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    instagram_caption_truncated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     post_status: Mapped[str] = mapped_column(String(50), default="draft", nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
@@ -49,6 +54,19 @@ class Post(Base):
     story_share: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     template_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     ab_test_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    # Wave 4 evergreen recycling (default OFF): a published post marked
+    # evergreen is re-scheduled as a fresh variant after its cooldown,
+    # up to evergreen_max_recycles times. Variants point back via
+    # evergreen_source_id; the source tracks count/last time so dedupe
+    # and the cap survive restarts. See backend/evergreen.py.
+    evergreen: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    evergreen_cooldown_days: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
+    evergreen_max_recycles: Mapped[int] = mapped_column(Integer, default=6, nullable=False)
+    evergreen_recycle_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    evergreen_last_recycled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    evergreen_vary_caption: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    evergreen_source_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id"), index=True, nullable=True)
 
     agent = relationship("Agent", back_populates="posts")
     comments = relationship("Comment", back_populates="post")

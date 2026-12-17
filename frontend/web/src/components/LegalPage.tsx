@@ -76,16 +76,16 @@ export function LegalPage({
         <article className="panel min-w-0 space-y-8 break-words p-5 sm:p-8">{children}</article>
 
         <footer className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3 text-sm text-muted">
-          <Link href="/privacy" className="hover:text-foreground">
+          <Link href="/privacy" className="inline-flex min-h-11 items-center hover:text-foreground">
             Privacy Policy
           </Link>
-          <Link href="/terms" className="hover:text-foreground">
+          <Link href="/terms" className="inline-flex min-h-11 items-center hover:text-foreground">
             Terms of Service
           </Link>
-          <Link href="/data-deletion" className="hover:text-foreground">
+          <Link href="/data-deletion" className="inline-flex min-h-11 items-center hover:text-foreground">
             Data Deletion
           </Link>
-          <Link href="/login" className="hover:text-foreground">
+          <Link href="/login" className="inline-flex min-h-11 items-center hover:text-foreground">
             Sign in
           </Link>
           <span className="ml-auto">

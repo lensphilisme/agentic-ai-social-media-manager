@@ -9,8 +9,8 @@ Router prefix (``/pacing``) is added by the coordinator in
   a PacingLog row with source "manual".
 - GET ``/pacing/{niche}/log`` — the change log for a niche.
 
-Auth: ``require_user`` on every handler, same pattern as the
-influencers/manual routes. Pacing is rank/tune only: these endpoints
+Auth: ``require_user`` on reads; PUT is admin-only because
+NichePacing rows are global (shared across tenants). Pacing is rank/tune only: these endpoints
 never publish and never touch the approval setting.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ from backend.orchestrator.pacing import (
     get_pacing,
     seed_pacing_table,
 )
-from backend.security.auth import require_user
+from backend.security.auth import require_admin, require_user
 
 router = APIRouter()
 
@@ -75,7 +75,9 @@ def update_pacing(
     niche: str, payload: PacingUpdateRequest,
     request: Request, db: Session = Depends(get_db),
 ) -> dict:
-    require_user(request)
+    # NichePacing rows are global (one per niche, shared by every
+    # tenant), so writes are admin-only; reads stay member-visible.
+    require_admin(request)
     key = (niche or "").strip().lower() or "general"
     if payload.caption_template_key is not None and payload.caption_template_key not in TEMPLATES:
         from fastapi import HTTPException

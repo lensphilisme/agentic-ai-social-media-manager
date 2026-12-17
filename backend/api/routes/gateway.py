@@ -29,6 +29,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from backend.db.session import SessionLocal
+from backend.errors import safe_error_message
 from backend.gateway import service as gateway
 from backend.models.gateway_request import GatewayRequest
 from backend.security.auth import require_user
@@ -75,6 +76,20 @@ class FailBody(BaseModel):
     error: str = "gateway request failed"
 
 
+def _gateway_http(exc: gateway.GatewayError) -> HTTPException:
+    if isinstance(exc, gateway.GatewayConflict):
+        return HTTPException(status_code=409, detail=safe_error_message(
+            exc, "Gateway request is no longer pending."))
+    if isinstance(exc, gateway.GatewayValidationError):
+        return HTTPException(status_code=422, detail=safe_error_message(
+            exc, "That gateway request could not be completed. Check the details and try again."))
+    if isinstance(exc, gateway.GatewayQueueFull):
+        return HTTPException(status_code=429, detail=safe_error_message(
+            exc, "Gateway queue is full. Try again shortly."))
+    return HTTPException(status_code=502, detail=safe_error_message(
+        exc, "Gateway request failed. Try again in a moment."))
+
+
 class MediaBody(BaseModel):
     kind: str  # image | video
     prompt: str = Field(min_length=1, max_length=8000)
@@ -113,12 +128,25 @@ async def respond(request: Request) -> dict:
             upload = form.get("file")
             if not request_id or upload is None or not hasattr(upload, "read"):
                 raise HTTPException(status_code=422, detail="multipart respond needs id + file")
-            data = await upload.read()
-            if len(data) > _MAX_MEDIA_BYTES:
-                raise HTTPException(status_code=413, detail="media file too large")
+            # Reject terminal/expired/kind-mismatched rows BEFORE any
+            # file is written, so a rejected respond leaves no orphan.
+            gateway.sweep_expired(db)
             row = db.get(GatewayRequest, request_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="gateway request not found")
+            if row.status in gateway.TERMINAL:
+                raise HTTPException(
+                    status_code=409, detail=f"gateway request already {row.status}"
+                )
+            if row.kind not in {"image", "video"}:
+                raise HTTPException(
+                    status_code=422, detail="multipart respond is for image/video requests"
+                )
+            data = await upload.read()
+            if not data:
+                raise HTTPException(status_code=422, detail="media file is empty")
+            if len(data) > _MAX_MEDIA_BYTES:
+                raise HTTPException(status_code=413, detail="media file too large")
             ctype = (getattr(upload, "content_type", "") or "").split(";")[0].strip().lower()
             ext = _MEDIA_EXT.get(ctype) or os.path.splitext(getattr(upload, "filename", "") or "")[1].lower()
             if ext not in set(_MEDIA_EXT.values()):
@@ -132,18 +160,35 @@ async def respond(request: Request) -> dict:
                 if settings.media_storage == "s3"
                 else LocalMediaStorage()
             )
-            media_url = storage.put_bytes(
-                key=f"gateway/{row.kind}/{row.id}{ext}", data=data, content_type=ctype
-            )
-            done = gateway.respond(db, request_id=request_id, media_url=media_url)
+            key = f"gateway/{row.kind}/{row.id}{ext}"
+            media_url = storage.put_bytes(key=key, data=data, content_type=ctype)
+            try:
+                done = gateway.respond(db, request_id=request_id, media_url=media_url)
+            except gateway.GatewayError as exc:
+                # Lost a race with fail/expiry/another respond after
+                # the write: remove the file rather than orphan it.
+                try:
+                    storage.delete(key=key)
+                except Exception:
+                    logger.exception("could not delete rejected gateway media %s", key)
+                raise _gateway_http(exc) from exc
+            if done is None:
+                try:
+                    storage.delete(key=key)
+                except Exception:
+                    logger.exception("could not delete rejected gateway media %s", key)
+                raise HTTPException(status_code=404, detail="gateway request not found")
         else:
             body = RespondBody(**(await request.json()))
-            done = gateway.respond(
-                db,
-                request_id=body.id,
-                response_text=body.response_text,
-                media_url=body.media_url,
-            )
+            try:
+                done = gateway.respond(
+                    db,
+                    request_id=body.id,
+                    response_text=body.response_text,
+                    media_url=body.media_url,
+                )
+            except gateway.GatewayError as exc:
+                raise _gateway_http(exc) from exc
             if done is None:
                 raise HTTPException(status_code=404, detail="gateway request not found")
         return {"ok": True, "request": gateway.status_payload(done)}
@@ -156,7 +201,10 @@ def fail(body: FailBody, request: Request) -> dict:
     _require_secret(request)
     db = SessionLocal()
     try:
-        row = gateway.fail(db, request_id=body.id, error=body.error)
+        try:
+            row = gateway.fail(db, request_id=body.id, error=body.error)
+        except gateway.GatewayError as exc:
+            raise _gateway_http(exc) from exc
         if row is None:
             raise HTTPException(status_code=404, detail="gateway request not found")
         return {"ok": True, "request": gateway.status_payload(row)}
@@ -169,8 +217,22 @@ def request_media(body: MediaBody, request: Request) -> dict:
     user = require_user(request)
     if body.kind not in {"image", "video"}:
         raise HTTPException(status_code=422, detail="kind must be image or video")
+    try:
+        gateway.validate_params(body.params or {})
+    except gateway.GatewayError as exc:
+        raise _gateway_http(exc) from exc
     db = SessionLocal()
     try:
+        # Daily quota + queued-work concurrency before enqueueing media
+        # generation (image and video both draw on the image budget).
+        from backend.models.gateway_request import GatewayRequest as _GR
+        from backend.security.quotas import check_generation_concurrency, reserve_generation
+
+        active = db.query(_GR).filter(
+            _GR.user_id == user.id, _GR.status.in_(["pending", "processing"])
+        ).count()
+        check_generation_concurrency(active)
+        reserve_generation(user.id, "image")
         try:
             row = gateway.enqueue(
                 db,
@@ -183,7 +245,7 @@ def request_media(body: MediaBody, request: Request) -> dict:
                 ttl_seconds=max(settings.muse_gateway_timeout_s, 900),
             )
         except gateway.GatewayError as exc:
-            raise HTTPException(status_code=429, detail=str(exc)) from exc
+            raise _gateway_http(exc) from exc
         return {"request": gateway.status_payload(row)}
     finally:
         db.close()
@@ -196,7 +258,9 @@ def request_status(request_id: str, request: Request) -> dict:
     try:
         gateway.sweep_expired(db)
         row = db.get(GatewayRequest, request_id)
-        if row is None or (row.user_id is not None and row.user_id != user.id):
+        # Strict ownership: system rows (user_id NULL) are not
+        # readable by any signed-in user either.
+        if row is None or row.user_id != user.id:
             raise HTTPException(status_code=404, detail="gateway request not found")
         return {"request": gateway.status_payload(row)}
     finally:

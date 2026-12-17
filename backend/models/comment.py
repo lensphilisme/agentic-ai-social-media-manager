@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.models.base import Base
@@ -20,7 +20,13 @@ class Comment(Base):
     author: Mapped[str | None] = mapped_column(String(255), nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
 
+    # Legacy: stores the category (positive/question/criticism/spam).
+    # Wave 3B adds the explicit pair below; readers should prefer
+    # stored_category()/stored_sentiment() which handle legacy rows.
     sentiment: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    category: Mapped[str | None] = mapped_column(String(50), index=True, nullable=True)
+    sentiment_label: Mapped[str | None] = mapped_column(String(50), index=True, nullable=True)
+    classification_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     reply_status: Mapped[str] = mapped_column(String(50), default="pending", nullable=False)
     like_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     pinned: Mapped[bool] = mapped_column(default=False, nullable=False)

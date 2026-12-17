@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { apiGetJson, apiPatchJson, apiPostJson } from "@/lib/api";
-import { dateRange, formatWhen, localInputToUtc, utcToLocalInput } from "@/lib/display-time";
+import { assertFutureSchedule, dateRange, formatWhen, localInputToUtc, utcToLocalInput } from "@/lib/display-time";
 import { MediaPreview } from "./MediaPreview";
 
 type Post = {
@@ -64,6 +64,10 @@ export function PostWorkspace({
   const [schedule, setSchedule] = useState("");
   const [platformId, setPlatformId] = useState("");
   const [checked, setChecked] = useState(false);
+  const [checkedIds, setCheckedIds] = useState<Set<number>>(new Set());
+  const [bulkWhen, setBulkWhen] = useState("");
+  const [bulkStagger, setBulkStagger] = useState("0");
+  const [bulkResults, setBulkResults] = useState<{ id: number; ok: boolean; error?: string; post_status?: string }[]>([]);
   const [from, setFrom] = useState("");
   const [through, setThrough] = useState("");
   const editor = useRef<HTMLElement>(null);
@@ -217,6 +221,54 @@ export function PostWorkspace({
     }
   }
 
+  async function runBulk(action: "approve" | "schedule" | "delete") {
+    const ids = [...checkedIds];
+    if (!ids.length || mutation.current) return;
+    if (action === "delete" && !window.confirm(
+      `Delete ${ids.length} selected post${ids.length === 1 ? "" : "s"}? Published posts cannot be deleted and will be reported per item.`)) return;
+    let scheduledTime: string | undefined;
+    if (action === "schedule") {
+      try {
+        scheduledTime = assertFutureSchedule(localInputToUtc(bulkWhen, zone));
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Choose a valid date and time.");
+        return;
+      }
+    }
+    mutation.current = true;
+    setBusy(true);
+    setError("");
+    setBulkResults([]);
+    try {
+      const data = await apiPostJson<{
+        results: { id: number; ok: boolean; error?: string; post_status?: string }[];
+        succeeded: number; failed: number;
+      }>("/posts/bulk", {
+        action, ids, scheduled_time: scheduledTime ?? null,
+        stagger_minutes: Math.max(0, Math.min(1440, Number(bulkStagger) || 0)),
+      });
+      setBulkResults(data.results);
+      // Keep only the failures selected so they can be fixed and retried.
+      setCheckedIds(new Set(data.results.filter((r) => !r.ok).map((r) => r.id)));
+      setNotice(`Bulk ${action}: ${data.succeeded} succeeded, ${data.failed} failed.`);
+      if (selected && data.results.some((r) => r.id === selected.id && r.ok)) setSelected(null);
+      await refresh();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Bulk action could not be completed.");
+    } finally {
+      mutation.current = false;
+      setBusy(false);
+    }
+  }
+
+  function toggleChecked(id: number) {
+    setCheckedIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }
+
   const context = (post: Post) => [
     agentNames[post.agent_id] || "Agent #" + post.agent_id,
     pageNames[post.page_id] || "Page #" + post.page_id,
@@ -234,6 +286,8 @@ export function PostWorkspace({
           <button aria-pressed={view === key} className={"action " + (view === key ? "action-primary" : "")} key={key} onClick={() => {
             if (key !== view && canLeave()) {
               setView(key);
+              setCheckedIds(new Set());
+              setBulkResults([]);
               setOffset(0);
               setSelected(null);
               setNotice("");
@@ -269,17 +323,80 @@ export function PostWorkspace({
       {!loading && !rows.length && !error ? (
         <div className="panel text-sm text-muted">No posts in this view. <Link className="inline-flex min-h-11 items-center px-1 align-middle underline" href="/studio?tab=ai">Create content in Studio</Link>.</div>
       ) : null}
+      {rows.length ? (
+        <div className="space-y-3 rounded-xl border border-stroke bg-surface p-3" aria-label="Bulk actions">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox"
+                checked={rows.every((post) => checkedIds.has(post.id))}
+                onChange={(event) => setCheckedIds(event.target.checked
+                  ? new Set(rows.map((post) => post.id)) : new Set())} />
+              Select all on this page
+            </label>
+            <span className="text-sm text-muted" role="status">
+              {checkedIds.size} selected
+            </span>
+            {checkedIds.size ? (
+              <>
+                <button type="button" className="action" disabled={blocked}
+                  onClick={() => void runBulk("approve")}>Approve selected</button>
+                <button type="button" className="action" disabled={blocked}
+                  onClick={() => void runBulk("delete")}>Delete selected</button>
+                <button type="button" className="action" disabled={blocked}
+                  onClick={() => { setCheckedIds(new Set()); setBulkResults([]); }}>Clear</button>
+              </>
+            ) : null}
+          </div>
+          {checkedIds.size ? (
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="min-w-56 flex-1 text-sm">
+                Schedule / reschedule selected to ({zone})
+                <input type="datetime-local" className="field mt-1" value={bulkWhen}
+                  onChange={(event) => setBulkWhen(event.target.value)} />
+              </label>
+              <label className="w-36 text-sm">
+                Stagger (minutes apart)
+                <input type="number" min={0} max={1440} className="field mt-1" value={bulkStagger}
+                  onChange={(event) => setBulkStagger(event.target.value)} />
+              </label>
+              <button type="button" className="action action-primary" disabled={!bulkWhen || blocked}
+                onClick={() => void runBulk("schedule")}>Schedule selected</button>
+            </div>
+          ) : null}
+          {bulkResults.length ? (
+            <ul className="space-y-1 text-sm" aria-label="Bulk action results">
+              {bulkResults.map((result) => (
+                <li key={result.id} className={result.ok ? "text-success" : "text-danger"}>
+                  Post #{result.id}: {result.ok
+                    ? `done${result.post_status ? ` (${result.post_status})` : ""}`
+                    : result.error || "failed"}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
       {rows.length ? <div className="grid gap-3 sm:grid-cols-2">
         {rows.map((post) => (
-          <button className="panel min-w-0 text-left" onClick={() => {
-            if (post.id !== selected?.id && canLeave()) selectPost(post);
-          }} key={post.id} aria-label={"Open post " + post.id}>
-            <span className="status-pill">{post.post_status}{!post.approved && !immutable.has(post.post_status) ? " · approval needed" : ""}</span>
-            <p className="mt-3 line-clamp-3 whitespace-pre-wrap break-words text-sm">{post.content || "Content unavailable"}</p>
-            <p className="mt-3 text-xs text-muted">{context(post)}</p>
-            <p className="mt-1 text-xs text-muted">{formatWhen(post.published_time || post.scheduled_time, zone)}</p>
-            {post.error_message ? <p className="mt-2 line-clamp-2 text-xs text-danger">{post.error_message}</p> : null}
-          </button>
+          <article className="panel min-w-0" key={post.id}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="status-pill">{post.post_status}{!post.approved && !immutable.has(post.post_status) ? " · approval needed" : ""}</span>
+              <label className="flex min-h-11 items-center gap-2 text-sm">
+                <input type="checkbox" checked={checkedIds.has(post.id)}
+                  onChange={() => toggleChecked(post.id)}
+                  aria-label={"Select post " + post.id + " for bulk actions"} />
+                Select
+              </label>
+            </div>
+            <button type="button" className="block w-full min-w-0 text-left" onClick={() => {
+              if (post.id !== selected?.id && canLeave()) selectPost(post);
+            }} aria-label={"Open post " + post.id}>
+              <p className="mt-3 line-clamp-3 whitespace-pre-wrap break-words text-sm">{post.content || "Content unavailable"}</p>
+              <p className="mt-3 text-xs text-muted">{context(post)}</p>
+              <p className="mt-1 text-xs text-muted">{formatWhen(post.published_time || post.scheduled_time, zone)}</p>
+              {post.error_message ? <p className="mt-2 line-clamp-2 text-xs text-danger">{post.error_message}</p> : null}
+            </button>
+          </article>
         ))}
       </div> : null}
       <div className="flex justify-between gap-3">
@@ -337,7 +454,7 @@ export function PostWorkspace({
                     <button className="action" disabled={!schedule || blocked || !text.trim()} onClick={() => {
                       try {
                         const iso = localInputToUtc(schedule, zone);
-                        if (Date.parse(iso) <= Date.now()) throw new Error("Choose a future time.");
+                        assertFutureSchedule(iso);
                         void update({ content: text, scheduled_time: iso, post_status: "scheduled", approved: true });
                       } catch (cause) {
                         setError(cause instanceof Error ? cause.message : "Invalid schedule.");

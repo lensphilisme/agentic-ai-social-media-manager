@@ -11,3 +11,8 @@ class MediaStorage(ABC):
     @abstractmethod
     def put_png(self, *, key: str, png_bytes: bytes) -> str:
         """Store PNG and return a retrievable URL/path."""
+
+    def delete(self, *, key: str) -> None:
+        """Best-effort removal (e.g. a rejected gateway respond must
+        not leave an orphan file). Default: unsupported."""
+        raise NotImplementedError

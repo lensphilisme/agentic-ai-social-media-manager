@@ -8,6 +8,7 @@ through the LangGraph orchestrator + judge gate, never through these routes.
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
+from backend.errors import safe_error_message
 from pydantic import BaseModel, Field
 
 from backend.security.auth import require_admin, require_user
@@ -97,7 +98,7 @@ def x_post(payload: XPostRequest, request: Request) -> dict:
     try:
         return x_mod.post_tweet(payload.text, media_paths=payload.media_paths)
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
+        raise HTTPException(status_code=503, detail=safe_error_message(exc, "Something went wrong on our side. Try again in a moment."))
 
 
 class YouTubeUploadRequest(BaseModel):
@@ -123,7 +124,7 @@ def youtube_upload(payload: YouTubeUploadRequest, request: Request) -> dict:
             privacy=payload.privacy,
         )
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
+        raise HTTPException(status_code=503, detail=safe_error_message(exc, "Something went wrong on our side. Try again in a moment."))
 
 
 class PostizScheduleRequest(BaseModel):
@@ -147,7 +148,7 @@ def postiz_schedule(payload: PostizScheduleRequest, request: Request) -> dict:
             draft=payload.draft,
         )
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
+        raise HTTPException(status_code=503, detail=safe_error_message(exc, "Something went wrong on our side. Try again in a moment."))
 
 
 class TikTokResearchRequest(BaseModel):
@@ -164,4 +165,4 @@ def tiktok_research(payload: TikTokResearchRequest, request: Request) -> dict:
     try:
         return tt_mod.search_hashtag(payload.hashtag, count=payload.count)
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
+        raise HTTPException(status_code=503, detail=safe_error_message(exc, "Something went wrong on our side. Try again in a moment."))
