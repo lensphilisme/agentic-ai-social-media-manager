@@ -7,7 +7,7 @@ from botocore.config import Config
 
 from config.settings import settings
 
-from backend.media_engine.storage.base import MediaStorage
+from backend.media_engine.storage.base import MediaStorage, sanitize_key
 
 
 @dataclass(frozen=True)
@@ -33,7 +33,7 @@ class S3MediaStorage(MediaStorage):
         )
 
     def put_bytes(self, *, key: str, data: bytes, content_type: str) -> str:
-        safe = key.replace("\\", "/").lstrip("/").replace("..", "_")
+        safe = sanitize_key(key)
         ct = (content_type or "application/octet-stream").split(";", 1)[0].strip() or "application/octet-stream"
         self._client.put_object(
             Bucket=self._cfg.bucket,
@@ -47,8 +47,46 @@ class S3MediaStorage(MediaStorage):
     def put_png(self, *, key: str, png_bytes: bytes) -> str:
         return self.put_bytes(key=key, data=png_bytes, content_type="image/png")
 
+    def get_bytes(self, *, key: str) -> tuple[bytes, str] | None:
+        try:
+            obj = self._client.get_object(Bucket=self._cfg.bucket, Key=sanitize_key(key))
+        except Exception:
+            return None
+        stream = obj["Body"]
+        try:
+            return stream.read(), obj.get("ContentType") or "application/octet-stream"
+        finally:
+            stream.close()
+
+    def stat(self, *, key: str) -> tuple[int, str] | None:
+        try:
+            obj = self._client.head_object(Bucket=self._cfg.bucket, Key=sanitize_key(key))
+        except Exception:
+            return None
+        return int(obj.get("ContentLength", 0)), obj.get("ContentType") or "application/octet-stream"
+
+    def get_range(self, *, key: str, start: int, end: int | None) -> tuple[bytes, str, int] | None:
+        found_stat = self.stat(key=key)
+        if found_stat is None:
+            return None
+        total, mime = found_stat
+        if start >= total:
+            return b"", mime, total
+        stop = total - 1 if end is None else min(end, total - 1)
+        try:
+            obj = self._client.get_object(
+                Bucket=self._cfg.bucket, Key=sanitize_key(key), Range=f"bytes={start}-{stop}"
+            )
+        except Exception:
+            return None
+        stream = obj["Body"]
+        try:
+            return stream.read(), obj.get("ContentType") or mime, total
+        finally:
+            stream.close()
+
     def delete(self, *, key: str) -> None:
-        safe = key.replace("\\", "/").lstrip("/").replace("..", "_")
+        safe = sanitize_key(key)
         self._client.delete_object(Bucket=self._cfg.bucket, Key=safe)
 
 

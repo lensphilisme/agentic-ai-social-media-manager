@@ -18,8 +18,7 @@ from backend.media_engine.providers.gemini_imagen import ImagenProvider
 from backend.media_engine.providers.stability_v2beta import StabilityV2BetaConfig, StabilityV2BetaProvider, resolve_optional_image
 from backend.media_engine.providers.renderer import PillowRenderer
 from backend.media_engine.providers.stable_diffusion import StableDiffusionA1111Provider
-from backend.media_engine.storage.local import LocalMediaStorage
-from backend.media_engine.storage.s3 import build_s3_storage_from_settings
+from backend.media_engine.storage import get_media_storage
 from backend.models.media_asset import MediaAsset
 from backend.db.session import SessionLocal
 
@@ -83,10 +82,7 @@ class MediaGenerationEngine:
     """
 
     def __init__(self) -> None:
-        if (settings.media_storage or "local").lower() == "s3":
-            self._storage = build_s3_storage_from_settings()
-        else:
-            self._storage = LocalMediaStorage()
+        self._storage = get_media_storage()
 
         self._renderer = PillowRenderer()
 

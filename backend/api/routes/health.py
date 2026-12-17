@@ -31,4 +31,17 @@ def health(response: Response) -> dict:
     ready = db_ok and broker_ok
     if not ready:
         response.status_code = 503
-    return {"status": "ok" if ready else "unavailable", "db_ok": db_ok, "broker_ok": broker_ok}
+    # Configuration warnings never fail health: e.g. Instagram video
+    # cross-posting enabled but no PUBLIC_BASE_URL/RENDER_EXTERNAL_URL
+    # to build signed media URLs from.
+    warnings: list[str] = []
+    try:
+        from backend.security.signed_media import public_base_url_warning
+
+        warning = public_base_url_warning()
+        if warning:
+            warnings.append(warning)
+    except Exception:
+        pass
+    return {"status": "ok" if ready else "unavailable", "db_ok": db_ok,
+            "broker_ok": broker_ok, "warnings": warnings}

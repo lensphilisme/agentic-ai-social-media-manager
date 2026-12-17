@@ -568,14 +568,62 @@ def ai_rewrite_carousel_text(
     return {"heading": new_heading, "body": str(out.get("body") or "").strip()[:280]}
 
 
+def _assert_draft_media_present(post: Post) -> None:
+    """Fail clearly when a saved carousel draft's slide file is gone.
+
+    Carousel slides are saved as
+    ``/media-files/...`` URLs; if the underlying file did not survive
+    (ephemeral disk, redeploy before durable ingest), queueing the
+    draft would only fail later at publish with dead media. Check
+    every saved URL against the media stores up front — remote
+    ``https://`` media is left to the publish path. Raises 400 and
+    nothing is claimed, queued or scheduled.
+    """
+    from pathlib import Path
+
+    from backend.security.media import private_key, stat_media
+
+    urls = [str(u) for u in (post.media_urls or []) if u]
+    if not urls and post.media_url:
+        urls = [str(post.media_url)]
+    for url in urls:
+        if url.startswith(("https://", "http://")):
+            continue
+        present = False
+        try:
+            key = private_key(url)
+            if key is not None:
+                stat_media(key)
+                present = True
+            else:
+                present = Path(url).is_file()
+        except HTTPException:
+            present = False
+        if not present:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Draft post {post.id} has a missing media file on "
+                    "the server (it did not survive a redeploy) — "
+                    "re-create or re-save the draft, then publish again. "
+                    "Nothing was published or scheduled."
+                ),
+            )
+
+
 def publish_draft_posts(
     db: Session, *, agent: Agent, post_ids: list[int],
     publish_now: bool, scheduled_time: datetime | None,
+    expected_content_type: str | None = None,
 ) -> list[Post]:
     """Publish/schedule saved draft posts exactly as saved — no regeneration.
 
-    Only this agent's carousel drafts (or scheduled posts being moved) are
+    Only this agent's drafts (or scheduled posts being moved) are
     accepted; anything already published/queued is a 409, never re-sent.
+    ``expected_content_type`` pins the flow (carousel vs screenshot
+    repost) so one surface cannot publish another's drafts. The media
+    on the draft row is the exact media that was previewed — nothing
+    is re-captured or re-rendered here.
     """
     if publish_now and scheduled_time is not None:
         raise HTTPException(status_code=400, detail="Choose either publish now or a scheduled time, not both")
@@ -589,23 +637,50 @@ def publish_draft_posts(
         post = db.get(Post, post_id)
         if post is None or post.agent_id != agent.id:
             raise HTTPException(status_code=404, detail=f"Draft post {post_id} not found")
+        if expected_content_type and post.content_type != expected_content_type:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Post {post_id} is a {post.content_type}, not a {expected_content_type} draft",
+            )
         if post.post_status not in ("draft", "scheduled") or post.platform_post_id:
             raise HTTPException(
                 status_code=409,
                 detail=f"Post {post_id} is {post.post_status} — only a saved draft can be published this way",
             )
         if not (post.media_urls or []):
-            raise HTTPException(status_code=400, detail=f"Draft post {post_id} has no rendered slides — save it again")
+            raise HTTPException(status_code=400, detail=f"Draft post {post_id} has no saved media — save it again")
+        # Carousel slides are the saved-media risk here; other draft
+        # types keep their existing publish-path handling.
+        if post.content_type == "carousel":
+            _assert_draft_media_present(post)
         posts.append(post)
     if not posts:
         raise HTTPException(status_code=400, detail="No draft posts given")
+    # Claim each row on the exact state validated above: a concurrent
+    # publish/schedule of the same draft must not both dispatch (the
+    # publish CAS would stop a double-send, but a schedule-vs-publish
+    # race could still overwrite the winner). All-or-nothing.
     for post in posts:
-        post.approved = True
-        post.approved_at = datetime.now(timezone.utc)
-        post.scheduled_time = None if publish_now else scheduled_time
-        post.post_status = "queued" if publish_now else "scheduled"
-        post.error_message = None
+        claimed = db.query(Post).filter(
+            Post.id == post.id, Post.agent_id == agent.id,
+            Post.post_status == post.post_status,
+            Post.platform_post_id.is_(None),
+        ).update({
+            Post.approved: True,
+            Post.approved_at: datetime.now(timezone.utc),
+            Post.scheduled_time: None if publish_now else scheduled_time,
+            Post.post_status: "queued" if publish_now else "scheduled",
+            Post.error_message: None,
+        }, synchronize_session=False)
+        if not claimed:
+            db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail=f"Post {post.id} changed while publishing — refresh before retrying",
+            )
     db.commit()
+    for post in posts:
+        db.expire(post)
     if publish_now:
         for post in posts:
             dispatch_post(post.id)

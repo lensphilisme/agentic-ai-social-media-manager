@@ -94,6 +94,7 @@ def _page_data(page: Page) -> PageResponse:
         page_name=page.page_name,
         instagram_id=getattr(page, "instagram_id", None),
         instagram_username=getattr(page, "instagram_username", None),
+        credential_issue_at=getattr(page, "credential_issue_at", None),
     )
 
 

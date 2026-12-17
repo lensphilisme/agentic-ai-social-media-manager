@@ -43,21 +43,41 @@ def _stamp_video_post(
 ) -> Post:
     """Create the draft Post a rendered video is stamped onto (P3 fix a).
 
-    The Post carries the agent, the page, the rendered media path, and
+    The Post carries the agent, the page, the rendered media, and
     the caption ``template_key`` used for the burn; when ``ab_test_id``
     is given it is stamped too, so ``sync_ab_results_from_analytics``
     can pick the Post up once real Analytics exist for it. The Post is
     a DRAFT (``post_status="draft"``, not approved): rendering a video
     never publishes anything — publishing stays a separate, explicit
     step. Callers validate the page / test up front, before rendering.
+
+    Durable media: renderers return an absolute path on ephemeral disk
+    (``video_generate/...``), which Facebook treats as a ``file_url``,
+    Instagram cannot sign, and a redeploy deletes. Ingest through the
+    same helper the autonomous wire uses
+    (``orchestrator.motion_video.store_rendered_video`` ->
+    ``agent_<id>/motion_video/...`` -> ``/media-files/...``, owner
+    resolved from the agent row) BEFORE creating the Post, so a
+    missing file or a storage-cap rejection raises a clear error and
+    no draft with dead media is ever created.
     """
+    from backend.orchestrator.motion_video import store_rendered_video
+
+    value = str(video_path or "").strip()
+    if not value.startswith(("/media-files/", "https://")) \
+            and not Path(value).is_file():
+        raise RuntimeError(
+            "Rendered video file is missing on the server — "
+            "no draft post was created. Generate the video again."
+        )
+    media_url = store_rendered_video(agent, "video", template_key, value)
     post = Post(
         agent_id=agent.id,
         page_id=int(page_id),
         content=(content or "").strip() or "(AI video)",
         content_type="video",
-        media_url=video_path,
-        media_urls=[video_path],
+        media_url=media_url,
+        media_urls=[media_url],
         template_key=template_key,
         ab_test_id=ab_test_id,
         post_status="draft",
@@ -254,7 +274,10 @@ def _generate_moneyprinter_video(
         "narration": narration,
         "duration_seconds": result["duration_seconds"],
         "audio_path": str(audio_path),
-        "video_path": result["video_path"],
+        # Stamped -> durable /media-files/ path (job preview plays it);
+        # unstamped -> the local artefact path, as before.
+        "video_path": post.media_url if post else result["video_path"],
+        "media_url": post.media_url if post else None,
         "ass_path": result["ass_path"],
         "report_path": result["report_path"],
         "report": result["report"],
@@ -353,7 +376,8 @@ def _generate_ai_provider_video(
         "narration": narration,
         "duration_seconds": round(duration, 2),
         "audio_path": str(audio_path),
-        "video_path": str(final_path),
+        "video_path": post.media_url if post else str(final_path),
+        "media_url": post.media_url if post else None,
         "clip_count": chained["clip_count"],
         "clips": chained["clips"],
         "total_video_seconds": chained["total_seconds"],
@@ -445,9 +469,12 @@ def generate_ai_video(
     With no ``page_id`` the render stays a local artefact exactly as
     before and no Post is created. ``ab_test_id`` without ``page_id``,
     an unknown page, or an unknown test raises ValueError BEFORE any
-    rendering starts. The file-path return shape is unchanged; the
-    stamped fields (``post_id`` / ``template_key`` / ``ab_test_id``)
-    are added alongside it. ``db`` is an optional session to create
+    rendering starts. When stamped, the rendered file is first
+    ingested into durable media storage and ``video_path`` /
+    ``media_url`` carry the ``/media-files/...`` path (never the
+    ephemeral absolute disk path); unstamped, ``video_path`` is the
+    local artefact path and ``media_url`` is None. The stamped fields
+    (``post_id`` / ``template_key`` / ``ab_test_id``) ride alongside. ``db`` is an optional session to create
     the Post in (the manual route passes its own); otherwise a fresh
     session is opened for the stamp only.
 
@@ -651,7 +678,8 @@ def generate_ai_video(
         "narration": narration,
         "duration_seconds": round(duration, 2),
         "audio_path": str(audio_path),
-        "video_path": str(final_path),
+        "video_path": post.media_url if post else str(final_path),
+        "media_url": post.media_url if post else None,
         "judge": judge,
         "publishable": bool(judge["passed"]),
         "post_id": post.id if post else None,

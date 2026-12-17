@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 from backend.api.routes.posts import post_response  # reuse the Post serializer
 from backend.db.session import get_db
 from backend.manual import service as manual
-from backend.media_engine.storage.local import LocalMediaStorage
+from backend.media_engine.storage import get_media_storage
 from backend.models.agent import Agent
 from backend.orchestrator.ab_select import record_post_template
 from backend.security.auth import require_user
@@ -218,6 +218,14 @@ class CarouselPublishDraftRequest(BaseModel):
     _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
 
 
+class ShortsDraftRequest(BaseModel):
+    """One long-to-shorts clip -> one draft post (item 3)."""
+    agent_id: int
+    page_id: int
+    clip_index: int = Field(ge=1, le=100)
+    caption: str | None = Field(default=None, max_length=2200)
+
+
 class CarouselDraftUpdate(BaseModel):
     slides: list[CarouselSlideIn]
     caption: str | None = None
@@ -258,11 +266,18 @@ def _render_template_media(agent: Agent, user_id: int, template_id: str, text: s
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
-    storage = LocalMediaStorage()
-    return storage.put_png(
-        key=f"manual_uploads/user_{user_id}/{uuid.uuid4().hex[:12]}-{template_id}.png",
-        png_bytes=result.png_bytes,
-    )
+    storage = get_media_storage()
+    try:
+        return storage.put_png(
+            key=f"manual_uploads/user_{user_id}/{uuid.uuid4().hex[:12]}-{template_id}.png",
+            png_bytes=result.png_bytes,
+        )
+    except RuntimeError as exc:
+        # Durable-storage cap/quota: clear 413/507, not a bare 500
+        # (same mapping as the upload route).
+        raise HTTPException(
+            status_code=getattr(exc, "status_code", 500), detail=str(exc)
+        ) from exc
 
 
 def _resolve_manual_media(agent: Agent, user_id: int, payload: ManualPostRequest) -> tuple[str | None, str]:
@@ -437,6 +452,26 @@ def manual_screenshot_repost(payload: ScreenshotRepostRequest, request: Request,
     }
 
 
+@router.post("/screenshot-repost/publish-draft")
+def manual_screenshot_publish_draft(payload: CarouselPublishDraftRequest, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Publish/schedule the exact previewed screenshot draft(s).
+
+    The preview step already captured once and saved draft posts carrying
+    that capture; this publishes those rows as-is — no re-capture, no
+    regeneration, no duplicate draft left behind (item 1).
+    """
+    user = require_user(request)
+    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    if not payload.publish_now and payload.scheduled_time is None:
+        raise HTTPException(status_code=400, detail="Choose publish now or a scheduled time")
+    posts = manual.publish_draft_posts(
+        db, agent=agent, post_ids=payload.post_ids,
+        publish_now=payload.publish_now, scheduled_time=payload.scheduled_time,
+        expected_content_type="screenshot_repost",
+    )
+    return {"ok": True, "posts": [post_response(p).model_dump(mode="json") for p in posts]}
+
+
 # ---------------------------------------------------------------------------
 # 3 + 6. Paste a link / type a prompt → AI video (script → voice → edit)
 # ---------------------------------------------------------------------------
@@ -499,6 +534,25 @@ def manual_ai_video(payload: AiVideoRequest, request: Request, db: Session = Dep
 # pending/running until the worker finishes it.
 # ---------------------------------------------------------------------------
 
+# A pending/running job untouched this long is interrupted (worker died /
+# deploy restarted it): renders run 15-30 min, so 45 min of silence is dead.
+AI_VIDEO_INTERRUPTED_AFTER_S = 45 * 60
+
+
+def _ai_video_job_interrupted(job, *, now=None) -> bool:
+    from datetime import timedelta, timezone
+
+    if job.status not in ("pending", "running"):
+        return False
+    updated = job.updated_at or job.created_at
+    if updated is None:
+        return False
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    return now - updated > timedelta(seconds=AI_VIDEO_INTERRUPTED_AFTER_S)
+
+
 def _ai_video_job_payload(job) -> dict:
     result = None
     if job.result_json:
@@ -506,18 +560,38 @@ def _ai_video_job_payload(job) -> dict:
             result = json.loads(job.result_json)
         except ValueError:
             result = None
+    interrupted = _ai_video_job_interrupted(job)
+    # Preview must use the durable /media-files/ path when one exists:
+    # older job rows carry the ephemeral absolute disk path (unplayable
+    # in the Studio, dead after a redeploy) while the stored result
+    # may already hold the durable media_url.
+    _candidates = [job.video_path, (result or {}).get("media_url"),
+                   (result or {}).get("video_path")]
+    video_path = next(
+        (c for c in _candidates
+         if isinstance(c, str) and c.startswith(("/media-files/", "https://"))),
+        job.video_path or (result or {}).get("video_path"),
+    )
     return {
         "job_id": job.id,
+        "agent_id": job.agent_id,
         "status": job.status,
         "state": job.status,
         "progress": job.progress,
         "provider": job.provider,
         "video_template": job.video_template,
-        "video_path": job.video_path,
+        "video_path": video_path,
         "post_id": job.post_id,
         "estimated_cost_usd": job.estimated_cost_usd,
         "error": job.error,
         "result": result,
+        # CTA contract for the Studio (item 2): Resume only when the job
+        # can actually be re-run, Preview only with a finished video.
+        "interrupted": interrupted,
+        "can_resume": job.status == "failed" or interrupted,
+        "can_preview": job.status == "done" and bool(video_path),
+        "created_at": job.created_at.isoformat() if job.created_at else None,
+        "updated_at": job.updated_at.isoformat() if job.updated_at else None,
     }
 
 
@@ -617,6 +691,96 @@ def manual_ai_video_job_status(job_id: int, request: Request, db: Session = Depe
     return {"ok": True, **_ai_video_job_payload(job)}
 
 
+@router.get("/ai-video/jobs")
+def manual_ai_video_job_list(request: Request, agent_id: int | None = None,
+                             limit: int = 20, db: Session = Depends(get_db)) -> dict:
+    """The user's recent AI-video jobs, newest first (item 2).
+
+    Lets the Studio re-show Resume/Preview CTAs after a reload instead of
+    losing the job when the polling tab closes. Own jobs only.
+    """
+    from backend.models.ai_video_job import AiVideoJob
+
+    user = require_user(request)
+    query = db.query(AiVideoJob).filter(AiVideoJob.user_id == user.id)
+    if agent_id is not None:
+        manual.get_owned_agent(db, agent_id, user.id)
+        query = query.filter(AiVideoJob.agent_id == agent_id)
+    jobs = query.order_by(AiVideoJob.id.desc()).limit(max(1, min(int(limit), 100))).all()
+    return {"ok": True, "jobs": [_ai_video_job_payload(j) for j in jobs]}
+
+
+@router.post("/ai-video/jobs/{job_id}/resume", status_code=202)
+def manual_ai_video_job_resume(job_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Re-run a failed/interrupted AI-video job from its saved request.
+
+    Same job row, same request_json — the user does not retype the prompt.
+    A running (not interrupted) or done job is a 409, never double-run.
+    Quota/concurrency are charged like a fresh enqueue: a resume is a
+    real new render.
+    """
+    from backend.models.ai_video_job import AiVideoJob
+    from backend.security.quotas import check_generation_concurrency, reserve_generation
+    from backend.workers.ai_video_tasks import ai_video_task
+
+    user = require_user(request)
+    job = db.get(AiVideoJob, job_id)
+    if job is None or job.user_id != user.id:
+        raise HTTPException(status_code=404, detail="AI video job not found")
+    if not (job.status == "failed" or _ai_video_job_interrupted(job)):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Job {job_id} is {job.status} — only a failed or interrupted job can be resumed",
+        )
+    # Interrupted rows are dead, not active work — they must not block
+    # their own (or another job's) resume.
+    active = sum(
+        1 for other in db.query(AiVideoJob).filter(
+            AiVideoJob.user_id == user.id,
+            AiVideoJob.status.in_(["pending", "running"]),
+            AiVideoJob.id != job.id,
+        ).all()
+        if not _ai_video_job_interrupted(other)
+    )
+    check_generation_concurrency(active)
+    # Claim atomically on the exact row state observed: two
+    # concurrent resumes must not both charge quota and double-run
+    # the render. The loser gets a 409; quota is charged only by
+    # the winner, and a quota rejection releases the claim.
+    old_status, old_error, old_updated = job.status, job.error, job.updated_at
+    claimed = db.query(AiVideoJob).filter(
+        AiVideoJob.id == job.id, AiVideoJob.user_id == user.id,
+        AiVideoJob.status == old_status,
+        AiVideoJob.updated_at == old_updated,
+    ).update(
+        {AiVideoJob.status: "pending", AiVideoJob.progress: 0,
+         AiVideoJob.error: None,
+         AiVideoJob.updated_at: datetime.now(timezone.utc)},
+        synchronize_session=False,
+    )
+    db.commit()
+    if not claimed:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Job {job_id} changed while resuming — refresh before retrying",
+        )
+    try:
+        reserve_generation(user.id, "image")
+    except Exception:
+        db.query(AiVideoJob).filter(
+            AiVideoJob.id == job.id, AiVideoJob.status == "pending",
+        ).update(
+            {AiVideoJob.status: old_status, AiVideoJob.error: old_error},
+            synchronize_session=False,
+        )
+        db.commit()
+        raise
+    db.expire(job)
+    ai_video_task.delay(job.id)
+    db.refresh(job)  # eager mode already finished it inline
+    return {"ok": True, **_ai_video_job_payload(job)}
+
+
 # ---------------------------------------------------------------------------
 # 4. Long video → shorts (existing pipeline, enqueued as a Celery task)
 # ---------------------------------------------------------------------------
@@ -660,6 +824,42 @@ def manual_long_to_shorts_status(task_id: str, request: Request, db: Session = D
     # Ownership first: another user's task id is a 404, never a result.
     job = owned_long_to_shorts_job(db, task_id=task_id, user_id=user.id)
     return sync_long_to_shorts_status(db, job)
+
+
+@router.post("/long-to-shorts/{task_id}/draft")
+def manual_long_to_shorts_draft(task_id: str, payload: ShortsDraftRequest,
+                                request: Request, db: Session = Depends(get_db)) -> dict:
+    """Turn one finished clip into a draft post in one action (item 3).
+
+    Ownership-scoped end to end: the job row must be the caller's, the
+    agent/page must be theirs, and the clip file must live under their
+    own ``video_pipeline/user_<id>/`` media dir. The draft carries the
+    clip as its media; nothing publishes.
+    """
+    from backend.video_pipeline.job_tracking import (
+        clip_to_draft_post,
+        owned_long_to_shorts_job,
+        sync_long_to_shorts_status,
+    )
+
+    user = require_user(request)
+    job = owned_long_to_shorts_job(db, task_id=task_id, user_id=user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    pages = manual.validate_page_selection(db, agent, [payload.page_id], user.id)
+    status = sync_long_to_shorts_status(db, job)
+    result = status.get("result") or (job.result if isinstance(job.result, dict) else None) or {}
+    clips = result.get("clips") or []
+    clip = next((c for c in clips if isinstance(c, dict) and c.get("index") == payload.clip_index), None)
+    if clip is None:
+        raise HTTPException(status_code=404, detail=f"Clip {payload.clip_index} not found — the job may not be finished")
+    if not clip.get("path"):
+        raise HTTPException(status_code=400, detail=f"Clip {payload.clip_index} failed to render and cannot become a draft")
+    post = clip_to_draft_post(
+        db, user_id=user.id, agent=agent, page=pages[0],
+        clip=clip, caption=payload.caption,
+        topic=(job.payload or {}).get("topic") if isinstance(job.payload, dict) else None,
+    )
+    return {"ok": True, "post": post_response(post).model_dump(mode="json")}
 
 
 # ---------------------------------------------------------------------------
@@ -939,12 +1139,18 @@ async def manual_upload(request: Request, file: UploadFile = File(...)) -> dict:
         raise HTTPException(status_code=413, detail="Uploaded file exceeds the 16 MB cap")
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
-    storage = LocalMediaStorage()
+    storage = get_media_storage()
     content_type = "video/mp4" if suffix in {".mp4", ".mov", ".webm"} else f"image/{suffix.lstrip('.')}"
-    url = storage.put_bytes(
-        key=f"manual_uploads/user_{user.id}/{uuid.uuid4().hex[:12]}-{filename}",
-        data=data,
-        content_type=content_type,
-    )
+    try:
+        url = storage.put_bytes(
+            key=f"manual_uploads/user_{user.id}/{uuid.uuid4().hex[:12]}-{filename}",
+            data=data,
+            content_type=content_type,
+        )
+    except RuntimeError as exc:
+        # e.g. DB media quota cap: clear 413/507, not 500.
+        raise HTTPException(
+            status_code=getattr(exc, "status_code", 500), detail=str(exc)
+        ) from exc
     return {"ok": True, "url": url, "filename": filename, "content_type": content_type, "size": len(data)}
 

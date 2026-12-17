@@ -225,6 +225,23 @@ def _generation_slots_used(raw: object) -> int:
     return 0
 
 
+def _renders_used(raw: object) -> int:
+    """Motion/video renders a scheduler/agent-cycle result started."""
+    if not isinstance(raw, dict):
+        return 0
+    ensured = raw.get("ensured")
+    if isinstance(ensured, dict) and isinstance(ensured.get("renders_used"), int):
+        return ensured["renders_used"]
+    state = raw.get("state")
+    if isinstance(state, dict):
+        generation = state.get("generation")
+        if isinstance(generation, dict) and isinstance(
+            generation.get("renders_used"), int
+        ):
+            return generation["renders_used"]
+    return 0
+
+
 def _run_tick_work() -> dict:
     """The work beat would do, composed from the same task functions.
 
@@ -248,17 +265,26 @@ def _run_tick_work() -> dict:
 
     # 2) Bounded optional work.
     _run_optional("jobs_recover", jobs_recover, results, deadline)
+    # Item 4: bounded carousel orphan-draft cleanup (dry-run count logged).
+    from backend.manual.carousel_cleanup import cleanup_orphan_carousel_drafts_tick
+
+    _run_optional("carousel_orphan_cleanup", cleanup_orphan_carousel_drafts_tick, results, deadline)
     scheduler_raw = _run_optional(
         "scheduler",
         lambda: tasks.scheduler_tick(
             max_generation_slots=slot_cap,
             deadline_monotonic=deadline,
             publish_first=False,  # just published above
+            # One motion/video render per tick across all phases
+            # (motion_video.MAX_RENDERS_PER_TICK); agent cycles below
+            # only get what the scheduler did not use.
+            max_renders=1,
         ),
         results,
         deadline,
     )
     slots_used = _generation_slots_used(scheduler_raw)
+    renders_used = _renders_used(scheduler_raw)
 
     # 3) Posts that became due while the scheduler generated.
     results["publish_due_after_scheduler"] = _publish_due_phase()
@@ -269,15 +295,18 @@ def _run_tick_work() -> dict:
         cycles: dict = {}
         for agent_id in agent_ids:
             remaining = max(0, slot_cap - slots_used)
+            renders_remaining = max(0, 1 - renders_used)
             raw = _run_optional(
                 f"agent_{agent_id}",
-                lambda aid=agent_id, rem=remaining: tasks.run_agent_cycle(
-                    aid, max_generation_slots=rem, deadline_monotonic=deadline
+                lambda aid=agent_id, rem=remaining, rrem=renders_remaining: tasks.run_agent_cycle(
+                    aid, max_generation_slots=rem, deadline_monotonic=deadline,
+                    max_renders=rrem,
                 ),
                 cycles,
                 deadline,
             )
             slots_used += _generation_slots_used(raw)
+            renders_used += _renders_used(raw)
         results["agent_cycles"] = cycles
         if agent_ids:
             results["publish_due_after_agents"] = _publish_due_phase()
@@ -292,6 +321,7 @@ def _run_tick_work() -> dict:
         results["engagement"] = engagement
         _run_optional("analytics", tasks.analytics_tick, results, deadline)
     results["generation_slots_used"] = slots_used
+    results["renders_used"] = renders_used
     return results
 
 

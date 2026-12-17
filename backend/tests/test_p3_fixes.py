@@ -183,8 +183,14 @@ class VideoStampingTests(unittest.TestCase):
 
     def test_classic_render_creates_stamped_post(self):
         result = self._render(template_key="bold_pop", page_id=1, ab_test_id=1)
-        # File-path return shape is unchanged.
-        self.assertTrue(Path(result["video_path"]).is_file(), result)
+        # Stamped renders are ingested into durable storage: video_path
+        # is the /media-files/ path, not the ephemeral disk path.
+        self.assertTrue(
+            result["video_path"].startswith("/media-files/agent_1/motion_video/"),
+            result)
+        self.assertEqual(result["media_url"], result["video_path"])
+        stored = Path(settings.media_local_dir) / result["video_path"][len("/media-files/"):]
+        self.assertTrue(stored.is_file(), result)
         self.assertTrue(Path(result["audio_path"]).is_file())
         self.assertIn("job_id", result)
         # ...with the stamped fields alongside it.
@@ -209,7 +215,11 @@ class VideoStampingTests(unittest.TestCase):
         result = self._render(
             template_key="karaoke_fill", render_style="moneyprinter",
             page_id=1, ab_test_id=1)
-        self.assertTrue(Path(result["video_path"]).is_file(), result)
+        self.assertTrue(
+            result["video_path"].startswith("/media-files/agent_1/motion_video/"),
+            result)
+        stored = Path(settings.media_local_dir) / result["video_path"][len("/media-files/"):]
+        self.assertTrue(stored.is_file(), result)
         self.assertEqual(result["render_style"], "moneyprinter")
         self.assertIsNotNone(result["post_id"])
         self.assertEqual(result["template_key"], "karaoke_fill")

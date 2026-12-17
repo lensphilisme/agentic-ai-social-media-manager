@@ -20,7 +20,7 @@ first uploaded to the Facebook Page as unpublished photos and the
 resulting CDN ``images[].source`` URL (public, JPEG) is handed to
 Instagram. Local videos use a short-lived signed public URL
 (``backend/security/signed_media.py``) and fail with a clear, recorded
-error when ``PUBLIC_BASE_URL`` is not configured.
+error when neither ``PUBLIC_BASE_URL`` nor ``RENDER_EXTERNAL_URL`` is available.
 """
 from __future__ import annotations
 
@@ -234,7 +234,8 @@ class InstagramClient:
                 return signed
             raise InstagramPublishError(
                 "Instagram cannot fetch this video yet: set PUBLIC_BASE_URL to the "
-                "backend's public URL so a signed media link can be shared"
+                "backend's public URL (on Render: https://agentic-ai-backend-nffo.onrender.com) "
+                "so a signed media link can be shared"
             )
         raise InstagramPublishError(f"Media URL cannot be cross-posted to Instagram: {url[:120]}")
 

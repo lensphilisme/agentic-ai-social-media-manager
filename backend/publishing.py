@@ -232,6 +232,14 @@ def publish_prepared_post(post_id: int) -> dict:
             except Exception:
                 logger.exception("Cross-post media render failed for post %s", post_id)
                 if crosspost_instagram:
+                    # Persist the failure like the publish path does, so
+                    # the notifications centre can surface it (item 6) —
+                    # previously this only landed in error_message.
+                    post.instagram_status = "failed"
+                    crosspost["instagram"] = {
+                        "ok": False,
+                        "error": "could not render an image for the text post",
+                    }
                     failures.append("Instagram cross-post failed: could not render an image for the text post")
 
         if crosspost_instagram and media_urls:

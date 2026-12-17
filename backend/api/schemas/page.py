@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 
 
@@ -19,6 +21,9 @@ class PageResponse(BaseModel):
     page_name: str | None = None
     instagram_id: str | None = None
     instagram_username: str | None = None
+    # Set when Facebook last rejected this Page's access token; null means
+    # no known problem. Lets the Pages screen show health + reconnect.
+    credential_issue_at: datetime | None = None
 
 
 class FacebookDiscoverRequest(BaseModel):

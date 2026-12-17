@@ -46,6 +46,7 @@ class AgentCycleState(TypedDict, total=False):
     # Cron-tick bounds forwarded to ensure_scheduled_queue.
     max_generation_slots: int | None
     deadline_monotonic: float | None
+    max_renders: int | None
     dispatch: dict[str, Any]
     adjustments: dict[str, Any]
 

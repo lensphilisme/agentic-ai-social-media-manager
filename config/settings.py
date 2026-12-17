@@ -34,7 +34,27 @@ class Settings(BaseSettings):
     environment: str = "local"
     api_host: str = "0.0.0.0"
     api_port: int = 8000
-    public_base_url: str | None = None  # e.g. https://your-domain.com (used to build public media URLs)
+    # Backend's public origin, used to build signed media URLs Instagram
+    # can fetch. On Render set PUBLIC_BASE_URL=https://agentic-ai-backend-nffo.onrender.com
+    # (see docs/DEPLOYMENT.md). When unset, RENDER_EXTERNAL_URL (injected by
+    # Render automatically) is used as a fallback.
+    public_base_url: str | None = None
+    render_external_url: str | None = None  # RENDER_EXTERNAL_URL, set by Render
+
+    def resolved_public_base_url(self) -> str | None:
+        """PUBLIC_BASE_URL -> RENDER_EXTERNAL_URL fallback chain.
+
+        Returns a validated http(s) origin without a trailing slash, or
+        None when neither is usable. Read dynamically so tests/operators
+        patching either attribute see the effect immediately.
+        """
+        from urllib.parse import urlsplit
+
+        for value in (self.public_base_url, self.render_external_url):
+            candidate = (value or "").strip().rstrip("/")
+            if candidate and urlsplit(candidate).scheme in {"http", "https"} and urlsplit(candidate).netloc:
+                return candidate
+        return None
 
     # Storage
     database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/agentic"
@@ -132,9 +152,19 @@ class Settings(BaseSettings):
     # Example: "gpt-image-1,gpt-image-1-mini,dall-e-3"
     openai_image_model_fallbacks: str = "gpt-image-1,gpt-image-1-mini,dall-e-3"
 
-    # Media storage (Module 4)
-    media_storage: str = "local"  # local|s3
+    # Media storage. auto (default): s3 when S3 creds are fully configured,
+    # else db (Postgres bytea) in production on Postgres, else local disk.
+    # Explicit: MEDIA_STORAGE=db|local|s3. "db" is the free-tier durable
+    # default on Render+Neon: the web service disk is ephemeral, Neon is not.
+    media_storage: str = "auto"  # auto|db|local|s3
     media_local_dir: str = "media"
+    # DB blob caps (MEDIA_STORAGE=db). Neon free is ~0.5 GB total including
+    # app data, so defaults leave headroom: 32 MiB/file, 350 MiB all media,
+    # 175 MiB per owner. Writes past a cap fail with a clear error; nothing
+    # is silently dropped or evicted.
+    media_db_max_file_bytes: int = 32 * 1024 * 1024
+    media_db_max_total_bytes: int = 350 * 1024 * 1024
+    media_db_max_owner_bytes: int = 175 * 1024 * 1024
 
     # S3-compatible settings (optional; required if media_storage=s3)
     s3_endpoint_url: str | None = None

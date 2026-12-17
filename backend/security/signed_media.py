@@ -5,21 +5,36 @@ URL; our media store is private and owner-checked. A signed URL grants
 read access to exactly one file until it expires — the HMAC covers the
 file key and expiry, so links cannot be altered to reach other files.
 
-Requires ``PUBLIC_BASE_URL`` (the backend's public origin) to build the
-absolute URL; without it ``signed_media_url`` returns None and callers
-surface a clear configuration error instead of a broken link.
+The absolute URL is built from ``PUBLIC_BASE_URL`` (the backend's
+public origin), falling back to ``RENDER_EXTERNAL_URL`` which Render
+injects automatically — so on Render this works with no extra setup,
+and setting ``PUBLIC_BASE_URL=https://agentic-ai-backend-nffo.onrender.com``
+explicitly is still recommended (custom domains, clarity). Without
+either, ``signed_media_url`` returns None and callers surface a clear
+configuration error instead of a broken link; /health and startup log
+a warning when Instagram cross-posting is enabled in that state.
 """
 from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import time
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 from config.settings import settings
 from backend.security.media import private_key
 
 DEFAULT_TTL_SECONDS = 3600
+
+logger = logging.getLogger(__name__)
+
+PUBLIC_BASE_URL_WARNING = (
+    "PUBLIC_BASE_URL is not set and RENDER_EXTERNAL_URL is unavailable: "
+    "Instagram video cross-posting cannot build signed media URLs. "
+    "Set PUBLIC_BASE_URL to the backend's public URL "
+    "(on Render: https://agentic-ai-backend-nffo.onrender.com)."
+)
 
 
 def _signing_key() -> bytes | None:
@@ -41,11 +56,9 @@ def signed_media_url(url: str, *, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> str
     """Absolute signed URL for a private ``/media-files/...`` URL, or None
     when the deployment has no public base URL / signing secret."""
     key = private_key(url)
-    base = (getattr(settings, "public_base_url", None) or "").strip().rstrip("/")
+    base = settings.resolved_public_base_url()
     signing_key = _signing_key()
     if not key or not base or signing_key is None:
-        return None
-    if urlsplit(base).scheme not in {"http", "https"}:
         return None
     expires = int(time.time()) + max(60, int(ttl_seconds))
     sig = _signature(key, expires, signing_key)
@@ -63,3 +76,50 @@ def verify_signed_media(key: str, expires: str | int | None, sig: str | None) ->
     if expiry < int(time.time()):
         return False
     return hmac.compare_digest(sig, _signature(key, expiry, signing_key))
+
+
+def instagram_crosspost_enabled() -> bool:
+    """True when some Page has a linked Instagram account and some agent
+    has cross-posting on (explicit toggle or guardrails opt-in) — the
+    state where a missing public base URL breaks video cross-posts.
+    Best-effort: any DB problem returns False (health already reports
+    DB failure separately; never false-alarm)."""
+    try:
+        from sqlalchemy import select
+
+        from backend.db.session import SessionLocal
+        from backend.models.agent import Agent
+        from backend.models.page import Page
+
+        with SessionLocal() as db:
+            has_ig_page = db.execute(
+                select(Page.id).where(Page.instagram_id.is_not(None), Page.instagram_id != "").limit(1)
+            ).first()
+            if not has_ig_page:
+                return False
+            rows = db.execute(
+                select(Agent.instagram_crosspost_enabled, Agent.guardrails).limit(500)
+            ).all()
+            return any(
+                enabled is True or (isinstance(guardrails, dict) and guardrails.get("instagram_crosspost") is True)
+                for enabled, guardrails in rows
+            )
+    except Exception:
+        return False
+
+
+def public_base_url_warning() -> str | None:
+    """Warning text when IG cross-posting needs signed URLs but no
+    public base URL resolves; None otherwise. Never fails health."""
+    if settings.resolved_public_base_url():
+        return None
+    if not instagram_crosspost_enabled():
+        return None
+    return PUBLIC_BASE_URL_WARNING
+
+
+def log_public_base_url_warning_if_needed() -> str | None:
+    warning = public_base_url_warning()
+    if warning:
+        logger.warning(warning)
+    return warning

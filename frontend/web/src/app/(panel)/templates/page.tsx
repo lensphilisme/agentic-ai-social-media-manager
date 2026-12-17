@@ -2,9 +2,10 @@ import { TopBar } from "@/components/TopBar";
 import { SectionTabs } from "@/components/SectionTabs";
 import { CaptionStylesSection } from "@/components/CaptionStylesSection";
 import { MotionTemplateCard } from "@/components/MotionTemplateCard";
+import { LazyPreviewImage } from "@/components/LazyPreviewImage";
 import { TemplateStyleEditor } from "@/components/TemplateStyleEditor";
 import { cleanDescription, humanTitle } from "@/lib/template-names";
-import { apiGetDataUri, apiGetJson } from "@/lib/server-api";
+import { apiGetJson } from "@/lib/server-api";
 
 type Template = {
   id: string;
@@ -100,7 +101,7 @@ function sampleSlideText(role: string, bodyIndex: number, coverHook: string): st
   }
 }
 
-async function carouselSample(): Promise<{ set: CarouselSet; texts: string[]; previews: (string | null)[] } | null> {
+async function carouselSample(): Promise<{ set: CarouselSet; texts: string[] } | null> {
   try {
     const items = CAROUSEL_SAMPLE.ideas.map((i) => `${i.heading}: ${i.body}`).join(" | ");
     const set = await apiGetJson<CarouselSet>(
@@ -121,14 +122,15 @@ async function carouselSample(): Promise<{ set: CarouselSet; texts: string[]; pr
       if (s.role === "body") bodyIndex += 1;
       return text;
     });
-    const previews = await Promise.all(set.slides.map((s, i) => previewDataUri(s.id, texts[i])));
-    return { set, texts, previews };
+    // Slide previews load lazily in the browser (LazyPreviewImage) —
+    // rendering every slide here made the page wait on all of them.
+    return { set, texts };
   } catch {
     return null;
   }
 }
-async function previewDataUri(templateId: string, text: string): Promise<string | null> {
-  return apiGetDataUri(`/templates/${templateId}/preview?text=${encodeURIComponent(text)}`, "image/png");
+function previewPath(templateId: string, text: string): string {
+  return `/templates/${templateId}/preview?text=${encodeURIComponent(text)}`;
 }
 
 const SAMPLE_TEXT: Record<string, string> = {
@@ -181,14 +183,6 @@ type MotionTemplate = {
   thumbnail_exists: boolean;
 };
 
-async function videoThumbnailDataUri(key: string): Promise<string | null> {
-  return apiGetDataUri(`/templates/video/${key}/thumbnail`, "image/jpeg");
-}
-
-async function motionThumbnailDataUri(key: string): Promise<string | null> {
-  return apiGetDataUri(`/templates/motion/${key}/thumbnail`, "image/jpeg");
-}
-
 export default async function TemplatesPage() {
   const [{ templates }, sample, videoTemplates, motionTemplates] = await Promise.all([
     apiGetJson<{ templates: Template[] }>("/templates"),
@@ -196,11 +190,9 @@ export default async function TemplatesPage() {
     apiGetJson<{ templates: VideoTemplate[] }>("/templates/video").catch(() => ({ templates: [] as VideoTemplate[] })),
     apiGetJson<{ templates: MotionTemplate[] }>("/templates/motion").catch(() => ({ templates: [] as MotionTemplate[] })),
   ]);
-  const videoThumbs = await Promise.all(videoTemplates.templates.map((t) => videoThumbnailDataUri(t.key)));
-  const motionThumbs = await Promise.all(motionTemplates.templates.map((t) => motionThumbnailDataUri(t.key)));
-  const previews = await Promise.all(
-    templates.map((t) => previewDataUri(t.id, SAMPLE_TEXT[t.id] ?? t.preview_text ?? "Hello, world."))
-  );
+  // Previews/thumbnails are NOT fetched here: each card loads its own
+  // image lazily when it nears the viewport (LazyPreviewImage), so this
+  // page no longer renders ~50 preview images before first paint.
   const families = [...new Set(templates.map((t) => t.family ?? "other"))];
   return (
     <div className="space-y-4 sm:space-y-7">
@@ -234,14 +226,15 @@ export default async function TemplatesPage() {
         </p>
         {videoTemplates.templates.length ? (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {videoTemplates.templates.map((t, i) => (
+            {videoTemplates.templates.map((t) => (
               <article className="panel space-y-3" key={t.key}>
-                {videoThumbs[i] ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={videoThumbs[i]!} alt={`${t.name} — real frame from a test render`} className="mx-auto aspect-[9/16] w-48 rounded-xl border border-stroke object-cover" />
-                ) : (
-                  <div className="rounded-xl border border-stroke p-6 text-sm text-muted">Thumbnail unavailable — no render yet for this template</div>
-                )}
+                <LazyPreviewImage
+                  path={`/templates/video/${t.key}/thumbnail`}
+                  alt={`${t.name} — real frame from a test render`}
+                  className="mx-auto aspect-[9/16] w-48 rounded-xl border border-stroke object-cover"
+                  placeholderClassName="mx-auto aspect-[9/16] w-48 rounded-xl"
+                  unavailableText="Thumbnail unavailable — no render yet for this template"
+                />
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <h3 className="font-semibold">{t.name}{t.default ? " · default" : ""}</h3>
                 </div>
@@ -272,8 +265,8 @@ export default async function TemplatesPage() {
         </p>
         {motionTemplates.templates.length ? (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {motionTemplates.templates.map((t, i) => (
-              <MotionTemplateCard key={t.key} name={t.name} kind={t.kind} description={t.description} thumbnail={motionThumbs[i] ?? null} />
+            {motionTemplates.templates.map((t) => (
+              <MotionTemplateCard key={t.key} name={t.name} kind={t.kind} description={t.description} thumbnailPath={`/templates/motion/${t.key}/thumbnail`} />
             ))}
           </div>
         ) : (
@@ -314,12 +307,12 @@ export default async function TemplatesPage() {
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {sample.set.slides.map((s, i) => (
               <article className="panel space-y-3" key={`${s.role}-${i}`}>
-                {sample.previews[i] ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={sample.previews[i]!} alt={`${s.role} slide preview`} className="w-full rounded-xl border border-stroke" />
-                ) : (
-                  <div className="rounded-xl border border-stroke p-6 text-sm text-muted">Preview unavailable</div>
-                )}
+                <LazyPreviewImage
+                  path={previewPath(s.id, sample.texts[i])}
+                  alt={`${s.role} slide preview`}
+                  className="aspect-[4/5] w-full rounded-xl border border-stroke bg-inset object-contain"
+                  placeholderClassName="aspect-[4/5] w-full rounded-xl"
+                />
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <h3 className="font-semibold">
                     Slide {i + 1} · {humanTitle(s.role)}
@@ -365,14 +358,14 @@ export default async function TemplatesPage() {
       <section className="space-y-4">
         <h2 className="text-lg font-semibold">Quote templates ({templates.length})</h2>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {templates.map((t, i) => (
+        {templates.map((t) => (
           <article className="panel space-y-3" key={t.id}>
-            {previews[i] ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={previews[i]!} alt={`${t.name} preview`} className="w-full rounded-xl border border-stroke" />
-            ) : (
-              <div className="rounded-xl border border-stroke p-6 text-sm text-muted">Preview unavailable</div>
-            )}
+            <LazyPreviewImage
+              path={previewPath(t.id, SAMPLE_TEXT[t.id] ?? t.preview_text ?? "Hello, world.")}
+              alt={`${t.name} preview`}
+              className="aspect-[4/5] w-full rounded-xl border border-stroke bg-inset object-contain"
+              placeholderClassName="aspect-[4/5] w-full rounded-xl"
+            />
             <div className="flex flex-wrap items-start justify-between gap-2">
               <h2 className="font-semibold">{t.name}</h2>
               <span className="status-pill">

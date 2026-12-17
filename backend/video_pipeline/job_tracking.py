@@ -75,3 +75,44 @@ def sync_long_to_shorts_status(db: Session, job: Job) -> dict:
         job.status = "running"
     db.commit()
     return payload
+
+
+def clip_to_draft_post(db: Session, *, user_id: int, agent, page, clip: dict,
+                       caption: str | None = None, topic: str | None = None):
+    """Create a draft Post carrying one shorts clip (item 3).
+
+    The clip path from the job result is never trusted: it must resolve
+    inside ``<media_local_dir>/video_pipeline/user_<user_id>/`` — the
+    owner-namespaced dir the pipeline writes — or it is a 404. The draft
+    media URL is the private ``/media-files/...`` form the preview gate
+    already owner-checks.
+    """
+    from pathlib import Path
+
+    from config.settings import settings
+
+    root = Path(settings.media_local_dir).resolve()
+    raw = Path(str(clip.get("path") or ""))
+    resolved = raw.resolve() if raw.is_absolute() else (root / raw).resolve()
+    owner_dir = (root / "video_pipeline" / f"user_{user_id}").resolve()
+    if owner_dir not in resolved.parents or resolved.suffix.lower() not in {".mp4", ".mov", ".webm"}:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    if not resolved.is_file():
+        # Ephemeral disk: the clip may be gone after a redeploy.
+        # Refuse a draft carrying dead media instead of failing at
+        # publish time.
+        raise HTTPException(
+            status_code=410,
+            detail="Clip file is no longer on the server (media does not "
+                   "survive redeploys) — re-run the shorts job, then draft it.",
+        )
+    media_url = "/media-files/" + resolved.relative_to(root).as_posix()
+    text = (caption or "").strip() or (topic or "").strip() \
+        or (str(clip.get("reason") or "").strip()) or f"Clip {clip.get('index')}"
+    from backend.manual.service import create_posts_for_pages
+
+    posts = create_posts_for_pages(
+        db, agent=agent, pages=[page], content=text[:2200],
+        content_type="video", media_url=media_url, media_urls=[media_url],
+    )
+    return posts[0]

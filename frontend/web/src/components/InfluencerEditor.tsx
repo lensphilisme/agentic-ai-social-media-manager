@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
 import { apiPatchJson, apiPostJson } from "@/lib/api";
 import { CaptionStylesPanel } from "@/components/CaptionStylesPanel";
 import { TabScroller } from "@/components/TabScroller";
@@ -10,6 +11,7 @@ type Page = { id: number; platform: string; page_name?: string; page_id: string 
 type Template = { id: string; name: string; form: string; description: string };
 
 const SUB_TABS = [
+  { id: "identity", label: "Identity" },
   { id: "pages", label: "Pages" },
   { id: "templates", label: "Templates" },
   { id: "captions", label: "Caption styles" },
@@ -45,7 +47,7 @@ export function EditorTabBar({
           role="tab"
           aria-selected={t.id === active}
           onClick={() => onChange(t.id)}
-          className={`shrink-0 rounded-full border px-4 py-2 text-sm font-medium ${
+          className={`min-h-11 shrink-0 rounded-full border px-4 py-2 text-sm font-medium ${
             t.id === active
               ? "border-emerald-400/60 bg-emerald-400/15 text-success"
               : "border-stroke bg-white/[0.03] text-muted hover:bg-surface-2"
@@ -91,6 +93,23 @@ export function InfluencerDetailTabs({
   );
 }
 
+export type InfluencerIdentity = {
+  name: string;
+  niche: string;
+  description: string;
+  persona: Record<string, unknown>;
+  personality: string;
+  tone: string;
+  writingStyle: string;
+  status: string;
+};
+
+const STATUS_LABEL: Record<string, string> = {
+  active: "Running",
+  paused: "Paused",
+  inactive: "Off",
+};
+
 export function InfluencerEditor({
   influencerId,
   pages,
@@ -99,6 +118,7 @@ export function InfluencerEditor({
   currentTemplates,
   postingFrequency,
   instagramCrosspostEnabled,
+  identity,
 }: {
   influencerId: number;
   pages: Page[];
@@ -107,7 +127,25 @@ export function InfluencerEditor({
   currentTemplates: string[];
   postingFrequency: number;
   instagramCrosspostEnabled?: boolean | null;
+  identity: InfluencerIdentity;
 }) {
+  const router = useRouter();
+  const [status, setStatus] = useState(identity.status);
+  const personaText = (key: string) =>
+    typeof identity.persona?.[key] === "string" ? (identity.persona[key] as string) : "";
+  const [name, setName] = useState(identity.name);
+  const [handle, setHandle] = useState(personaText("username"));
+  const [adjectives, setAdjectives] = useState(
+    Array.isArray(identity.persona?.adjectives)
+      ? (identity.persona.adjectives as unknown[]).map(String).join(", ")
+      : "",
+  );
+  const [niche, setNiche] = useState(identity.niche);
+  const [description, setDescription] = useState(identity.description);
+  const [personality, setPersonality] = useState(identity.personality);
+  const [tone, setTone] = useState(identity.tone);
+  const [writingStyle, setWritingStyle] = useState(identity.writingStyle);
+  const [nameError, setNameError] = useState("");
   const [pageIds, setPageIds] = useState<number[]>(currentPageIds);
   const [templateIds, setTemplateIds] = useState<string[]>(currentTemplates);
   const { families: templateFamilies, catalogError } = useTemplateCatalog();
@@ -118,7 +156,7 @@ export function InfluencerEditor({
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [activeTab, setActiveTab] = useState<SubTabId>("pages");
+  const [activeTab, setActiveTab] = useState<SubTabId>("identity");
 
   async function run(label: string, fn: () => Promise<unknown>) {
     setBusy(label);
@@ -132,6 +170,54 @@ export function InfluencerEditor({
     } finally {
       setBusy("");
     }
+  }
+
+  const identityDirty =
+    name !== identity.name || handle !== personaText("username") ||
+    niche !== identity.niche || description !== identity.description ||
+    personality !== identity.personality || tone !== identity.tone ||
+    writingStyle !== identity.writingStyle ||
+    adjectives !== (Array.isArray(identity.persona?.adjectives)
+      ? (identity.persona.adjectives as unknown[]).map(String).join(", ") : "");
+
+  async function saveIdentity() {
+    if (!name.trim()) {
+      setNameError("Give the influencer a name.");
+      return;
+    }
+    setNameError("");
+    await run("Identity", async () => {
+      await apiPatchJson(`/influencers/${influencerId}`, {
+        name: name.trim(),
+        niche: niche.trim(),
+        description: description.trim(),
+        personality: personality.trim(),
+        tone: tone.trim(),
+        writing_style: writingStyle.trim(),
+        // Keep any other persona keys the system stored; only the
+        // handle and adjectives are edited here.
+        persona: {
+          ...(identity.persona || {}),
+          username: handle.trim(),
+          adjectives: adjectives.split(",").map((a) => a.trim()).filter(Boolean),
+        },
+      });
+      setName(name.trim()); setHandle(handle.trim()); setNiche(niche.trim());
+      setDescription(description.trim()); setPersonality(personality.trim());
+      setTone(tone.trim()); setWritingStyle(writingStyle.trim());
+      router.refresh();
+    });
+  }
+
+  async function toggleStatus() {
+    const next = status === "active" ? "paused" : "active";
+    if (next === "active" && !window.confirm(
+      "Start this influencer? It will create and post on its schedule using its pages, templates and daily limits.")) return;
+    await run(next === "active" ? "Started — now running" : "Paused", async () => {
+      const updated = await apiPatchJson<{ status: string }>(`/influencers/${influencerId}`, { status: next });
+      setStatus(updated.status || next);
+      router.refresh();
+    });
   }
 
   function toggle<T>(list: T[], value: T, set: (v: T[]) => void) {
@@ -150,14 +236,88 @@ export function InfluencerEditor({
           {notice}
         </p>
       ) : null}
+      <section className="panel flex flex-wrap items-center justify-between gap-3" aria-label="Influencer on/off">
+        <div className="min-w-0">
+          <p className="text-sm font-medium">
+            {STATUS_LABEL[status] || status}
+            {status === "active"
+              ? " — creating and posting on its schedule."
+              : " — not creating or posting. Its pages, templates and drafts are kept."}
+          </p>
+          {status !== "active" ? (
+            <p className="mt-1 text-xs text-muted">Starting needs a connected Page, a daily limit above zero, and an AI provider set up in Account.</p>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          className={status === "active" ? "action" : "action action-primary"}
+          disabled={busy !== ""}
+          onClick={() => void toggleStatus()}
+        >
+          {busy.startsWith("Started") ? "Starting…" : busy === "Paused" ? "Pausing…" : status === "active" ? "Pause influencer" : "Start influencer"}
+        </button>
+      </section>
       <EditorTabBar
         tabs={SUB_TABS}
         active={activeTab}
         onChange={(id) => setActiveTab(id as SubTabId)}
         label="Influencer settings"
       />
-      {/* All five sections stay mounted (hidden when inactive) so switching
+      {/* All sections stay mounted (hidden when inactive) so switching
           sub-tabs never discards unsaved edits; each keeps its own save. */}
+      <section className={`panel space-y-4 ${activeTab === "identity" ? "" : "hidden"}`}>
+        <h2 className="font-semibold">Identity</h2>
+        <p className="text-sm text-muted">Who this influencer is. Changes apply to new posts; posts already published stay as they are.</p>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block text-sm">
+            Name
+            <input
+              className="field mt-1"
+              value={name}
+              maxLength={255}
+              aria-invalid={nameError ? true : undefined}
+              onChange={(e) => { setName(e.target.value); if (nameError) setNameError(""); }}
+              placeholder="Anna"
+            />
+            {nameError ? <span role="alert" className="mt-1 block text-sm text-danger">{nameError}</span> : null}
+          </label>
+          <label className="block text-sm">
+            Handle
+            <input className="field mt-1" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@anna" />
+          </label>
+          <label className="block text-sm">
+            Niche
+            <input className="field mt-1" value={niche} onChange={(e) => setNiche(e.target.value)} placeholder="e.g. science, finance — or leave blank" />
+            <span className="mt-1 block text-xs text-muted">A niche from the bank sets pacing and caption style. Blank means the general defaults.</span>
+          </label>
+          <label className="block text-sm">
+            Personality traits (comma-separated)
+            <input className="field mt-1" value={adjectives} onChange={(e) => setAdjectives(e.target.value)} placeholder="witty, warm, direct" />
+          </label>
+          <label className="block text-sm">
+            Personality
+            <input className="field mt-1" value={personality} onChange={(e) => setPersonality(e.target.value)} placeholder="e.g. bold and funny" />
+          </label>
+          <label className="block text-sm">
+            Tone
+            <input className="field mt-1" value={tone} onChange={(e) => setTone(e.target.value)} placeholder="e.g. short and punchy" />
+          </label>
+          <label className="block text-sm sm:col-span-2">
+            Writing style
+            <input className="field mt-1" value={writingStyle} onChange={(e) => setWritingStyle(e.target.value)} placeholder="e.g. one idea per post, ends with a question" />
+          </label>
+          <label className="block text-sm sm:col-span-2">
+            Description
+            <textarea className="field mt-1" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" className="action action-primary" disabled={busy !== "" || !identityDirty} onClick={() => void saveIdentity()}>
+            {busy === "Identity" ? "Saving…" : "Save identity"}
+          </button>
+          {identityDirty ? <span role="status" className="text-sm font-medium text-warning">Unsaved changes</span> : null}
+        </div>
+      </section>
       <section className={`panel space-y-4 ${activeTab === "pages" ? "" : "hidden"}`}>
         <h2 className="font-semibold">Pages it feeds</h2>
         <div className="grid gap-2 sm:grid-cols-2">

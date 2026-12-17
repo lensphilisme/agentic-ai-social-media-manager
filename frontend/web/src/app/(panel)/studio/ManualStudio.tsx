@@ -35,7 +35,7 @@ type CarouselResult = {
 };
 type RepostResult = {
   preview_url: string; caption: string; credit_line: string; source_url: string;
-  judge: Judge; capture?: Record<string, unknown>;
+  judge: Judge; capture?: Record<string, unknown>; posts: CreatedPost[];
 };
 type KeywordRow = {
   id: number; agent_id: number; keyword: string; action: string; reply_text: string;
@@ -53,6 +53,8 @@ type AiVideoJobStatus = {
   video_template?: string | null; video_path?: string | null; post_id?: number | null;
   estimated_cost_usd?: number | null; error?: string | null;
   result?: VideoResult | null;
+  interrupted?: boolean; can_resume?: boolean; can_preview?: boolean;
+  created_at?: string | null;
 };
 
 const HOOK_FORMULAS: { key: string; label: string }[] = [
@@ -127,11 +129,14 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   const [videoBackground, setVideoBackground] = useState(true);
   const [aiVideoJobId, setAiVideoJobId] = useState<number | null>(null);
   const [aiVideoJob, setAiVideoJob] = useState<AiVideoJobStatus | null>(null);
+  const [recentAiVideoJobs, setRecentAiVideoJobs] = useState<AiVideoJobStatus[]>([]);
+  const [previewJob, setPreviewJob] = useState<AiVideoJobStatus | null>(null);
   const [shortsSource, setShortsSource] = useState("");
   const [shortsIsUrl, setShortsIsUrl] = useState(false);
   const [shortsOwn, setShortsOwn] = useState(false);
   const [shortsTaskId, setShortsTaskId] = useState<string | null>(null);
   const [shortsStatus, setShortsStatus] = useState<{ state: string; result?: { ok?: boolean; clips?: { index: number; path?: string; error?: string }[]; note?: string; error?: string } } | null>(null);
+  const [shortsDrafts, setShortsDrafts] = useState<Record<number, number>>({});
 
   // Carousel state
   const [carouselTopic, setCarouselTopic] = useState("");
@@ -357,9 +362,9 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   async function captureRepost() {
     setBusy(true); setErr(null); setDone(null); setRepost(null);
     try {
-      // Draft mode: publish_now=false, no schedule — the API captures the
-      // screenshot and saves draft posts; nothing is published.
-      const res = await apiPostJson<RepostResult>("/manual/screenshot-repost", repostBody(false));
+      // Preview: capture once and save draft posts carrying that exact
+      // capture; nothing is published or scheduled yet.
+      const res = await apiPostJson<RepostResult>("/manual/screenshot-repost", { ...repostBody(false), scheduled_time: null });
       setRepost(res);
       setDone("Screenshot captured — check the handle and timestamp are visible, then post or schedule below.");
     } catch (e: unknown) { fail(e, "Screenshot repost failed"); } finally { setBusy(false); }
@@ -369,8 +374,14 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     setBusy(true); setErr(null); setDone(null);
     try {
       if (!repost) throw new Error("Capture a screenshot draft first.");
-      if (!checkedPageIds.length) throw new Error("Pick at least one page.");
-      const res = await apiPostJson<{ posts: CreatedPost[] }>("/manual/screenshot-repost", repostBody(publishNow));
+      if (!repost.posts?.length) throw new Error("Capture a screenshot draft first.");
+      // Publish the exact previewed capture: the saved draft rows are
+      // published as-is — no re-capture, no duplicate draft.
+      const { scheduled_time } = scheduleArg();
+      const res = await apiPostJson<{ posts: CreatedPost[] }>("/manual/screenshot-repost/publish-draft", {
+        agent_id: Number(agentId), post_ids: repost.posts.map((p) => p.id),
+        publish_now: publishNow, scheduled_time: publishNow ? null : scheduled_time,
+      });
       complete(publishNow
         ? `Repost published to ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id} (${p.post_status})`).join(", ")}.`
         : `Repost scheduled for ${scheduledLocal}: ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id}`).join(", ")}.`);
@@ -582,6 +593,30 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     } catch (e: unknown) { fail(e, "Failed to start the background video job"); } finally { setBusy(false); }
   }
 
+  const loadRecentAiVideoJobs = useCallback(async () => {
+    try {
+      const res = await apiGetJson<{ jobs: AiVideoJobStatus[] }>(`/manual/ai-video/jobs?limit=10`);
+      setRecentAiVideoJobs(res.jobs || []);
+    } catch { /* list is a convenience; the job box still works */ }
+  }, []);
+
+  useEffect(() => { if (mode === "video") void loadRecentAiVideoJobs(); }, [mode, loadRecentAiVideoJobs]);
+
+  async function resumeAiVideoJob(job: AiVideoJobStatus) {
+    setBusy(true); setErr(null); setDone(null);
+    try {
+      const res = await apiPostJson<AiVideoJobStatus>(`/manual/ai-video/jobs/${job.job_id}/resume`, {});
+      setAiVideoJob(res); setAiVideoJobId(res.job_id);
+      setDone(`Resumed job #${res.job_id} — polling for the finished video…`);
+      void loadRecentAiVideoJobs();
+    } catch (e: unknown) { fail(e, "Could not resume the video job"); } finally { setBusy(false); }
+  }
+
+  function previewAiVideoJob(job: AiVideoJobStatus) {
+    setPreviewJob(job);
+    if (job.result) setVideoResult(job.result);
+  }
+
   useEffect(() => {
     if (!aiVideoJobId) return;
     let cancelled = false;
@@ -600,16 +635,18 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
           } else {
             setDone(`Working on it — job #${res.job_id} finished: ${res.video_path ?? ""}`);
           }
+          void loadRecentAiVideoJobs();
         } else if (res.status === "failed") {
           if (timer) clearInterval(timer);
-          setErr(`Background video job failed: ${res.error || "unknown error"} — nothing was published.`);
+          setErr(`Background video job failed: ${res.error || "unknown error"} — nothing was published. Use Resume below to re-run it.`);
+          void loadRecentAiVideoJobs();
         }
       } catch { /* keep polling on transient errors */ }
     };
     void poll();
     timer = setInterval(() => void poll(), 5000);
     return () => { cancelled = true; if (timer) clearInterval(timer); };
-  }, [aiVideoJobId]);
+  }, [aiVideoJobId, loadRecentAiVideoJobs]);
 
   async function runShorts() {
     setBusy(true); setErr(null); setDone(null); setShortsStatus(null);
@@ -644,6 +681,19 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     timer = setInterval(() => void poll(), 5000);
     return () => { cancelled = true; if (timer) clearInterval(timer); };
   }, [shortsTaskId]);
+
+  async function shortsClipToDraft(clipIndex: number) {
+    setBusy(true); setErr(null);
+    try {
+      if (!shortsTaskId) throw new Error("Make clips first.");
+      if (!checkedPageIds.length) throw new Error("Pick a Page first — the clip becomes a draft post for that Page.");
+      const res = await apiPostJson<{ post: CreatedPost }>(`/manual/long-to-shorts/${shortsTaskId}/draft`, {
+        agent_id: Number(agentId), page_id: checkedPageIds[0], clip_index: clipIndex,
+      });
+      setShortsDrafts((cur) => ({ ...cur, [clipIndex]: res.post.id }));
+      setDone(`Clip ${clipIndex} saved as draft post #${res.post.id} — nothing published.`);
+    } catch (e: unknown) { fail(e, "Could not save the clip as a draft"); } finally { setBusy(false); }
+  }
 
   async function uploadFile(file: File) {
     // Honest cap: the whole request is limited to 16 MB end to end.
@@ -1138,6 +1188,47 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                   {aiVideoJob.status === "running" || aiVideoJob.status === "pending" ? <div className="mt-2">Rendering in the background — you can leave this page; the finished video will be here when you come back.</div> : null}
                   {aiVideoJob.status === "failed" ? <div className="mt-2 text-danger">Failed: {aiVideoJob.error || "unknown error"}</div> : null}
                   {aiVideoJob.status === "done" && aiVideoJob.estimated_cost_usd != null ? <div className="mt-2">Estimated cost: ${aiVideoJob.estimated_cost_usd}</div> : null}
+                  {aiVideoJob.can_resume ? (
+                    <button type="button" onClick={() => void resumeAiVideoJob(aiVideoJob)} disabled={busy} className="mt-2 min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">
+                      Resume job #{aiVideoJob.job_id}{aiVideoJob.interrupted ? " (interrupted)" : ""}
+                    </button>
+                  ) : null}
+                  {aiVideoJob.can_preview ? (
+                    <button type="button" onClick={() => previewAiVideoJob(aiVideoJob)} className="mt-2 min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2">
+                      Preview video
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+              {recentAiVideoJobs.length ? (
+                <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
+                  <div className="font-medium text-foreground/85">Recent video jobs</div>
+                  {recentAiVideoJobs.map((j) => (
+                    <div key={j.job_id} className="mt-2 flex flex-wrap items-center gap-2">
+                      <span>#{j.job_id} · {j.interrupted ? "interrupted" : j.status} ({j.progress}%){j.error ? ` — ${j.error}` : ""}</span>
+                      {j.can_resume ? (
+                        <button type="button" onClick={() => void resumeAiVideoJob(j)} disabled={busy} className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-1 text-xs hover:bg-surface-2 disabled:opacity-50">Resume</button>
+                      ) : null}
+                      {j.can_preview ? (
+                        <button type="button" onClick={() => previewAiVideoJob(j)} className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-1 text-xs hover:bg-surface-2">Preview</button>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              {previewJob ? (
+                <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
+                  <div className="font-medium text-foreground/85">Preview — job #{previewJob.job_id}</div>
+                  {(() => {
+                    const path = previewJob.video_path || previewJob.result?.video_path || "";
+                    const playable = path.startsWith("/media-files/") || path.startsWith("http");
+                    return playable ? (
+                      <video src={mediaPreviewUrl(path)} controls className="mt-2 w-full max-w-md rounded-xl border border-stroke" />
+                    ) : (
+                      <div className="mt-1 break-all">Video file: {path || "(path unavailable)"}</div>
+                    );
+                  })()}
+                  {previewJob.post_id ? <div className="mt-1">Draft post: #{previewJob.post_id}</div> : null}
                 </div>
               ) : null}
               {videoResult ? (
@@ -1182,7 +1273,13 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                   {shortsStatus.result?.note ? <div className="mt-1">{shortsStatus.result.note}</div> : null}
                   {shortsStatus.result?.error ? <div className="mt-1 text-danger">{shortsStatus.result.error}</div> : null}
                   {(shortsStatus.result?.clips || []).map((c) => (
-                    <div key={c.index} className="mt-1">Clip {c.index}: {c.path ? <span className="break-all">{c.path}</span> : <span className="text-danger">{c.error || "failed"}</span>}</div>
+                    <div key={c.index} className="mt-2 flex flex-wrap items-center gap-2">
+                      <span>Clip {c.index}: {c.path ? <span className="break-all">{c.path}</span> : <span className="text-danger">{c.error || "failed"}</span>}</span>
+                      {c.path && !shortsDrafts[c.index] ? (
+                        <button type="button" onClick={() => void shortsClipToDraft(c.index)} disabled={busy} className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-1 text-xs hover:bg-surface-2 disabled:opacity-50">Save as draft post</button>
+                      ) : null}
+                      {shortsDrafts[c.index] ? <span>Draft post #{shortsDrafts[c.index]}</span> : null}
+                    </div>
                   ))}
                 </div>
               ) : null}
@@ -1421,7 +1518,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                 <button type="button" onClick={() => void publishRepost(false)} disabled={busy || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Schedule repost</button>
                 <button type="button" onClick={() => { if (window.confirm("Publish this screenshot repost now?")) void publishRepost(true); }} disabled={busy} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
               </div>
-              <p className="text-xs text-muted">The draft call saves a draft post; publishing creates the live post from a fresh capture.</p>
+              <p className="text-xs text-muted">Publishing uses the exact screenshot you previewed — it is not captured again.</p>
             </div>
           ) : null}
 

@@ -83,11 +83,18 @@ def _candidates(db: Session, user: User, now: datetime) -> list[dict]:
                     _snippet(post.content), "/scheduler",
                     f"publish_success:post:{post.id}:{_stamp(post.published_time)}", when)
             if post.instagram_status == "failed":
+                # Reason: publishing persists it on error_message
+                # ("Facebook published. Instagram cross-post failed: …").
+                # Dedupe: source_key is per post + publish attempt
+                # (published_time), so re-syncs never re-notify and a
+                # genuine re-publish notifies once more.
+                reason = _snippet(post.error_message, 240)
                 add("instagram_crosspost_failed", "warning",
                     f"Instagram cross-post failed for {where}",
-                    "The Facebook post published, but the Instagram copy did not. "
-                    + _snippet(post.content),
-                    "/scheduler",
+                    "The Facebook post published, but the Instagram copy did not."
+                    + (f" Reason: {reason}" if reason else "")
+                    + f" Post: {_snippet(post.content)}",
+                    f"/analytics?tab=top-posts&post_id={post.id}",
                     f"ig_failed:post:{post.id}:{_stamp(post.published_time)}",
                     when or now)
         elif post.post_status == "failed":

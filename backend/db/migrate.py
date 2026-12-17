@@ -167,6 +167,8 @@ def run_migrations() -> None:
             _sqlite_add_column_if_missing(conn, "posts", "evergreen_last_recycled_at", "TIMESTAMP")
             _sqlite_add_column_if_missing(conn, "posts", "evergreen_vary_caption", "INTEGER NOT NULL DEFAULT 0")
             _sqlite_add_column_if_missing(conn, "posts", "evergreen_source_id", "INTEGER")
+            # Item 4: draft age for carousel orphan cleanup (NULL = unknown age)
+            _sqlite_add_column_if_missing(conn, "posts", "created_at", "TIMESTAMP")
             try:
                 conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_pages_user_platform_page_id ON pages(user_id, platform, page_id)"))
             except Exception:
@@ -319,6 +321,8 @@ def run_migrations() -> None:
         "ALTER TABLE posts ADD COLUMN IF NOT EXISTS evergreen_vary_caption BOOLEAN NOT NULL DEFAULT FALSE;",
         "ALTER TABLE posts ADD COLUMN IF NOT EXISTS evergreen_source_id INTEGER REFERENCES posts(id) ON DELETE SET NULL;",
         "CREATE INDEX IF NOT EXISTS idx_posts_evergreen ON posts(evergreen) WHERE evergreen;",
+        # Item 4: draft age for carousel orphan cleanup (NULL = unknown age)
+        "ALTER TABLE posts ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ;",
         # Posts approval fields
         "ALTER TABLE posts ADD COLUMN IF NOT EXISTS approved BOOLEAN NOT NULL DEFAULT FALSE;",
         "ALTER TABLE posts ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;",
@@ -535,6 +539,23 @@ def run_migrations() -> None:
         """,
         "CREATE INDEX IF NOT EXISTS idx_gateway_requests_status ON gateway_requests(status);",
         "CREATE INDEX IF NOT EXISTS idx_gateway_requests_kind ON gateway_requests(kind);",
+        # Durable media bytes (MEDIA_STORAGE=db): Render disk is ephemeral,
+        # Neon Postgres persists. Caps enforced in storage/db.py.
+        """
+        CREATE TABLE IF NOT EXISTS media_blobs (
+          id SERIAL PRIMARY KEY,
+          key VARCHAR(1024) NOT NULL UNIQUE,
+          owner_user_id INTEGER,
+          content_type VARCHAR(255) NOT NULL DEFAULT 'application/octet-stream',
+          size_bytes BIGINT NOT NULL,
+          sha256 VARCHAR(64) NOT NULL,
+          data BYTEA NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_media_blobs_owner ON media_blobs(owner_user_id);",
+        "CREATE INDEX IF NOT EXISTS idx_media_blobs_sha256 ON media_blobs(sha256);",
     ]
 
     with engine.begin() as conn:

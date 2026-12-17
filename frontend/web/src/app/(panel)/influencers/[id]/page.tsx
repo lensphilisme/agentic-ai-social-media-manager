@@ -15,6 +15,9 @@ type Influencer = {
   status: string;
   instagram_crosspost_enabled?: boolean | null;
   persona: Record<string, unknown>;
+  personality?: string;
+  tone?: string;
+  writing_style?: string;
 };
 type Page = { id: number; platform: string; page_name?: string; page_id: string };
 type Template = { id: string; name: string; form: string; description: string };
@@ -52,7 +55,8 @@ export default async function InfluencerDetailPage({ params }: { params: Promise
         }
       />
       <p className="text-sm text-muted">
-        {influencer.niche ? `Niche: ${influencer.niche}` : "No niche set yet"} · {influencer.status} ·{" "}
+        {influencer.niche ? `Niche: ${influencer.niche}` : "No niche set yet"} ·{" "}
+        {influencer.status === "active" ? "Running" : influencer.status === "paused" ? "Paused" : "Off"} ·{" "}
         {influencer.description || "No description."}
       </p>
       <InfluencerDetailTabs
@@ -65,6 +69,16 @@ export default async function InfluencerDetailPage({ params }: { params: Promise
             currentTemplates={influencer.preferred_templates}
             postingFrequency={influencer.posting_frequency}
             instagramCrosspostEnabled={influencer.instagram_crosspost_enabled}
+            identity={{
+              name: influencer.name,
+              niche: influencer.niche || "",
+              description: influencer.description || "",
+              persona: influencer.persona || {},
+              personality: influencer.personality || "",
+              tone: influencer.tone || "",
+              writingStyle: influencer.writing_style || "",
+              status: influencer.status,
+            }}
           />
         }
         runs={

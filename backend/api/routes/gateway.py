@@ -152,16 +152,17 @@ async def respond(request: Request) -> dict:
             if ext not in set(_MEDIA_EXT.values()):
                 ext = ".mp4" if row.kind == "video" else ".png"
                 ctype = ctype or (mimetypes.guess_type(f"x{ext}")[0] or "application/octet-stream")
-            from backend.media_engine.storage.local import LocalMediaStorage
-            from backend.media_engine.storage.s3 import build_s3_storage_from_settings
+            from backend.media_engine.storage import get_media_storage
 
-            storage = (
-                build_s3_storage_from_settings()
-                if settings.media_storage == "s3"
-                else LocalMediaStorage()
-            )
+            storage = get_media_storage()
             key = f"gateway/{row.kind}/{row.id}{ext}"
-            media_url = storage.put_bytes(key=key, data=data, content_type=ctype)
+            try:
+                media_url = storage.put_bytes(key=key, data=data, content_type=ctype)
+            except RuntimeError as exc:
+                # e.g. DB media per-file/quota cap: clear 413/507, not 500.
+                raise HTTPException(
+                    status_code=getattr(exc, "status_code", 500), detail=str(exc)
+                ) from exc
             try:
                 done = gateway.respond(db, request_id=request_id, media_url=media_url)
             except gateway.GatewayError as exc:

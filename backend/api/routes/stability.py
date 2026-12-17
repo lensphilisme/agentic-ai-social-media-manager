@@ -23,8 +23,7 @@ from backend.media_engine.providers.stability_v2beta import (
     StabilityV2BetaProvider,
     resolve_required_image,
 )
-from backend.media_engine.storage.local import LocalMediaStorage
-from backend.media_engine.storage.s3 import build_s3_storage_from_settings
+from backend.media_engine.storage import get_media_storage
 from backend.models.media_asset import MediaAsset
 from config.settings import settings
 
@@ -32,9 +31,7 @@ router = APIRouter()
 
 
 def _storage():
-    if (settings.media_storage or "local").lower() == "s3":
-        return build_s3_storage_from_settings()
-    return LocalMediaStorage()
+    return get_media_storage()
 
 
 def _stability() -> StabilityV2BetaProvider:

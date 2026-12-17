@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { TabScroller } from "@/components/TabScroller";
 
 export type SectionTab = { id: string; label: string; count?: string; content: ReactNode };
@@ -16,8 +16,44 @@ export type SectionTab = { id: string; label: string; count?: string; content: R
  * (e.g. Account): switching tabs must not wipe what the user typed.
  * Default (unmount inactive) stays for heavy read-only galleries.
  */
-export function SectionTabs({ tabs, defaultTab, keepMounted }: { tabs: SectionTab[]; defaultTab?: string; keepMounted?: boolean }) {
-  const [active, setActive] = useState(defaultTab || tabs[0]?.id);
+export function SectionTabs({ tabs, defaultTab, keepMounted, urlTabParam }: { tabs: SectionTab[]; defaultTab?: string; keepMounted?: boolean; urlTabParam?: string }) {
+  const [active, setActiveState] = useState(defaultTab || tabs[0]?.id);
+  // Server navigation can change defaultTab without remounting (e.g.
+  // Analytics top-post link -> ?tab=top-posts): follow it, or the URL
+  // and the visible section disagree. Tab clicks use pushState and
+  // do not change the prop, so they are unaffected.
+  const [prevDefaultTab, setPrevDefaultTab] = useState(defaultTab);
+  if (defaultTab !== prevDefaultTab) {
+    setPrevDefaultTab(defaultTab);
+    if (defaultTab && tabs.some((t) => t.id === defaultTab)) {
+      setActiveState(defaultTab);
+    }
+  }
+  // Optional URL sync (Analytics): the tab lives in ?tab=… so refresh,
+  // sharing and Back/Forward keep the same section. pushState is used
+  // instead of router navigation — every tab's content is already here,
+  // so switching must not refetch the page. Filters already in the URL
+  // are preserved untouched.
+  const setActive = (id: string) => {
+    setActiveState(id);
+    if (urlTabParam && typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get(urlTabParam) !== id) {
+        url.searchParams.set(urlTabParam, id);
+        window.history.pushState(null, "", url);
+      }
+    }
+  };
+  useEffect(() => {
+    if (!urlTabParam) return;
+    const onPopState = () => {
+      const tab = new URLSearchParams(window.location.search).get(urlTabParam);
+      setActiveState(tabs.some((t) => t.id === tab) ? (tab as string) : defaultTab || tabs[0]?.id);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+    // tabs/defaultTab are stable per page render; re-binding is harmless.
+  }, [urlTabParam, tabs, defaultTab]);
   const current = tabs.find((t) => t.id === active) || tabs[0];
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   // Roving tabindex + arrow/Home/End keys (WAI-APG tabs pattern).
@@ -49,7 +85,7 @@ export function SectionTabs({ tabs, defaultTab, keepMounted }: { tabs: SectionTa
             aria-label={t.count ? `${t.label} (${t.count})` : t.label}
             onClick={() => setActive(t.id)}
             onKeyDown={(event) => onKeyDown(event, index)}
-            className={`shrink-0 rounded-full border px-4 py-2 text-sm font-medium ${
+            className={`min-h-11 shrink-0 rounded-full border px-4 py-2 text-sm font-medium ${
               t.id === current?.id
                 ? "border-emerald-400/60 bg-emerald-400/15 text-success"
                 : "border-stroke bg-white/[0.03] text-muted hover:bg-surface-2"

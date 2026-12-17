@@ -15,8 +15,9 @@ up to a per-post recycle cap. Rules that keep this safe:
   recycling (the post stays marked; status reports ``exhausted``).
 - Paused/inactive agents and Pages needing reconnect are skipped —
   recycling never resurrects a stopped agent or a dead token.
-- Review mode (``guardrails.preview_mode``) variants land as
-  unapproved drafts instead of auto-scheduled posts.
+- Approval gate (per-agent override -> admin global toggle, default
+  autonomous) variants land as unapproved drafts instead of
+  auto-scheduled posts, same rule as the scheduler.
 - Caption variation is opt-in per post and best-effort: any AI/quota
   failure falls back to the original caption, never blocks recycling.
 """
@@ -169,7 +170,9 @@ def recycle_due_evergreen(
         existing_variants = db.query(Post.id).filter(Post.evergreen_source_id == source.id).count()
         recycle_number = int(source.evergreen_recycle_count or 0) + existing_variants + 1
         content = _varied_caption(agent, source) if source.evergreen_vary_caption else source.content
-        preview = bool((agent.guardrails or {}).get("preview_mode"))
+        from backend.orchestrator.approval import effective_require_human_approval
+
+        preview = effective_require_human_approval(dict(agent.guardrails or {}))
         variant = Post(
             agent_id=source.agent_id,
             page_id=source.page_id,

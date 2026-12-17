@@ -224,5 +224,10 @@ def approve_post(post_id: int, db: Session = Depends(get_db)) -> dict:
     _validate_content(post, db)
     post.approved = True
     post.approved_at = datetime.now(timezone.utc)
+    if post.post_status == "draft" and post.scheduled_time is not None:
+        # Approval-waiting scheduler drafts carry their slot time;
+        # approving must move them into the scheduled queue or
+        # publish-due (scheduled+approved only) never sends them.
+        post.post_status = "scheduled"
     _commit_edit(db, post, old_status)
-    return {"ok": True}
+    return {"ok": True, "post_status": post.post_status}

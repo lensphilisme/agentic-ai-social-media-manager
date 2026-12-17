@@ -1,17 +1,19 @@
 "use client";
 import { useState } from "react";
 import { cleanDescription, humanTitle } from "@/lib/template-names";
+import { LazyPreviewImage } from "@/components/LazyPreviewImage";
 
 export function MotionTemplateCard({
   name,
   kind,
   description,
-  thumbnail,
+  thumbnailPath,
 }: {
   name: string;
   kind: string;
   description: string;
-  thumbnail: string | null;
+  /** Backend thumbnail path; loaded lazily when the card nears view. */
+  thumbnailPath: string;
 }) {
   const [open, setOpen] = useState(false);
   const title = humanTitle(name);
@@ -25,18 +27,13 @@ export function MotionTemplateCard({
         className="block w-full text-left"
         title={open ? "Hide details" : "Show details"}
       >
-        {thumbnail ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={thumbnail}
-            alt={`${title} — real frame from a render`}
-            className={`mx-auto aspect-[9/16] rounded-xl border border-stroke object-cover transition-all ${open ? "w-64" : "w-48"}`}
-          />
-        ) : (
-          <div className="rounded-xl border border-stroke p-6 text-sm text-muted">
-            Thumbnail unavailable — no render yet for this template
-          </div>
-        )}
+        <LazyPreviewImage
+          path={thumbnailPath}
+          alt={`${title} — real frame from a render`}
+          className={`mx-auto aspect-[9/16] rounded-xl border border-stroke object-cover transition-all ${open ? "w-64" : "w-48"}`}
+          placeholderClassName={`mx-auto aspect-[9/16] rounded-xl ${open ? "w-64" : "w-48"}`}
+          unavailableText="Thumbnail unavailable — no render yet for this template"
+        />
         <span className="mt-3 flex flex-wrap items-start justify-between gap-2">
           <span className="font-semibold">{title}</span>
           {kind !== "template" ? (

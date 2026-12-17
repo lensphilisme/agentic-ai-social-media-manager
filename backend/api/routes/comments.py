@@ -325,7 +325,17 @@ def bulk_action(payload: BulkCommentActionRequest, db: Session = Depends(get_db)
             if payload.action == "ignore":
                 if c.reply_status in {"replying", "uncertain", "replied"}:
                     raise HTTPException(409, f"Cannot ignore a {c.reply_status} comment")
-                c.reply_status = "skipped"
+                # CAS like the single-ignore route: a reply that
+                # started sending since the read must not be skipped
+                # underneath the sender.
+                changed = db.query(Comment).filter(
+                    Comment.id == c.id,
+                    Comment.reply_status == c.reply_status,
+                ).update({Comment.reply_status: "skipped"},
+                         synchronize_session=False)
+                if not changed:
+                    db.rollback()
+                    raise HTTPException(409, "Comment changed while ignoring; refresh")
                 db.commit()
                 ignored += 1
                 results.append(BulkCommentResult(comment_id=cid, ok=True, detail="ignored"))

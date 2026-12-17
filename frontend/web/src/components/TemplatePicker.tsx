@@ -1,8 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { apiGetJson, apiPostJson } from "@/lib/api";
 import { cleanDescription } from "@/lib/template-names";
+import { LazyPreviewImage } from "@/components/LazyPreviewImage";
 
 export type PickerTemplate = {
   id: string;
@@ -78,8 +79,8 @@ export function useTemplateCatalog() {
 /**
  * Registry-driven template picker (2026-12-14 audit item 2): every
  * family — Quote/Image, Carousel, Video, Motion, Story — with previews
- * and human names, grouped in collapsible sections. Previews load lazily
- * per expanded family through the same-origin proxy (session cookie).
+ * and human names, grouped in collapsible sections. Each preview loads only when its card
+ * nears the viewport (LazyPreviewImage), not all at once per family.
  */
 export function TemplatePicker({
   families,
@@ -114,41 +115,6 @@ export function TemplatePicker({
       setFavorites(favorites);
     });
   }
-  const [previews, setPreviews] = useState<Record<string, string | null>>({});
-  const previewsRef = useRef<Record<string, string | null>>({});
-  const [failed, setFailed] = useState<Set<string>>(new Set());
-  const objectUrls = useRef<string[]>([]);
-
-  useEffect(() => {
-    const urls = objectUrls.current;
-    return () => urls.forEach((u) => URL.revokeObjectURL(u));
-  }, []);
-
-  const loadPreviews = useCallback((family: PickerFamily) => {
-    for (const t of family.templates) {
-      if (t.id in previewsRef.current) continue;
-      previewsRef.current[t.id] = null;
-      fetch(`/api/backend${t.preview_path}`, { credentials: "same-origin", cache: "no-store" })
-        .then((res) => (res.ok ? res.blob() : Promise.reject(new Error(String(res.status)))))
-        .then((blob) => {
-          const url = URL.createObjectURL(blob);
-          objectUrls.current.push(url);
-          previewsRef.current[t.id] = url;
-          setPreviews({ ...previewsRef.current });
-        })
-        .catch(() => {
-          setFailed((prev) => new Set(prev).add(t.id));
-          previewsRef.current[t.id] = null;
-          setPreviews({ ...previewsRef.current });
-        });
-    }
-  }, []);
-
-  useEffect(() => {
-    const family = families.find((f) => f.id === openFamily);
-    if (family) loadPreviews(family);
-  }, [families, openFamily, loadPreviews]);
-
   function toggle(id: string) {
     const adding = !selected.includes(id);
     onChange(adding ? [...selected, id] : selected.filter((x) => x !== id));
@@ -189,8 +155,8 @@ export function TemplatePicker({
     <div className="space-y-2">
       <p className="text-xs text-muted">
         {selected.length
-          ? `${selected.length} template${selected.length === 1 ? "" : "s"} selected. Quote/carousel/story picks guide autonomous posts; video/motion picks are Studio templates. Leave a family empty for defaults.`
-          : "Nothing selected — autonomous posts use default quote/carousel/story templates. Video and motion templates are made in Studio."}
+          ? `${selected.length} template${selected.length === 1 ? "" : "s"} selected. Picks guide autonomous posts — video picks and the mindsetvibrations motion template render and schedule on their own; other motion templates are Studio-only for now and never auto-post. Leave a family empty for defaults.`
+          : "Nothing selected — autonomous posts use default quote/carousel/story templates. Select video templates (or mindsetvibrations motion) to have them rendered and scheduled automatically."}
       </p>
       {shortcutRow("★ Favourites", favorites)}
       {shortcutRow("Recently used", recent)}
@@ -215,8 +181,10 @@ export function TemplatePicker({
             </button>
             {open ? (
               <div className="space-y-2 px-3 pb-3">
-                {family.id === "video" || family.id === "motion" ? (
-                  <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">Studio template — select it here as a preference, then create the video in Content Studio. Autonomous scheduling does not render this family yet.</p>
+                {family.id === "video" ? (
+                  <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">Autonomous templates — selected picks are rendered, judged and scheduled automatically (one render per tick). You can also create one by hand in Content Studio.</p>
+                ) : family.id === "motion" ? (
+                  <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">Only mindsetvibrations renders autonomously today (fresh script each post, one render per tick). The other motion templates are Studio-only for now — selecting them does not auto-post; create them by hand in Content Studio.</p>
                 ) : null}
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -241,7 +209,6 @@ export function TemplatePicker({
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
                   {family.templates.map((t) => {
                     const checked = selected.includes(t.id);
-                    const preview = previews[t.id];
                     return (
                       <div
                         key={t.id}
@@ -261,6 +228,11 @@ export function TemplatePicker({
                           />
                           <span className="min-w-0">
                             <span className="block font-medium text-foreground">{t.name}</span>
+                            {family.id === "motion" ? (
+                              <span className="mt-0.5 inline-block rounded-full border border-stroke px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                                {t.id === "mindsetvibrations" ? "Auto-renders" : "Studio only"}
+                              </span>
+                            ) : null}
                             <span className="mt-0.5 line-clamp-2 block text-muted">
                               {cleanDescription(t.description || "")}
                             </span>
@@ -273,19 +245,12 @@ export function TemplatePicker({
                             <span aria-hidden="true">{favorites.includes(t.id) ? "★" : "☆"}</span>
                           </button>
                         </span>
-                        {preview ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={preview}
-                            alt={`${t.name} preview`}
-                            className="aspect-[4/5] w-full rounded-lg border border-stroke object-cover"
-                            loading="lazy"
-                          />
-                        ) : (
-                          <span className="flex aspect-[4/5] w-full items-center justify-center rounded-lg border border-stroke bg-inset px-2 text-center text-muted">
-                            {failed.has(t.id) ? "Preview unavailable" : "Loading preview…"}
-                          </span>
-                        )}
+                        <LazyPreviewImage
+                          path={t.preview_path}
+                          alt={`${t.name} preview`}
+                          className="aspect-[4/5] w-full rounded-lg border border-stroke object-cover"
+                          placeholderClassName="aspect-[4/5] w-full rounded-lg"
+                        />
                       </div>
                     );
                   })}

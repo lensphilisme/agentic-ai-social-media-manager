@@ -6,6 +6,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { apiGetJson } from "@/lib/server-api";
 import { formatWhen, DEFAULT_TIMEZONE } from "@/lib/display-time";
 import { ABTestsClient, type ABTest } from "./ABTestsClient";
+import { AnalyticsFilters } from "./AnalyticsFilters";
 import { WeeklyReport } from "@/components/WeeklyReport";
 
 type AnalyticsSearch = {
@@ -72,6 +73,9 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
       comments?: number;
       shares?: number;
       measured?: boolean;
+      measured_at?: string | null;
+      stale?: boolean;
+      freshness_label?: string;
     }[];
   };
   type BestTypes = {
@@ -108,6 +112,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
     post: { post_id: number; snippet?: string; content_type: string;
       template_key: string | null; published_time: string | null;
       agent_name: string | null; page_name: string | null; measured: boolean;
+      measured_at?: string | null; stale?: boolean; freshness_label?: string;
       likes: number; comments: number; shares: number; impressions: number;
       engagement_points: number; engagement_rate: number };
     history: { timestamp: string | null; likes: number; comments: number;
@@ -259,42 +264,11 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
           nav. Tabs keep each dashboard section one focused screen; the
           server-side fetches above are untouched and every section is passed
           in as tab content. */}
-      <form method="get" action="/analytics" aria-label="Analytics filters"
-        className="rounded-2xl border border-stroke bg-surface p-4">
-        <input type="hidden" name="tab" value={activeTab} />
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="text-sm text-muted">From
-            <input type="date" name="date_from" defaultValue={filters.date_from} className="field mt-1" />
-          </label>
-          <label className="text-sm text-muted">To
-            <input type="date" name="date_to" defaultValue={filters.date_to} className="field mt-1" />
-          </label>
-          <label className="text-sm text-muted">Agent
-            <select name="agent_id" defaultValue={filters.agent_id} className="field mt-1">
-              <option value="">All agents</option>
-              {agentOptions.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select>
-          </label>
-          <label className="text-sm text-muted">Page
-            <select name="page_id" defaultValue={filters.page_id} className="field mt-1">
-              <option value="">All pages</option>
-              {pageOptions.map((pg) => (
-                <option key={pg.id} value={pg.id}>{pg.page_name || `${pg.platform} page ${pg.id}`}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <button type="submit" className="action action-primary">Apply filters</button>
-          <a href="/analytics" className="action">Clear</a>
-          <span className="text-xs text-muted-2">
-            Dates use your account timezone. Filters apply to every tab below.
-          </span>
-        </div>
-      </form>
+      <AnalyticsFilters filters={filters} activeTab={activeTab} agentOptions={agentOptions} pageOptions={pageOptions} />
 
       <SectionTabs
         defaultTab={activeTab}
+        urlTabParam="tab"
         tabs={[
           {
             id: "overview",
@@ -382,7 +356,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
             ) : null}
             {!postInsights.post.measured ? (
               <p className="mt-3 text-sm text-muted">
-                No measured numbers for this post yet — refresh analytics from the Dashboard,
+                Not measured yet — refresh analytics from the Dashboard,
                 then check back. Nothing here is estimated.
               </p>
             ) : (
@@ -421,6 +395,13 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
                 ) : (
                   <p className="mt-3 text-sm text-muted">This post has no template recorded, so there is no template comparison for it.</p>
                 )}
+                {postInsights.post.stale && postInsights.post.measured_at ? (
+                  <p className="mt-3 text-sm text-muted">
+                    These numbers are stale as of {formatWhen(postInsights.post.measured_at, accountTimezone)} — refresh analytics for current numbers.
+                  </p>
+                ) : postInsights.post.measured_at ? (
+                  <p className="mt-3 text-xs text-muted-2">Measured {formatWhen(postInsights.post.measured_at, accountTimezone)}.</p>
+                ) : null}
                 <h3 className="mt-5 text-sm font-medium text-foreground/80">How its numbers grew</h3>
                 {postInsights.history.length === 0 ? (
                   <p className="mt-2 text-sm text-muted">No measurement history yet.</p>
@@ -469,7 +450,16 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
                     {p.template_key ? <span className="mt-1 block break-words font-mono">{p.template_key}</span> : null}
                   </td>
                   <td data-label="Engagement" className="px-5 py-4 text-xs text-muted">
-                    {p.engagement_points} points · {(Number(p.engagement_rate || 0) * 100).toFixed(2)}% of viewers reacted
+                    {p.measured === false ? (
+                      <span>Not measured yet</span>
+                    ) : (
+                      <>
+                        {p.engagement_points} points · {(Number(p.engagement_rate || 0) * 100).toFixed(2)}% of viewers reacted
+                        {p.stale && p.measured_at ? (
+                          <span className="mt-1 block">Stale as of {formatWhen(p.measured_at, accountTimezone)}</span>
+                        ) : null}
+                      </>
+                    )}
                   </td>
                   <td data-label="Published" className="px-5 py-4 text-xs text-muted">
                     {p.published_time ? formatWhen(p.published_time, accountTimezone) : "-"}

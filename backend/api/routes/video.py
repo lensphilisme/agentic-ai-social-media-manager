@@ -19,8 +19,7 @@ from backend.api.schemas.video import (
     VeoWaitRequest,
 )
 from backend.db.session import get_db
-from backend.media_engine.storage.local import LocalMediaStorage
-from backend.media_engine.storage.s3 import build_s3_storage_from_settings
+from backend.media_engine.storage import get_media_storage
 from backend.models.media_asset import MediaAsset
 from backend.video_engine.gemini_video import GeminiVideoClient, GeminiVideoConfig
 from backend.video_engine.veo import VeoClient, VeoConfig, build_veo_media_obj, extract_video_uris_from_operation
@@ -37,9 +36,7 @@ _SYSTEM_INSTRUCTIONS_VIDEO = (
 
 
 def _storage():
-    if (settings.media_storage or "local").lower() == "s3":
-        return build_s3_storage_from_settings()
-    return LocalMediaStorage()
+    return get_media_storage()
 
 
 def _gemini_video_client() -> GeminiVideoClient:

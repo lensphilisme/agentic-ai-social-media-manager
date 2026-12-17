@@ -72,7 +72,10 @@ def run_ai_video_job(job_id: int) -> dict:
             )
             job.status = "done"
             job.progress = 100
-            job.video_path = result.get("video_path")
+            # Durable /media-files/ path when the render was stamped
+            # onto a draft (Studio preview can play it, and it survives
+            # redeploys); the local artefact path only when unstamped.
+            job.video_path = result.get("media_url") or result.get("video_path")
             job.post_id = result.get("post_id")
             job.estimated_cost_usd = result.get("estimated_cost_usd")
             job.result_json = json.dumps(result, default=str)

@@ -157,6 +157,42 @@ def all_template_ids() -> set[str]:
     return ids
 
 
+def motion_template_ids() -> set[str]:
+    """Ids in the motion-design family (HyperFrames templates)."""
+    try:
+        from backend.video_pipeline.motion_design import list_motion_templates
+
+        return {t["key"] for t in list_motion_templates()}
+    except Exception:  # registries are local data; never block selection
+        return set()
+
+
+def video_template_ids() -> set[str]:
+    """Ids in the deep video-template family."""
+    try:
+        from backend.video_pipeline.video_templates import list_video_templates
+
+        return {t["key"] for t in list_video_templates()}
+    except Exception:
+        return set()
+
+
+def template_family(template_id: str) -> str | None:
+    """Picker family for one id: ``"motion"`` / ``"video"`` / ``None``.
+
+    Only the two video-producing families are resolved here — the
+    autonomous motion/video pipeline (``backend/orchestrator/
+    motion_video.py``) is the caller; quote/carousel/story ids return
+    ``None`` because the scheduler's existing paths own them.
+    """
+    tid = str(template_id or "")
+    if tid in motion_template_ids():
+        return "motion"
+    if tid in video_template_ids():
+        return "video"
+    return None
+
+
 def unknown_template_ids(selected: list[str]) -> list[str]:
     from backend.wave4 import parse_user_style_id
 

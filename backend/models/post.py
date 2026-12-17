@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -39,6 +39,12 @@ class Post(Base):
 
     scheduled_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     published_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Row birth time (item 4): draft-retention cleanup needs an age.
+    # Nullable — rows predating the column have unknown age and are
+    # never treated as abandoned on age alone.
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=True
+    )
 
     engagement_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     engagement_points: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

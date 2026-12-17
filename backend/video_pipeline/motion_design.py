@@ -594,6 +594,53 @@ def _require_prereqs(prereqs: dict, *, need_hyperframes: bool) -> None:
         )
 
 
+def _stage_template_work(key: str, out_dir: str | Path) -> Path:
+    """Stage a writable work copy of a template + ``_shared/``.
+
+    The vendored tree is never written to; the shipped scripts expect
+    ``../../_shared`` relative to the template dir, which resolves to
+    ``out_dir/_shared`` in this layout.
+    """
+    out = Path(out_dir)
+    work = out / "work" / key
+    if work.exists():
+        shutil.rmtree(work)
+    shutil.copytree(TEMPLATES_DIR / key, work,
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    shared_dest = out / "_shared"
+    if shared_dest.exists():
+        shutil.rmtree(shared_dest)
+    shutil.copytree(ENGINE_SHARED_DIR, shared_dest)
+    return work
+
+
+def _render_hyperframes(key: str, build_dir: Path, out_dir: str | Path,
+                        *, fps: int,
+                        tmpdir: str | Path | None = None) -> dict:
+    """Render ``build_dir/index.html`` to ``out.mp4`` via HyperFrames."""
+    work_tmp = Path(tmpdir) if tmpdir else (Path(out_dir) / ".tmp")
+    work_tmp.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, TMPDIR=str(work_tmp))
+    video_path = build_dir / "out.mp4"
+    proc = subprocess.run(
+        ["npx", "--yes", HYPERFRAMES_SPEC, "render", "-f", str(fps),
+         "--format", "mp4", "-c", "index.html", "-o", "out.mp4"],
+        cwd=str(build_dir), capture_output=True, text=True,
+        timeout=3600, env=env,
+    )
+    if proc.returncode != 0 or not video_path.is_file():
+        raise MotionDesignError(
+            f"HyperFrames render failed for motion template {key!r} "
+            f"(exit {proc.returncode}):\n"
+            f"{(proc.stderr or proc.stdout)[-3000:]}"
+        )
+    return {
+        "video_path": str(video_path),
+        "hyperframes_stdout": proc.stdout.strip().splitlines()[-1]
+        if proc.stdout.strip() else "",
+    }
+
+
 def build_motion_template_html(key: str, out_dir: str | Path) -> dict:
     """Run a template's shipped example build: produces ``index.html``.
 
@@ -617,16 +664,7 @@ def build_motion_template_html(key: str, out_dir: str | Path) -> dict:
     # before any build code runs. A missing playbook fails the build
     # loudly here, never a silent ungoverned render.
     skills_loaded = load_template_skill_playbooks(key)
-    out = Path(out_dir)
-    work = out / "work" / key
-    if work.exists():
-        shutil.rmtree(work)
-    shutil.copytree(TEMPLATES_DIR / key, work,
-                    ignore=shutil.ignore_patterns("__pycache__"))
-    shared_dest = out / "_shared"
-    if shared_dest.exists():
-        shutil.rmtree(shared_dest)
-    shutil.copytree(ENGINE_SHARED_DIR, shared_dest)
+    work = _stage_template_work(key, out_dir)
     proc = subprocess.run(
         [sys.executable, "script_example.py"],
         cwd=str(work), capture_output=True, text=True, timeout=600,
@@ -683,25 +721,256 @@ def render_motion_template(key: str, out_dir: str | Path,
             visuals, build_dir / "assets")
     if not with_hyperframes:
         return result
-    work_tmp = Path(tmpdir) if tmpdir else (Path(out_dir) / ".tmp")
-    work_tmp.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, TMPDIR=str(work_tmp))
-    video_path = build_dir / "out.mp4"
-    proc = subprocess.run(
-        ["npx", "--yes", HYPERFRAMES_SPEC, "render", "-f", str(fps),
-         "--format", "mp4", "-c", "index.html", "-o", "out.mp4"],
-        cwd=str(build_dir), capture_output=True, text=True,
-        timeout=3600, env=env,
-    )
-    if proc.returncode != 0 or not video_path.is_file():
+    result.update(_render_hyperframes(key, build_dir, out_dir,
+                                      fps=fps, tmpdir=tmpdir))
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Script-driven autonomous render (god-level wave item 1).
+#
+# ``render_motion_template`` above renders the template's SHIPPED EXAMPLE
+# composition — right for proofs/thumbnails, wrong for autonomous posting
+# (the same example video would publish again and again, and the
+# mindsetvibrations README's iron rule forbids reusing its diagram
+# sequence for different content). The autonomous pipeline therefore
+# builds a FRESH composition from the generated script beats:
+# mindsetvibrations first (its Film/karaoke/motif API is scriptable);
+# other motion templates have no script-driven builder yet and raise a
+# clear error instead of silently publishing their example.
+# ---------------------------------------------------------------------------
+
+#: Motion templates with a fresh-script autonomous builder.
+SCRIPT_RENDER_TEMPLATES: frozenset[str] = frozenset({"mindsetvibrations"})
+
+_MAX_SCRIPT_PHRASES = 8
+_KARAOKE_LINE_CHARS = 32  # mv1 maxw 880px at 48px Poppins, with margin
+
+
+def _karaoke_lines(words: list[str]) -> list[list[int]]:
+    """Greedy word-wrap into [start, end] index ranges, ≤32 chars/line."""
+    lines: list[list[int]] = []
+    start = 0
+    length = 0
+    for i, word in enumerate(words):
+        add = len(word) if i == start else len(word) + 1
+        if i > start and length + add > _KARAOKE_LINE_CHARS:
+            lines.append([start, i - 1])
+            start, length = i, len(word)
+        else:
+            length += add
+    lines.append([start, len(words) - 1])
+    return lines
+
+
+def plan_script_phrases(beats: list[str]) -> list[dict]:
+    """Split script beats into karaoke phrases the template can draw.
+
+    The mv1 caption system supports at most 2 lines per phrase, so a
+    beat wraps into consecutive phrases of ≤2 lines. Each phrase gets
+    an estimated duration from its word count (no VO timings exist for
+    the silent autonomous render — timings are authored stand-ins,
+    exactly like the shipped example). Pure function: no I/O.
+    """
+    phrases: list[dict] = []
+    for beat in beats or []:
+        words = str(beat or "").split()
+        while words:
+            # Longest prefix that wraps into ≤2 karaoke lines, then
+            # balance the two lines so no orphan word dangles alone.
+            take = 0
+            for n in range(1, len(words) + 1):
+                if len(_karaoke_lines(words[:n])) <= 2:
+                    take = n
+                else:
+                    break
+            chunk_words, words = words[:take], words[take:]
+            if len(chunk_words) > 1 and len(" ".join(chunk_words)) > _KARAOKE_LINE_CHARS:
+                split = min(
+                    range(1, len(chunk_words)),
+                    key=lambda i: max(
+                        len(" ".join(chunk_words[:i])),
+                        len(" ".join(chunk_words[i:])),
+                    ),
+                )
+                balanced = [[0, split - 1], [split, len(chunk_words) - 1]]
+                widths = [
+                    len(" ".join(chunk_words[a:b + 1])) for a, b in balanced
+                ]
+                # Balancing must never break the caption width limit;
+                # the greedy wrap is the fallback.
+                chunk_lines = (
+                    balanced if max(widths) <= _KARAOKE_LINE_CHARS
+                    else _karaoke_lines(chunk_words)
+                )
+            else:
+                chunk_lines = [[0, len(chunk_words) - 1]]
+            keyword = max(
+                (w.strip(".,!?;:'\"") for w in chunk_words),
+                key=lambda w: len(w) if w.isalpha() else 0,
+                default="",
+            )
+            phrases.append({
+                "words": chunk_words,
+                "lines": chunk_lines,
+                "keyword": keyword.upper()[:14] if len(keyword) >= 4 else "",
+                "duration": round(max(2.6, len(chunk_words) * 0.34 + 0.9), 2),
+            })
+            if len(phrases) >= _MAX_SCRIPT_PHRASES:
+                return phrases
+    return phrases
+
+
+_AUTONOMOUS_BUILD_SCRIPT = '''#!/usr/bin/env python3
+"""Generated fresh-script build (autonomous motion pipeline).
+
+Reads autonomous_script.json ({title, phrases}) staged beside this
+file and builds a NEW mindsetvibrations composition from those beats:
+one diagram scene + karaoke phrase per beat, motifs rotating. This is
+never the shipped example composition.
+"""
+import json
+import os
+import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from template import Film
+import motifs  # noqa: F401  (attaches diagram builders to Film)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "example_build")
+os.makedirs(OUT, exist_ok=True)
+
+with open(os.path.join(HERE, "autonomous_script.json"), encoding="utf-8") as fh:
+    spec = json.load(fh)
+phrases = spec["phrases"]
+total = sum(p["duration"] for p in phrases) + 0.4
+film = Film(spec.get("title") or "Untitled", total,
+            assets_dir=os.path.join(HERE, "assets"),
+            engine="vector", seed=7)
+
+t = 0.0
+for i, phrase in enumerate(phrases):
+    dur = phrase["duration"]
+    keyword = phrase.get("keyword") or ""
+    film.scene(f"b{i + 1}", t, t + dur)
+    motif = i % 4
+    if motif == 0:
+        film.m_circle(f"d{i + 1}", 540, 770, 150, t0=t + 0.1,
+                      label=keyword or "ONE IDEA")
+    elif motif == 1:
+        film.m_teal_circle(f"d{i + 1}", 540, 770, 150, t0=t + 0.1,
+                           dur=max(1.0, dur - 0.4),
+                           label=keyword or "EVERY TIME")
+    elif motif == 2:
+        film.m_infinity(f"d{i + 1}", 540, 800, 400, 170, t0=t + 0.1,
+                        dur=min(2.0, max(1.0, dur - 0.6)),
+                        orbit_hold=max(0.5, dur - 2.2))
+    else:
+        film.m_tally(f"d{i + 1}", x_num=170, x0=240, x1=820, x_x=870,
+                     y0=735, n=4, spacing=88, t0=t + 0.2,
+                     header=keyword or "COUNT IT")
+    film.end_scene()
+    words = [(w, t + 0.15 + n * 0.34) for n, w in enumerate(phrase["words"])]
+    film.karaoke(f"k{i + 1}", words,
+                 keywords=[keyword] if keyword else [],
+                 style="mv1", breaks=phrase["lines"], hold=0.5)
+    t += dur
+
+film.build(os.path.join(OUT, "index.html"))
+for asset in ["gsap.min.js", "Poppins-Regular.ttf", "Poppins-Bold.ttf",
+              "ZillaSlab-Bold.ttf", "Caprasimo-Regular.ttf",
+              "OpenSans-BoldItalic.ttf"]:
+    src = os.path.join(HERE, "assets", asset)
+    if os.path.isfile(src):
+        shutil.copy(src, OUT)
+print(f"autonomous build: {len(phrases)} phrases, {total:.1f}s")
+'''
+
+
+def build_motion_script_html(key: str, beats: list[str],
+                             out_dir: str | Path,
+                             *, title: str = "") -> dict:
+    """Build a fresh composition from script ``beats`` (no HyperFrames).
+
+    Only templates in :data:`SCRIPT_RENDER_TEMPLATES` support this;
+    others raise :class:`MotionDesignError` — autonomous posting must
+    never fall back to publishing a template's shipped example.
+    """
+    get_motion_template(key)  # unknown key raises, as everywhere else
+    if key not in SCRIPT_RENDER_TEMPLATES:
         raise MotionDesignError(
-            f"HyperFrames render failed for motion template {key!r} "
-            f"(exit {proc.returncode}):\n"
-            f"{(proc.stderr or proc.stdout)[-3000:]}"
+            f"Motion template {key!r} has no autonomous script renderer "
+            f"yet (supported: {sorted(SCRIPT_RENDER_TEMPLATES)}); it "
+            "stays Studio-manual until its fresh-script builder lands."
         )
-    result["video_path"] = str(video_path)
-    result["hyperframes_stdout"] = proc.stdout.strip().splitlines()[-1] \
-        if proc.stdout.strip() else ""
+    phrases = plan_script_phrases(beats)
+    if not phrases:
+        raise MotionDesignError(
+            f"Motion template {key!r}: script beats were empty — "
+            "nothing to build."
+        )
+    skills_loaded = load_template_skill_playbooks(key)
+    work = _stage_template_work(key, out_dir)
+    (work / "autonomous_script.json").write_text(
+        json.dumps({"title": (title or "Untitled")[:120],
+                    "phrases": phrases}),
+        encoding="utf-8",
+    )
+    (work / "autonomous_build.py").write_text(
+        _AUTONOMOUS_BUILD_SCRIPT, encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "autonomous_build.py"],
+        cwd=str(work), capture_output=True, text=True, timeout=600,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    if proc.returncode != 0:
+        raise MotionDesignError(
+            f"Motion template {key!r} autonomous build failed "
+            f"(exit {proc.returncode}):\n{proc.stderr[-2000:]}"
+        )
+    index_html = work / "example_build" / "index.html"
+    if not index_html.is_file():
+        raise MotionDesignError(
+            f"Motion template {key!r} autonomous build produced no "
+            f"index.html (expected {index_html})"
+        )
+    return {
+        "key": key,
+        "index_html": str(index_html),
+        "work_dir": str(work),
+        "skills_loaded": skills_loaded,
+        "phrases": len(phrases),
+        "duration_seconds": round(
+            sum(p["duration"] for p in phrases) + 0.4, 2),
+        "stdout": proc.stdout.strip().splitlines()[-1]
+        if proc.stdout.strip() else "",
+    }
+
+
+def render_motion_script(key: str, beats: list[str],
+                         out_dir: str | Path,
+                         *, title: str = "",
+                         fps: int = HYPERFRAMES_FPS,
+                         with_hyperframes: bool = True,
+                         tmpdir: str | Path | None = None) -> dict:
+    """Fresh-script build + HyperFrames render to MP4 (silent).
+
+    Same contract as :func:`render_motion_template`, but the
+    composition is built from ``beats`` instead of the shipped
+    example. No voice-over is muxed: the karaoke timings are authored
+    stand-ins, like the example build.
+    """
+    prereqs = check_prerequisites()
+    _require_prereqs(prereqs, need_hyperframes=with_hyperframes)
+    built = build_motion_script_html(key, beats, out_dir, title=title)
+    result = {**built, "video_path": None, "fps": fps}
+    if not with_hyperframes:
+        return result
+    build_dir = Path(built["index_html"]).parent
+    result.update(_render_hyperframes(key, build_dir, out_dir,
+                                      fps=fps, tmpdir=tmpdir))
     return result
 
 

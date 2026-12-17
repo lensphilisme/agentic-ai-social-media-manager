@@ -17,6 +17,9 @@ from backend.models.post import Post
 
 
 WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+# A snapshot older than this is labelled stale (collector runs far more
+# often than daily when healthy, so >24h means collection is behind).
+STALE_AFTER = timedelta(hours=24)
 # Best-time honesty thresholds: a suggestion needs a real sample behind it.
 BEST_TIME_MIN_POSTS = 8
 BEST_TIME_MIN_PER_SLOT = 2
@@ -64,16 +67,36 @@ def _latest_map(db: Session, post_ids: list[int]) -> dict[int, Analytics]:
     return out
 
 
-def _metrics(row: Analytics | None, post: Post | None = None) -> dict:
+def _metrics(row: Analytics | None, post: Post | None = None, *, now: datetime | None = None) -> dict:
+    """Metrics with honest freshness (item 5).
+
+    Unmeasured posts keep numeric zeros only for shape compatibility —
+    ``measured=False`` + ``freshness_label="not measured yet"`` is the
+    truth the UI must show instead of those zeros. A measured snapshot
+    carries ``measured_at`` and, past ``STALE_AFTER``, ``stale=True``
+    with a "stale as of …" label.
+    """
     if row is None:
         return {"likes": 0, "comments": 0, "shares": 0, "impressions": 0,
                 "engagement_rate": float(post.engagement_score) if post else 0.0,
                 "engagement_points": int(post.engagement_points) if post else 0,
-                "measured": False}
+                "measured": False, "measured_at": None, "stale": False,
+                "freshness_label": "not measured yet"}
+    measured_at = _aware(row.timestamp)
+    now = _aware(now) or datetime.now(timezone.utc)
+    stale = measured_at is not None and now - measured_at > STALE_AFTER
+    if measured_at is None:
+        label = "measured (time unknown)"
+    elif stale:
+        label = f"stale as of {measured_at.isoformat()}"
+    else:
+        label = f"measured {measured_at.isoformat()}"
     return {"likes": int(row.likes), "comments": int(row.comments), "shares": int(row.shares),
             "impressions": int(row.impressions),
             "engagement_rate": float(row.engagement_rate),
-            "engagement_points": int(row.engagement_points), "measured": True}
+            "engagement_points": int(row.engagement_points), "measured": True,
+            "measured_at": measured_at.isoformat() if measured_at else None,
+            "stale": stale, "freshness_label": label}
 
 
 def _snippet(post: Post) -> str:

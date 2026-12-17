@@ -390,7 +390,7 @@ def capture_and_store(
     selector, honesty note). Raises ValueError for invalid URLs and
     RuntimeError when the capture fails or the page needs login.
     """
-    from backend.media_engine.storage.local import LocalMediaStorage
+    from backend.media_engine.storage import get_media_storage
 
     validate_screenshot_url(url, allow_file=False)
     tmp_path = Path(f"/tmp/screenshot-repost-{uuid.uuid4().hex[:8]}.png")
@@ -400,7 +400,7 @@ def capture_and_store(
     finally:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
-    storage = LocalMediaStorage()
+    storage = get_media_storage()
     preview_url = storage.put_png(
         key=f"screenshots/user_{user_id}/{uuid.uuid4().hex[:12]}.png",
         png_bytes=png_bytes,

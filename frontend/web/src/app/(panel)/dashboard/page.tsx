@@ -5,6 +5,7 @@ import { TopBar } from "@/components/TopBar";
 import { apiGetJson } from "@/lib/server-api";
 import { TopCommentsClient } from "./TopCommentsClient";
 import { OnboardingChecklist } from "@/components/OnboardingChecklist";
+import { NeedsAttention } from "@/components/NeedsAttention";
 
 type Overview = {
   user_id: number;
@@ -55,6 +56,14 @@ export default async function DashboardPage() {
       {!data ? <div role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-4 text-sm text-danger">Dashboard data could not be loaded. Check the API connection and refresh; the displayed zeros are not confirmed totals.</div> : null}
 
       <OnboardingChecklist />
+
+      {data ? (
+        <NeedsAttention
+          pendingApprovals={data.pending_post_approvals}
+          pendingComments={data.pending_comments}
+          hasPagesOrAgents={pagesConnected > 0 || activeAgents > 0}
+        />
+      ) : null}
 
       <section className="grid grid-cols-1 gap-4 md:grid-cols-4">
         <StatCard

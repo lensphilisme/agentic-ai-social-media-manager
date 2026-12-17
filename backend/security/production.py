@@ -61,3 +61,10 @@ def validate_production():
     if any(not value.strip().startswith('https://') for value in settings.cors_allow_origins.split(',') if value.strip()):
         raise RuntimeError('Production browser origins must use HTTPS')
     validate_trusted_client_ip_header(settings.trusted_client_ip_header)
+    # Warn (never fail startup) when IG cross-posting is enabled but no
+    # PUBLIC_BASE_URL/RENDER_EXTERNAL_URL resolves for signed media URLs.
+    try:
+        from backend.security.signed_media import log_public_base_url_warning_if_needed
+        log_public_base_url_warning_if_needed()
+    except Exception:
+        pass

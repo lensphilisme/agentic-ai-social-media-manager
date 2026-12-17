@@ -54,7 +54,7 @@ const statusHelp: Record<string, string> = {
   skipped: "Ignored",
 };
 
-function CommentCard({ comment, zone, onChange, selected, onSelect }: { comment: Comment; zone: string; onChange: () => Promise<void>; selected: boolean; onSelect: (id: number, on: boolean) => void }) {
+function CommentCard({ comment, zone, onChange, selected, onSelect, onDirtyChange }: { comment: Comment; zone: string; onChange: () => Promise<void>; selected: boolean; onSelect: (id: number, on: boolean) => void; onDirtyChange: (id: number, dirty: boolean) => void }) {
   const [draft, setDraft] = useState(comment.suggested_reply || "");
   const [savedDraft, setSavedDraft] = useState(comment.suggested_reply || "");
   const [busy, setBusy] = useState(false);
@@ -68,6 +68,13 @@ function CommentCard({ comment, zone, onChange, selected, onSelect }: { comment:
   const suggestionRequest = useRef<AbortController | null>(null);
 
   useEffect(() => () => suggestionRequest.current?.abort(), []);
+
+  // Tell the inbox which cards hold unsaved edits, so a bulk action can
+  // warn before it sends the saved version / discards the edit instead.
+  useEffect(() => {
+    onDirtyChange(comment.id, dirty);
+    return () => onDirtyChange(comment.id, false);
+  }, [comment.id, dirty, onDirtyChange]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -147,7 +154,7 @@ function CommentCard({ comment, zone, onChange, selected, onSelect }: { comment:
       ) : null}
       {editable.has(comment.reply_status) ? (
         <>
-          <label className="block text-sm">Reply draft
+          <label className="block text-sm">Reply draft{dirty ? <span className="ml-2 text-xs font-medium text-warning">Unsaved changes</span> : null}
             <textarea className="field mt-2" rows={4} maxLength={5000} value={draft} disabled={busy} onChange={(event) => setDraft(event.target.value)} placeholder="Generate a suggestion or write a reply…" />
           </label>
           <div className="flex flex-wrap gap-2">
@@ -365,6 +372,15 @@ export function CommentsClient({ zone, initialStatus }: { zone: string; initialS
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkNotice, setBulkNotice] = useState("");
+  const [dirtyIds, setDirtyIds] = useState<Set<number>>(new Set());
+  const onDirtyChange = useCallback((id: number, dirty: boolean) => {
+    setDirtyIds((prev) => {
+      if (prev.has(id) === dirty) return prev;
+      const next = new Set(prev);
+      if (dirty) next.add(id); else next.delete(id);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     apiGetJson<AgentRow[]>("/agents?user_id=1").then(setAgents).catch(() => setAgents([]));
@@ -400,9 +416,23 @@ export function CommentsClient({ zone, initialStatus }: { zone: string; initialS
   const selectable = rows.filter((r) => editable.has(r.reply_status));
   const allSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.id));
 
+  const selectedDirty = [...selected].filter((id) => dirtyIds.has(id)).length;
+
   async function bulk(action: "approve" | "ignore" | "suggest") {
     const ids = [...selected];
     if (!ids.length) return;
+    // Bulk actions work on the SAVED draft and refresh the list after —
+    // unsaved edits on selected comments would be lost or bypassed.
+    if (selectedDirty > 0) {
+      const what = action === "approve"
+        ? "the saved version will be sent, not your unsaved edit"
+        : action === "suggest"
+          ? "new drafts will replace the saved ones and your unsaved edits will be lost"
+          : "your unsaved edits will be lost";
+      if (!window.confirm(
+        selectedDirty + " selected comment(s) have unsaved reply edits — " + what +
+        ". Save those drafts first, or continue anyway?")) return;
+    }
     if (action === "approve" && !window.confirm(
       "Send the saved reply draft for " + ids.length + " selected comment(s) to Facebook? Comments without a draft will be reported, not sent.")) return;
     setBulkBusy(true);
@@ -482,6 +512,11 @@ export function CommentsClient({ zone, initialStatus }: { zone: string; initialS
             Select all on this page ({selectable.length})
           </label>
           <span className="text-sm text-muted">{selected.size} selected</span>
+          {selectedDirty > 0 ? (
+            <span role="status" className="text-sm font-medium text-warning">
+              {selectedDirty} with unsaved reply edits — bulk actions use the saved draft
+            </span>
+          ) : null}
           <button className="action" disabled={bulkBusy || !selected.size} onClick={() => void bulk("suggest")}>Generate drafts</button>
           <button className="action action-primary" disabled={bulkBusy || !selected.size} onClick={() => void bulk("approve")}>Approve and send selected</button>
           <button className="action" disabled={bulkBusy || !selected.size} onClick={() => void bulk("ignore")}>Ignore selected</button>
@@ -493,6 +528,7 @@ export function CommentsClient({ zone, initialStatus }: { zone: string; initialS
       {!loading && !error && !rows.length ? <EmptyState icon="comment" title="No comments here" message="Comments on your published posts land in this inbox for review and replies. Try clearing the search or filters." /> : null}
       {rows.map((comment) => (
         <CommentCard comment={comment} zone={zone} key={comment.id} onChange={refresh}
+          onDirtyChange={onDirtyChange}
           selected={selected.has(comment.id)}
           onSelect={(id, on) => setSelected((prev) => {
             const next = new Set(prev);

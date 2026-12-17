@@ -39,6 +39,22 @@ export default function ConnectPage() {
   const [oauth, setOauth] = useState<"loading" | "configured" | "unavailable">("loading");
   const [oauthBusy, setOauthBusy] = useState(false);
   const [oauthError, setOauthError] = useState("");
+  // Arriving from a Page's "Reconnect" button: ?reconnect=<page_id>&name=…
+  const [reconnect, setReconnect] = useState<{ pageId: string; name: string } | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const pageIdParam = params.get("reconnect");
+    if (!pageIdParam) return;
+    const apply = window.setTimeout(() => {
+      setReconnect({ pageId: pageIdParam, name: params.get("name") || "" });
+      // Prefill the manual form for the same Page, in case Facebook Login
+      // is unavailable and they reconnect with a token instead.
+      setPageId(pageIdParam);
+      if (params.get("name")) setPageName(params.get("name") || "");
+    }, 0);
+    return () => window.clearTimeout(apply);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -101,6 +117,9 @@ export default function ConnectPage() {
         user_access_token: userToken.trim(),
       });
       setDiscovered(pages);
+      if (reconnect && pages.some((pg) => pg.page_id === reconnect.pageId)) {
+        setSelected(new Set([reconnect.pageId]));
+      }
       setStatus(pages.length ? `${pages.length} Facebook Pages found. Select the Pages you want to connect.` : "No managed Pages were returned. Check the token and Page permissions.");
     } catch (cause) {
       setError(connectionError(cause, "Page discovery failed. Check the token and Page permissions.", userToken.trim()));
@@ -152,7 +171,14 @@ export default function ConnectPage() {
 
   return (
     <div className="space-y-6">
-      <TopBar title="Connect Facebook Pages" right={<Link href="/pages" className="action">Back to connections</Link>} />
+      <TopBar title={reconnect ? "Reconnect a Facebook Page" : "Connect Facebook Pages"} right={<Link href="/pages" className="action">Back to connections</Link>} />
+      {reconnect ? (
+        <p role="status" className="panel max-w-2xl break-words text-sm">
+          Reconnecting <strong>{reconnect.name || `Page ${reconnect.pageId}`}</strong>: sign in with Facebook
+          below and pick this same Page again. Nothing is removed — its agents, influencers and drafts stay linked,
+          and posting resumes once it is reconnected.
+        </p>
+      ) : null}
       <div className="panel max-w-2xl space-y-4" aria-busy={oauth === "loading" || oauthBusy}>
         <div className="space-y-2">
           <h2 className="break-words text-base font-medium">Connect with Facebook</h2>
@@ -175,7 +201,7 @@ export default function ConnectPage() {
             <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="currentColor">
               <path d="M13.5 21v-7h2.4l.4-3h-2.8V9.1c0-.9.3-1.5 1.6-1.5h1.3V4.9c-.3 0-1.1-.1-2.1-.1-2.1 0-3.6 1.3-3.6 3.7V11H8.2v3h2.5v7h2.8Z" />
             </svg>
-            {oauth === "loading" ? "Checking Facebook Login…" : oauthBusy ? "Opening Facebook…" : "Connect with Facebook"}
+            {oauth === "loading" ? "Checking Facebook Login…" : oauthBusy ? "Opening Facebook…" : reconnect ? "Reconnect with Facebook" : "Connect with Facebook"}
           </button>
         )}
         {oauthError ? <p role="alert" className="break-words text-sm text-danger">{oauthError}</p> : null}

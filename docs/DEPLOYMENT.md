@@ -92,6 +92,59 @@ tick after a quiet period can take ~40s while it wakes — give the cron
 client a generous timeout (the workflow uses 180s and retries once). The
 5-minute ping also keeps the service mostly awake during the day.
 
+## Durable media on the free tier (Render + Neon) and PUBLIC_BASE_URL
+
+The Render web-service disk is **ephemeral**: media written to local disk
+is lost on every redeploy/restart. The default media storage therefore
+keeps bytes in the Postgres database that already persists (Neon):
+
+- `MEDIA_STORAGE` — `db` | `local` | `s3` | `auto` (default). `auto`
+  picks `s3` when `S3_BUCKET` + `S3_ACCESS_KEY_ID` +
+  `S3_SECRET_ACCESS_KEY` are all set, otherwise `db` in production on
+  Postgres, otherwise `local` (dev). **On Render, set
+  `MEDIA_STORAGE=db` explicitly, or remove the variable — do not leave
+  `MEDIA_STORAGE=local` there**, or media keeps dying with the disk.
+- `db` stores one `media_blobs` row per storage key (`key`,
+  `owner_user_id`, `content_type`, `size_bytes`, `sha256`, `data`
+  bytea, timestamps). `/media-files/<key>` URLs are unchanged; the
+  serving route checks the same owner/signature rules, supports HTTP
+  `Range` (206, sliced in SQL), and falls back to a local file when no
+  blob exists. A local file read while in `db` mode is lazily copied
+  into the DB (best-effort) so direct-to-disk writers also become
+  durable once previewed/published.
+- Caps (Neon free is ~0.5 GB total including app data; defaults leave
+  headroom and writes past a cap fail with a clear error, never a
+  silent drop): `MEDIA_DB_MAX_FILE_BYTES` (default 33554432 = 32 MiB),
+  `MEDIA_DB_MAX_TOTAL_BYTES` (default 367001600 = 350 MiB),
+  `MEDIA_DB_MAX_OWNER_BYTES` (default 183500800 = 175 MiB per owner).
+  Re-storing identical bytes under the same key is a no-op. When caps
+  start biting, move to S3-compatible storage (`MEDIA_STORAGE=s3` +
+  the `S3_*` variables) — no code change, same URLs.
+- Import media that still exists on a local disk into the DB (run in a
+  Render shell before it is wiped, or locally against the same
+  `DATABASE_URL`): `python -m backend.media_engine.storage.migrate_local`
+  (`--root <dir>`, `--dry-run`). Idempotent by sha256; re-running
+  imports nothing new; over-cap files are reported and exit non-zero.
+
+Instagram video cross-posting needs a public signed media URL:
+
+- Set on the **backend** service: `PUBLIC_BASE_URL=https://agentic-ai-backend-nffo.onrender.com`
+  (exact value for the current deployment; use your custom domain
+  instead if you add one).
+- If unset, the backend falls back to `RENDER_EXTERNAL_URL`, which
+  Render injects automatically, so signed URLs work on Render even
+  before you set it. Explicit `PUBLIC_BASE_URL` wins.
+- If neither resolves **and** Instagram cross-posting is enabled (a
+  Page with a linked Instagram account + an agent with cross-posting
+  on), startup logs a warning and `GET /health` includes it in a
+  `warnings` array. Health itself does not fail for this.
+
+Exact Render setup for durable media + IG video (backend service env):
+`MEDIA_STORAGE=db`, `PUBLIC_BASE_URL=https://agentic-ai-backend-nffo.onrender.com`.
+No new account, bucket, or paid service is required. The `media_blobs`
+table is created by migrations (`AUTO_MIGRATE`) and, as a safety net,
+on first media write/read.
+
 ## Live Muse gateway (AI without a paid API account)
 
 With `AI_PROVIDER=muse`, text generation does not call OpenAI/Anthropic/

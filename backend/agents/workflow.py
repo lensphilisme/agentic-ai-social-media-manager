@@ -68,12 +68,14 @@ def choose_action(state: AgentCycleState) -> str:
     db = SessionLocal()
     try:
         agent = db.get(Agent, ctx["agent_id"])
-        from backend.orchestrator.approval import DEFAULT_REQUIRE_HUMAN_APPROVAL
-        preview_mode = DEFAULT_REQUIRE_HUMAN_APPROVAL
+        from backend.orchestrator.approval import effective_require_human_approval
         try:
-            preview_mode = bool((agent.guardrails or {}).get("preview_mode", DEFAULT_REQUIRE_HUMAN_APPROVAL)) if agent else DEFAULT_REQUIRE_HUMAN_APPROVAL
+            # Same gate as the scheduler: per-agent override, else
+            # the admin global toggle, default autonomous.
+            preview_mode = effective_require_human_approval(
+                dict(agent.guardrails or {})) if agent else False
         except Exception:
-            preview_mode = DEFAULT_REQUIRE_HUMAN_APPROVAL
+            preview_mode = False
 
         if preview_mode:
             # If we're running approval-first, prefer to *not* generate during the agent cycle
@@ -81,7 +83,7 @@ def choose_action(state: AgentCycleState) -> str:
             upcoming = (
                 db.query(Post)
                 .filter(Post.agent_id == ctx["agent_id"])
-                .filter(Post.post_status.in_(["scheduled", "queued"]))
+                .filter(Post.post_status.in_(["scheduled", "queued", "draft"]))
                 .filter(Post.scheduled_time.isnot(None))
                 .filter(Post.scheduled_time > _utcnow())
                 .count()
@@ -122,6 +124,7 @@ def generate_content(state: AgentCycleState) -> AgentCycleState:
             agent_id=state["agent_id"],
             max_generation_slots=state.get("max_generation_slots"),
             deadline_monotonic=state.get("deadline_monotonic"),
+            max_renders=state.get("max_renders"),
         )
     except Exception as exc:
         return _append_error(state, f"Content generation failed: {exc}")

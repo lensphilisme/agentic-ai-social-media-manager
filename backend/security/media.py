@@ -1,3 +1,4 @@
+import logging
 import mimetypes
 from pathlib import Path, PurePosixPath
 import re
@@ -8,14 +9,30 @@ from config.settings import settings
 
 MAX_MEDIA_BYTES = 24 * 1024 * 1024
 
+logger = logging.getLogger(__name__)
+
+
+def _read_limit() -> int:
+    # DB-stored media may legitimately be up to the per-file cap; serving
+    # must not 413 a file storage accepted.
+    try:
+        return max(MAX_MEDIA_BYTES, int(settings.media_db_max_file_bytes or 0))
+    except Exception:
+        return MAX_MEDIA_BYTES
+
 
 def private_key(url: str) -> str | None:
     try:
         parsed = urlsplit(url)
     except ValueError:
         raise HTTPException(400, 'Invalid media URL') from None
-    allowed_host = urlsplit(settings.public_base_url or '').netloc
-    if parsed.scheme and parsed.netloc not in {allowed_host, 'localhost:8000', '127.0.0.1:8000', 'backend:8000'}:
+    allowed_hosts = {
+        urlsplit(settings.public_base_url or '').netloc,
+        urlsplit(getattr(settings, 'render_external_url', None) or '').netloc,
+        urlsplit(settings.resolved_public_base_url() or '').netloc,
+        'localhost:8000', '127.0.0.1:8000', 'backend:8000',
+    }
+    if parsed.scheme and parsed.netloc not in allowed_hosts:
         return None
     path = unquote(parsed.path)
     if not path.startswith('/media-files/'):
@@ -53,6 +70,23 @@ def check_media_owner(db, key: str | None, user_id: int):
     if owned_match and int(owned_match.group(1)) == user_id:
         return
     if db is not None:
+        # Durable DB media records its owner at write time; a matching
+        # owner allows keys whose path carries no user/agent id (e.g.
+        # channel_assets/...). Mismatch/absent falls through to the
+        # existing rules below — never widens access beyond the owner.
+        try:
+            from sqlalchemy import select as _select
+            from backend.models.media_blob import MediaBlob
+            # Savepoint: a missing table (pre-migration) must not poison
+            # the caller's transaction on Postgres.
+            with db.begin_nested():
+                blob_owner = db.execute(
+                    _select(MediaBlob.owner_user_id).where(MediaBlob.key == key)
+                ).scalar_one_or_none()
+            if blob_owner is not None and int(blob_owner) == user_id:
+                return
+        except Exception:
+            pass
         gateway_match = re.match(r'gateway/(?:image|video)/([A-Za-z0-9-]{8,64})\.[A-Za-z0-9]+$', key)
         if gateway_match:
             from backend.models.gateway_request import GatewayRequest
@@ -87,30 +121,149 @@ def check_media_owner(db, key: str | None, user_id: int):
         raise HTTPException(404, 'Media not found')
 
 
-def read_media(key: str) -> tuple[bytes, str]:
+
+def _storage_kind() -> str:
+    try:
+        from backend.media_engine.storage import resolved_media_storage_kind
+        return resolved_media_storage_kind()
+    except Exception:
+        return 'local'
+
+
+def _local_path(key: str) -> Path | None:
     root = Path(settings.media_local_dir).resolve()
     path = (root / key).resolve()
-    if root not in path.parents or not path.is_file():
-        if settings.media_storage != 's3' or root not in path.parents:
-            raise HTTPException(404, 'Media not found')
-        from backend.media_engine.storage.s3 import build_s3_storage_from_settings
-        store = build_s3_storage_from_settings()
+    if root not in path.parents:
+        return None
+    return path
+
+
+def _s3_configured() -> bool:
+    return bool(settings.s3_bucket and settings.s3_access_key_id and settings.s3_secret_access_key)
+
+
+def _sources() -> list[str]:
+    """Read order. DB first when it is the selected backend (durable
+    copy wins over a stale ephemeral file); local first otherwise
+    (existing behavior), with the other stores as fallbacks so media
+    survives backend switches and pre-migration local files still serve."""
+    kind = _storage_kind()
+    if kind == 'db':
+        order = ['db', 'local']
+    elif kind == 's3':
+        order = ['local', 's3', 'db']
+    else:
+        order = ['local', 'db']
+    if kind == 'db' and _s3_configured():
+        order.append('s3')
+    return order
+
+
+def _stat_source(source: str, key: str) -> tuple[int, str] | None:
+    if source == 'local':
+        path = _local_path(key)
+        if path is None or not path.is_file():
+            return None
+        return path.stat().st_size, mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
+    if source == 'db':
+        from backend.media_engine.storage.db import DbMediaStorage
+        return DbMediaStorage().stat(key=key)
+    if source == 's3':
+        if not _s3_configured():
+            return None
         try:
-            obj = store._client.get_object(Bucket=store._cfg.bucket, Key=key)
-            stream = obj['Body']
-            try:
-                if int(obj.get('ContentLength', 0)) > MAX_MEDIA_BYTES:
-                    raise HTTPException(413, 'Media exceeds preview limit')
-                data = stream.read(MAX_MEDIA_BYTES + 1)
-            finally:
-                stream.close()
-            if len(data) > MAX_MEDIA_BYTES:
-                raise HTTPException(413, 'Media exceeds preview limit')
-            return data, obj.get('ContentType') or 'application/octet-stream'
-        except HTTPException:
-            raise
+            from backend.media_engine.storage.s3 import build_s3_storage_from_settings
+            return build_s3_storage_from_settings().stat(key=key)
         except Exception:
-            raise HTTPException(404, 'Media unavailable') from None
-    if path.stat().st_size > MAX_MEDIA_BYTES:
+            return None
+    return None
+
+
+def _resolve(key: str) -> tuple[str, int, str]:
+    for source in _sources():
+        found = _stat_source(source, key)
+        if found is not None:
+            return source, found[0], found[1]
+    raise HTTPException(404, 'Media not found')
+
+
+def stat_media(key: str) -> tuple[int, str]:
+    """(size, mime) for a media key across DB/local/S3, or 404."""
+    _source, size, mime = _resolve(key)
+    return size, mime
+
+
+def _lazy_ingest(key: str, data: bytes, mime: str) -> None:
+    """Best-effort: a local file read while MEDIA_STORAGE=db (written by
+    a direct-to-disk path that bypasses storage) is copied into the DB
+    so it survives the next redeploy. Never fails the read; quota/cap
+    rejections are logged with the clear storage message."""
+    if _storage_kind() != 'db':
+        return
+    try:
+        from backend.media_engine.storage.db import DbMediaStorage
+        store = DbMediaStorage()
+        if store.stat(key=key) is None:
+            store.put_bytes(key=key, data=data, content_type=mime)
+    except Exception as exc:
+        logger.warning('media lazy-ingest skipped for %s: %s', key, exc)
+
+
+def read_media(key: str) -> tuple[bytes, str]:
+    source, size, mime = _resolve(key)
+    if size > _read_limit():
         raise HTTPException(413, 'Media exceeds preview limit')
-    return path.read_bytes(), mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
+    if source == 'local':
+        path = _local_path(key)
+        data = path.read_bytes()
+        _lazy_ingest(key, data, mime)
+        return data, mime
+    if source == 'db':
+        from backend.media_engine.storage.db import DbMediaStorage
+        found = DbMediaStorage().get_bytes(key=key)
+        if found is None:
+            raise HTTPException(404, 'Media not found')
+        return found
+    # s3
+    try:
+        from backend.media_engine.storage.s3 import build_s3_storage_from_settings
+        found = build_s3_storage_from_settings().get_bytes(key=key)
+    except Exception:
+        found = None
+    if found is None:
+        raise HTTPException(404, 'Media unavailable')
+    if len(found[0]) > _read_limit():
+        raise HTTPException(413, 'Media exceeds preview limit')
+    return found
+
+
+def read_media_range(key: str, start: int, end: int | None) -> tuple[bytes, str, int]:
+    """(slice, mime, total) for HTTP Range serving (Instagram/video
+    fetchers). Slices in SQL / on disk / via S3 Range where possible."""
+    source, size, mime = _resolve(key)
+    if start >= size:
+        return b'', mime, size
+    stop = size - 1 if end is None else min(end, size - 1)
+    if source == 'local':
+        path = _local_path(key)
+        if size <= _read_limit():
+            data = path.read_bytes()
+            _lazy_ingest(key, data, mime)
+            return data[start:stop + 1], mime, size
+        with path.open('rb') as fh:
+            fh.seek(start)
+            return fh.read(stop - start + 1), mime, size
+    if source == 'db':
+        from backend.media_engine.storage.db import DbMediaStorage
+        found = DbMediaStorage().get_range(key=key, start=start, end=stop)
+        if found is None:
+            raise HTTPException(404, 'Media not found')
+        return found
+    try:
+        from backend.media_engine.storage.s3 import build_s3_storage_from_settings
+        found = build_s3_storage_from_settings().get_range(key=key, start=start, end=stop)
+    except Exception:
+        found = None
+    if found is None:
+        raise HTTPException(404, 'Media unavailable')
+    return found

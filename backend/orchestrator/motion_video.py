@@ -1,0 +1,508 @@
+"""Autonomous motion/video execution (god-level wave item 1).
+
+Motion and deep-video templates selected in the template picker
+(``agent.preferred_templates``) used to be Studio-manual only: the
+scheduler ignored them, so selecting e.g. ``mindsetvibrations`` never
+produced a post on its own. This module is the missing wire:
+
+    render -> draft -> self-judge -> approval gate -> queue -> publish
+
+The scheduler (``backend/workers/tasks.py:ensure_scheduled_queue``,
+driven by the cron tick and agent cycles) owns slots, topics, the
+per-tick generation-slot cap and the tick deadline; this module owns
+everything motion/video-specific:
+
+- **Selection**: a slot becomes a motion/video slot when the
+  deterministic per-slot rotation over the agent's picker selection
+  lands on a motion/video template id. Selecting only
+  ``mindsetvibrations`` makes every slot a motion slot; selecting it
+  alongside nine quote templates makes roughly one slot in ten a
+  motion slot. No selection, no motion/video — existing behaviour for
+  every other agent is unchanged.
+- **Render**: video templates reuse the Studio pipeline
+  (``backend/manual/video_service.py:generate_ai_video`` — script,
+  voice, edit, its own judge). Motion templates build a FRESH
+  composition from a generated script
+  (``motion_design.render_motion_script``, mindsetvibrations first);
+  the shipped example composition is never published. Motion
+  templates without a script builder yet are EXCLUDED from the
+  autonomous rotation (logged once per template per process, never
+  retry-failed every tick): they stay Studio-manual, and an agent
+  that selected only unsupported motion falls back to normal
+  text/quote content instead of failure spam. A direct render call
+  for one still fails clearly.
+- **Durable media**: a rendered file is ingested through the media
+  storage factory (``agent_<id>/motion_video/...`` ->
+  ``/media-files/...``) before it can be queued, so the post never
+  carries an ephemeral absolute disk path (``motion_autonomous/`` /
+  ``video_generate/``) that publish/Instagram cannot read after a
+  redeploy. Ingest failure = render failure, nothing queued.
+- **Self-judge always**: the script is judged with the same
+  deterministic judge as the orchestrator. A failing script is never
+  queued — for motion it is not even rendered.
+- **Approval gate**: ``effective_require_human_approval`` (per-agent
+  override, else the admin global toggle, default autonomous). ON ->
+  the post waits as an unapproved draft; OFF -> it is scheduled
+  approved and publish-due sends it at its slot.
+- **Quota charged once**: one ``image`` reservation per render
+  attempt, mirroring the Studio AI-video job route; the script's
+  ``text`` reservation happens inside the content engine, exactly as
+  for every other generated post. A judge-held motion script charges
+  no image quota because nothing renders.
+- **Tick budget**: at most ``MAX_RENDERS_PER_TICK`` renders start per
+  generation phase (and never more than the cron tick's generation
+  slot cap, which the scheduler already enforces), and a render never
+  starts when the tick deadline is closer than
+  ``MIN_RENDER_WINDOW_S`` — the slot defers to a later tick instead.
+  Publish-due runs before/after generation in its own thread, so a
+  long render never blocks due posts.
+- **Failure**: a render/judge failure leaves no draft and no queue
+  entry. The scheduler's reservation row is marked ``failed`` with a
+  clear ``error_message`` (which the notifications centre surfaces as
+  a publish-failure notification), an ``AgentActionLog`` row records
+  the outcome, the topic is released for a later retry, and the
+  failure is logged. Nothing is silently dropped and nothing
+  half-rendered is queued.
+
+The renderer is injectable (``renderer=``) so tests run the whole
+wire with a fake renderer — no HyperFrames, TTS or LLM required.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+logger = logging.getLogger(__name__)
+
+#: Renders started per generation phase. One render can take minutes
+#: (HyperFrames / TTS + ffmpeg), so a tick starts at most one; the
+#: cron tick's generation-slot cap (``cron_tick_max_generation_slots``)
+#: bounds the tick as a whole on top of this.
+MAX_RENDERS_PER_TICK = 1
+
+#: Do not start a render with less than this much tick budget left;
+#: defer the slot to a later tick instead of overrunning into the
+#: next publish phase.
+MIN_RENDER_WINDOW_S = 45.0
+
+
+@dataclass
+class RenderOutcome:
+    """Result of one motion/video slot attempt."""
+
+    status: str  # rendered | judge_failed | render_failed
+    family: str  # motion | video
+    template_key: str
+    video_path: str | None = None
+    caption: str = ""
+    script_text: str = ""
+    judge: dict = field(default_factory=dict)
+    error: str | None = None
+
+
+# Renderer contract: (agent, topic, family, template_key, db) ->
+# RenderOutcome. The default renderer below is the production one;
+# tests inject a fake with the same signature.
+Renderer = Callable[..., RenderOutcome]
+
+
+_FAMILY_IDS_CACHE: tuple[set[str], set[str]] | None = None
+
+
+def _family_ids() -> tuple[set[str], set[str]]:
+    # Registries are local static data; the motion inventory reads the
+    # filesystem, so resolve once per process instead of per slot.
+    global _FAMILY_IDS_CACHE
+    if _FAMILY_IDS_CACHE is None:
+        from backend.template_catalog import (
+            motion_template_ids,
+            video_template_ids,
+        )
+
+        _FAMILY_IDS_CACHE = (motion_template_ids(), video_template_ids())
+    return _FAMILY_IDS_CACHE
+
+
+_UNSUPPORTED_LOGGED: set[str] = set()
+
+
+def supported_motion_ids() -> frozenset[str]:
+    """Motion templates with a fresh-script autonomous builder."""
+    try:
+        from backend.video_pipeline.motion_design import SCRIPT_RENDER_TEMPLATES
+
+        return frozenset(SCRIPT_RENDER_TEMPLATES)
+    except Exception:  # registry is local data; never widen on failure
+        return frozenset({"mindsetvibrations"})
+
+
+def unsupported_motion_selected(preferred_templates) -> list[str]:
+    """Selected motion ids with no autonomous builder (Studio-manual)."""
+    motion_ids, _video_ids = _family_ids()
+    supported = supported_motion_ids()
+    out: list[str] = []
+    for tid in preferred_templates or []:
+        tid = str(tid)
+        if tid in motion_ids and tid not in supported and tid not in out:
+            out.append(tid)
+            if tid not in _UNSUPPORTED_LOGGED:
+                _UNSUPPORTED_LOGGED.add(tid)
+                logger.info(
+                    "Motion template %s has no autonomous script "
+                    "renderer yet; excluded from autonomous "
+                    "rotation (Studio-manual only)", tid,
+                )
+    return out
+
+
+def selected_motion_video(preferred_templates) -> list[tuple[str, str]]:
+    """Autonomously-runnable picker-selected (family, key) pairs.
+
+    Unsupported motion templates are excluded (logged once per
+    template per process) so autonomous selection never picks and
+    retry-fails them every tick; video templates and supported
+    motion (mindsetvibrations) stay in the rotation.
+    """
+    motion_ids, video_ids = _family_ids()
+    supported = supported_motion_ids()
+    picked: list[tuple[str, str]] = []
+    for tid in preferred_templates or []:
+        tid = str(tid)
+        pair = None
+        if tid in motion_ids:
+            if tid not in supported:
+                if tid not in _UNSUPPORTED_LOGGED:
+                    _UNSUPPORTED_LOGGED.add(tid)
+                    logger.info(
+                        "Motion template %s has no autonomous script "
+                        "renderer yet; excluded from autonomous "
+                        "rotation (Studio-manual only)", tid,
+                    )
+                continue
+            pair = ("motion", tid)
+        elif tid in video_ids:
+            pair = ("video", tid)
+        if pair and pair not in picked:
+            picked.append(pair)
+    # mindsetvibrations is the first motion template with an
+    # autonomous script renderer; when selected it leads the rotation.
+    picked.sort(key=lambda p: 0 if p[1] == "mindsetvibrations" else 1)
+    return picked
+
+
+def choose_template_for_slot(
+    preferred_templates, *, agent_id: int, page_id: int, slot_iso: str,
+) -> tuple[str, str] | None:
+    """Deterministic rotation: is this slot a motion/video slot?
+
+    The rotation runs over the agent's eligible picker selection
+    (deduped, order preserved, unsupported motion excluded): the
+    slot's hash picks one eligible template, and the slot is a
+    motion/video slot only when that pick is a motion/video
+    template. Share of motion/video slots therefore matches their
+    share of the eligible selection, with no randomness — the same
+    slot always decides the same way across ticks/retries. Selecting
+    only unsupported motion leaves no motion/video pick, so every
+    slot falls back to normal content (no failure spam).
+    """
+    unsupported = set(unsupported_motion_selected(preferred_templates))
+    selected = [str(t) for t in (preferred_templates or [])]
+    selected = [t for t in dict.fromkeys(selected) if t not in unsupported]
+    if not selected:
+        return None
+    motion_video = dict(
+        (key, family) for family, key in selected_motion_video(selected)
+    )
+    if not motion_video:
+        return None
+    digest = hashlib.sha256(
+        f"{agent_id}:{page_id}:{slot_iso}".encode()
+    ).hexdigest()
+    picked = selected[int(digest, 16) % len(selected)]
+    family = motion_video.get(picked)
+    return (family, picked) if family else None
+
+
+def render_deferred_reason(
+    *, renders_used: int, deadline_monotonic: float | None,
+    now_monotonic: float | None = None,
+    max_renders: int | None = None,
+) -> str | None:
+    """Why a render must not start now, or None when it may.
+
+    Enforces the render cap and the tick-deadline window; the caller
+    defers the slot (no reservation, no topic claim) so a later tick
+    retries it and publish-due is never held up. ``max_renders`` is
+    the caller's remaining per-tick render budget (the cron tick
+    threads one budget through scheduler + agent cycles); it defaults
+    to ``MAX_RENDERS_PER_TICK`` and never exceeds it.
+    """
+    cap = MAX_RENDERS_PER_TICK if max_renders is None else max(
+        0, min(int(max_renders), MAX_RENDERS_PER_TICK))
+    if renders_used >= cap:
+        return "render_cap"
+    if deadline_monotonic is not None:
+        now = time.monotonic() if now_monotonic is None else now_monotonic
+        if deadline_monotonic - now < MIN_RENDER_WINDOW_S:
+            return "deadline_window"
+    return None
+
+
+def approval_required(agent) -> bool:
+    """Approval gate for this agent (admin toggle, default autonomous)."""
+    from backend.orchestrator.approval import effective_require_human_approval
+
+    return effective_require_human_approval(
+        dict(getattr(agent, "guardrails", None) or {})
+    )
+
+
+def _reserve_render_quota(agent) -> None:
+    """Charge the one image-quota unit a render attempt costs.
+
+    Mirrors the Studio AI-video job route (reserve at enqueue). The
+    script's text quota is reserved inside the content engine.
+    """
+    from backend.security.quotas import reserve_generation
+
+    reserve_generation(agent.user_id, "image")
+
+
+def _render_video_template(agent, topic: str, template_key: str, db) -> RenderOutcome:
+    """Deep video template via the Studio pipeline (script->voice->edit)."""
+    from backend.manual.video_service import generate_ai_video
+
+    _reserve_render_quota(agent)
+    result = generate_ai_video(
+        agent=agent, prompt=topic, page_id=None, db=db,
+        video_template=template_key,
+    )
+    judge = dict(result.get("judge") or {})
+    script = result.get("script") or {}
+    caption = (
+        str(script.get("caption") or "").strip()
+        or str(result.get("narration") or "").strip()
+    )
+    if not result.get("publishable", judge.get("passed")):
+        # The classic render path renders even when the judge fails;
+        # the autonomous wire never queues a judge-held script.
+        return RenderOutcome(
+            status="judge_failed", family="video",
+            template_key=template_key, caption=caption,
+            script_text=str(result.get("narration") or ""),
+            judge=judge,
+            error="Script failed the self-judge gate — not queued.",
+        )
+    if not result.get("video_path"):
+        raise RuntimeError("Video render returned no video file.")
+    return RenderOutcome(
+        status="rendered", family="video", template_key=template_key,
+        video_path=str(result["video_path"]), caption=caption,
+        script_text=str(result.get("narration") or ""), judge=judge,
+    )
+
+
+def _render_motion_template(agent, topic: str, template_key: str, db) -> RenderOutcome:
+    """Motion template: fresh script -> judge -> HyperFrames render."""
+    from backend.video_pipeline.motion_design import (
+        SCRIPT_RENDER_TEMPLATES,
+        MotionDesignError,
+        render_motion_script,
+    )
+
+    if template_key not in SCRIPT_RENDER_TEMPLATES:
+        # Fail before any script/quota work: publishing the shipped
+        # example composition is never the fallback.
+        raise MotionDesignError(
+            f"Motion template {template_key!r} has no autonomous "
+            "script renderer yet (supported: "
+            f"{sorted(SCRIPT_RENDER_TEMPLATES)}); it stays "
+            "Studio-manual until its fresh-script builder lands."
+        )
+
+    from backend.content_engine.engine import ContentGenerationEngine
+    from backend.content_engine.models import ContentRequest, ViralPostSpec
+    from backend.orchestrator.judge import derive_topic_noun, score_draft
+
+    engine = ContentGenerationEngine()
+    response = engine.generate(
+        agent=agent,
+        req=ContentRequest(
+            agent_id=agent.id,
+            platform="facebook",
+            content_type="reel_script",
+            spec=ViralPostSpec(
+                topic=topic,
+                tone=[x for x in [agent.tone or "engaging",
+                                  agent.writing_style or "", "short"] if x],
+            ),
+            max_chars=600,
+        ),
+    )
+    out = dict(response.output or {})
+    hook = str(out.get("hook") or "").strip()
+    beats = [str(b).strip() for b in (out.get("beats") or []) if str(b).strip()]
+    cta = str(out.get("call_to_action") or "").strip()
+    caption = str(out.get("caption") or "").strip()
+    script_lines = [line for line in [hook, *beats, cta] if line]
+    narration = " ".join(script_lines)
+    if not narration:
+        raise RuntimeError("The motion script came back empty — no render started.")
+
+    # Self-judge BEFORE rendering: a held script costs no render and
+    # no image quota, and is never queued.
+    judge = score_draft(
+        narration,
+        guardrails=dict(agent.guardrails or {}),
+        topic=topic,
+        topic_noun=derive_topic_noun(topic),
+    )
+    if not judge.get("passed"):
+        return RenderOutcome(
+            status="judge_failed", family="motion",
+            template_key=template_key, caption=caption or narration,
+            script_text=narration, judge=judge,
+            error="Script failed the self-judge gate — not rendered or queued.",
+        )
+
+    _reserve_render_quota(agent)
+    from config.settings import settings
+
+    out_dir = (
+        Path(settings.media_local_dir) / "motion_autonomous"
+        / f"{agent.id}-{uuid.uuid4().hex[:12]}"
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    result = render_motion_script(
+        template_key, script_lines, out_dir, title=hook or topic,
+    )
+    if not result.get("video_path"):
+        raise RuntimeError("Motion render returned no video file.")
+    return RenderOutcome(
+        status="rendered", family="motion", template_key=template_key,
+        video_path=str(result["video_path"]),
+        caption=caption or narration, script_text=narration, judge=judge,
+    )
+
+
+def default_renderer(agent, topic: str, family: str, template_key: str, db) -> RenderOutcome:
+    if family == "video":
+        return _render_video_template(agent, topic, template_key, db)
+    return _render_motion_template(agent, topic, template_key, db)
+
+
+def store_rendered_video(agent, family: str, template_key: str,
+                         video_path: str) -> str:
+    """Ingest a rendered file into durable media storage.
+
+    Renderers write to ephemeral disk (``motion_autonomous/``,
+    ``video_generate/``) and return absolute paths; a post carrying
+    that path is unpublishable (Facebook/Instagram read
+    ``/media-files/...`` through the owner-checked store, and the
+    file dies on redeploy). Store the bytes through the storage
+    factory under the agent's own prefix and return the
+    ``/media-files/...`` URL. Already-stored/remote URLs pass
+    through; a missing file or a storage-cap rejection raises so
+    the slot fails clearly instead of queueing dead media.
+    """
+    value = str(video_path or "").strip()
+    if value.startswith("/media-files/") or value.startswith("https://"):
+        return value
+    path = Path(value)
+    if not path.is_file():
+        raise RuntimeError(
+            "Rendered video file is missing on the server — "
+            "nothing was queued. The next tick will render again."
+        )
+    import mimetypes
+    import re
+
+    from backend.media_engine.storage import get_media_storage
+
+    suffix = path.suffix.lower() if path.suffix.lower() in {
+        ".mp4", ".mov", ".webm"} else ".mp4"
+    safe_template = re.sub(r"[^A-Za-z0-9_-]+", "-", template_key)[:48]
+    key = (
+        f"agent_{int(agent.id)}/motion_video/"
+        f"{family}-{safe_template}-{uuid.uuid4().hex[:12]}{suffix}"
+    )
+    return get_media_storage().put_bytes(
+        key=key,
+        data=path.read_bytes(),
+        content_type=mimetypes.guess_type(path.name)[0] or "video/mp4",
+    )
+
+
+def render_slot(
+    *, db, agent, topic: str, family: str, template_key: str,
+    renderer: Renderer | None = None,
+) -> RenderOutcome:
+    """Run one motion/video slot attempt; never raises for render/judge.
+
+    Failures come back as ``render_failed``/``judge_failed`` outcomes
+    with a clear error, an action-log row and a log line — the caller
+    marks the reservation failed (the notifications centre surfaces
+    it) and releases the topic. No draft or queue entry is created
+    here at all; the caller finalizes the reservation row only on
+    ``rendered``.
+    """
+    render = renderer or default_renderer
+    try:
+        outcome = render(agent, topic, family, template_key, db)
+        if outcome.status == "rendered":
+            # Durable ingest at the wire boundary: whatever renderer
+            # produced the file, only a stored /media-files/ URL may
+            # reach the queue (see store_rendered_video).
+            outcome.video_path = store_rendered_video(
+                agent, family, template_key, outcome.video_path or "")
+    except Exception as exc:
+        from backend.errors import safe_error_message
+
+        outcome = RenderOutcome(
+            status="render_failed", family=family,
+            template_key=template_key,
+            error=safe_error_message(
+                exc,
+                f"{family} template {template_key} render failed. "
+                "Check provider/render configuration before the next tick.",
+            ),
+        )
+        logger.exception(
+            "Autonomous %s render failed for agent %s template %s",
+            family, agent.id, template_key,
+        )
+    if outcome.status != "rendered":
+        logger.warning(
+            "Autonomous %s slot held for agent %s template %s: %s (%s)",
+            family, agent.id, template_key, outcome.status, outcome.error,
+        )
+        try:
+            from backend.models.agent_action_log import AgentActionLog
+
+            db.add(AgentActionLog(
+                agent_id=agent.id,
+                action_type=(
+                    "motion_video_judge_held"
+                    if outcome.status == "judge_failed"
+                    else "motion_video_render_failed"
+                ),
+                target_id=template_key,
+                detail={
+                    "family": family,
+                    "template_key": template_key,
+                    "judge_score": outcome.judge.get("score"),
+                    "error": outcome.error,
+                },
+            ))
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.warning(
+                "Could not log %s outcome for agent %s", outcome.status, agent.id
+            )
+    return outcome
