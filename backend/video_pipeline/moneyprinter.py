@@ -65,8 +65,8 @@ from config.settings import settings
 
 log = logging.getLogger(__name__)
 
-VERTICAL_W = 1080
-VERTICAL_H = 1920
+from backend.video_pipeline.visuals import CANVAS_H as VERTICAL_H
+from backend.video_pipeline.visuals import CANVAS_W as VERTICAL_W
 
 # ---------------------------------------------------------------------------
 # Patch §6.5 — script prompt + gate
@@ -509,9 +509,9 @@ def _cut_vertical(src: Path, out: Path, duration: float, *, zoom_in: bool) -> Pa
             # fps=30 BEFORE zoompan: zoompan emits one output frame per
             # input frame at its own fps, so a 15 fps source would come
             # out at half duration without this (measured: 3.74 s -> 1.9 s).
-            f"fps=30,"
+            f"fps=24,"
             f"zoompan=z='min(zoom+0.0015,1.10)':d=1"
-            f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,"
+            f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={VERTICAL_W}x{VERTICAL_H}:fps=24,"
             f"setsar=1"
         )
     else:
@@ -521,7 +521,7 @@ def _cut_vertical(src: Path, out: Path, duration: float, *, zoom_in: bool) -> Pa
     # (a short final clip must not truncate the narration tail).
     _ffmpeg("-stream_loop", "-1", "-i", str(src), "-t", f"{duration:.2f}",
             "-vf", vf, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2",
-            "-crf", "23", "-r", "30", str(out))
+            "-crf", "23", "-r", "24", str(out))
     return out
 
 

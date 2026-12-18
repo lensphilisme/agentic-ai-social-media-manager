@@ -43,6 +43,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import os
 import random
 import re
 import shutil
@@ -53,7 +54,12 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-CANVAS_W, CANVAS_H = 1080, 1920
+# Small hosts (Render free, 512 MB) render 720x1280 — 1080x1920
+# multi-pass encodes OOM-kill the web process. VIDEO_CANVAS=1080
+# forces full size anywhere.
+CANVAS_W, CANVAS_H = ((720, 1280) if os.environ.get("RENDER")
+                      and os.environ.get("VIDEO_CANVAS") != "1080"
+                      else (1080, 1920))
 
 #: Visual sources, in supply-chain priority order.
 SOURCE_GATEWAY = "muse_gateway_image"
@@ -505,7 +511,7 @@ def render_motion_clip(image_path: str | Path, out_path: str | Path, *,
             "and no blank/caption-only video will be substituted."
         )
     dur = max(1.0, float(duration_s))
-    frames = int(dur * 30)
+    frames = int(dur * 24)
     zoom = f"min(1+{0.14 / frames:.6f}*on,1.14)"
     if variant % 3 == 1:
         x = f"(iw-iw/zoom)*(0.5-0.18*on/{frames})"
@@ -516,9 +522,9 @@ def render_motion_clip(image_path: str | Path, out_path: str | Path, *,
     else:
         x, y = "(iw-iw/zoom)/2", "(ih-ih/zoom)/2"
     vf = (
-        f"scale=1080:1920:force_original_aspect_ratio=increase,"
-        f"crop=1080:1920,fps=30,"
-        f"zoompan=z='{zoom}':d=1:x='{x}':y='{y}':s={CANVAS_W}x{CANVAS_H}:fps=30,"
+        f"scale={CANVAS_W}:{CANVAS_H}:force_original_aspect_ratio=increase,"
+        f"crop={CANVAS_W}:{CANVAS_H},fps=24,"
+        f"zoompan=z='{zoom}':d=1:x='{x}':y='{y}':s={CANVAS_W}x{CANVAS_H}:fps=24,"
         f"setsar=1,format=yuv420p"
     )
     out = Path(out_path)
