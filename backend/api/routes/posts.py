@@ -20,6 +20,16 @@ import json
 router = APIRouter()
 
 
+from pydantic import BaseModel
+
+
+class InstagramRetryRequest(BaseModel):
+    """Optional body: replacement_media_url from a re-upload (manual
+    upload) when the original file was lost to a redeploy."""
+
+    replacement_media_url: str | None = None
+
+
 def post_response(post: Post) -> PostResponse:
     values = {field: getattr(post, field) for field in PostResponse.model_fields}
     values['media_urls'] = values['media_urls'] or []
@@ -35,7 +45,9 @@ def get_post(post_id: int, db: Session = Depends(get_db)) -> PostResponse:
 
 
 @router.post("/{post_id}/retry-instagram")
-def retry_instagram(post_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
+def retry_instagram(post_id: int, request: Request,
+                    payload: InstagramRetryRequest | None = None,
+                    db: Session = Depends(get_db)) -> dict:
     """Retry ONLY the Instagram cross-post of a published post.
 
     Ownership-scoped (foreign post 404s). Only instagram_status=failed
@@ -48,7 +60,9 @@ def retry_instagram(post_id: int, request: Request, db: Session = Depends(get_db
     """
     user = require_user(request)
     try:
-        return retry_instagram_crosspost(db, post_id=post_id, user_id=user.id)
+        return retry_instagram_crosspost(
+            db, post_id=post_id, user_id=user.id,
+            replacement_media_url=payload.replacement_media_url if payload else None)
     except LookupError:
         raise HTTPException(404, "Post not found") from None
     except InstagramRetryConflict as exc:

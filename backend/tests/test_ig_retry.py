@@ -185,6 +185,30 @@ class IgRetryTests(unittest.TestCase):
         self.db.expire_all()
         self.assertEqual(self.db.get(Post, post.id).instagram_status, "failed")
 
+    def test_replacement_media_from_reupload_retries(self):
+        post = self._post(media_url="/media-files/manual_uploads/user_1/gone.mp4",
+                          media_urls=["/media-files/manual_uploads/user_1/gone.mp4"])
+        payload = posts_routes.InstagramRetryRequest(
+            replacement_media_url="/media-files/manual_uploads/user_1/new-clip.mp4")
+        with patch("backend.security.media.stat_media", return_value={}):
+            result = posts_routes.retry_instagram(post.id, _request(), payload, db=self.db)
+        self.assertTrue(result["ok"])
+        self.ig.publish_feed.assert_called_once_with(
+            media_urls=["/media-files/manual_uploads/user_1/new-clip.mp4"],
+            caption="Valid content")
+        self.db.expire_all()
+        self.assertEqual(self.db.get(Post, post.id).media_url,
+                         "/media-files/manual_uploads/user_1/new-clip.mp4")
+
+    def test_foreign_replacement_media_rejected(self):
+        post = self._post()
+        payload = posts_routes.InstagramRetryRequest(
+            replacement_media_url="/media-files/manual_uploads/user_2/clip.mp4")
+        result = posts_routes.retry_instagram(post.id, _request(), payload, db=self.db)
+        self.assertFalse(result["ok"])
+        self.assertIn("your own re-uploaded file", result["error"])
+        self.ig.publish_feed.assert_not_called()
+
     def test_no_linked_instagram_anymore_is_honest_error(self):
         page = self.db.get(Page, 1)
         page.instagram_id = None

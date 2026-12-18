@@ -148,7 +148,8 @@ def _notify_instagram_retry(db, *, user_id: int, post: Post, page: Page,
     db.commit()
 
 
-def retry_instagram_crosspost(db, *, post_id: int, user_id: int) -> dict:
+def retry_instagram_crosspost(db, *, post_id: int, user_id: int,
+                              replacement_media_url: str | None = None) -> dict:
     """Re-run ONLY the Instagram half of a published post whose cross-post
     failed (e.g. PUBLIC_BASE_URL was unset for a video, now fixed).
 
@@ -228,6 +229,18 @@ def retry_instagram_crosspost(db, *, post_id: int, user_id: int) -> dict:
         return finish({"ok": False, "error":
                        "Reconnect this Page before retrying the Instagram cross-post."})
 
+    if replacement_media_url:
+        # Original upload lost to a redeploy (pre-durable-media): the
+        # owner re-uploads the same file and attaches it here. Only
+        # their own manual uploads may replace the media — never an
+        # arbitrary URL or another user's file.
+        prefix = f"/media-files/manual_uploads/user_{user_id}/"
+        if not replacement_media_url.startswith(prefix) or ".." in replacement_media_url:
+            return finish({"ok": False, "error":
+                           "Replacement media must be your own re-uploaded file."})
+        post.media_url = replacement_media_url
+        post.media_urls = [replacement_media_url]
+        db.commit()
     urls = [str(u) for u in (post.media_urls or []) if u]
     if not urls and post.media_url:
         urls = [post.media_url]

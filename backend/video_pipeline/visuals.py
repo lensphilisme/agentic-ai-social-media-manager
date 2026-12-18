@@ -516,8 +516,8 @@ def render_motion_clip(image_path: str | Path, out_path: str | Path, *,
     else:
         x, y = "(iw-iw/zoom)/2", "(ih-ih/zoom)/2"
     vf = (
-        f"scale=1620:2880:force_original_aspect_ratio=increase,"
-        f"crop=1620:2880,fps=30,"
+        f"scale=1080:1920:force_original_aspect_ratio=increase,"
+        f"crop=1080:1920,fps=30,"
         f"zoompan=z='{zoom}':d=1:x='{x}':y='{y}':s={CANVAS_W}x{CANVAS_H}:fps=30,"
         f"setsar=1,format=yuv420p"
     )
@@ -525,7 +525,7 @@ def render_motion_clip(image_path: str | Path, out_path: str | Path, *,
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = [ffmpeg, "-y", "-loop", "1", "-i", str(image_path),
            "-vf", vf, "-t", f"{dur:.2f}", "-an",
-           "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", str(out)]
+           "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23", str(out)]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if result.returncode != 0 or not out.exists() or out.stat().st_size == 0:
         raise VisualSupplyError(
