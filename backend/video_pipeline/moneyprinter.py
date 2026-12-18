@@ -38,6 +38,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -519,7 +520,7 @@ def _cut_vertical(src: Path, out: Path, duration: float, *, zoom_in: bool) -> Pa
     # Loop the source so a clip shorter than the segment still fills it
     # (a short final clip must not truncate the narration tail).
     _ffmpeg("-stream_loop", "-1", "-i", str(src), "-t", f"{duration:.2f}",
-            "-vf", vf, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+            "-vf", vf, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2",
             "-crf", "23", "-r", "30", str(out))
     return out
 
@@ -532,12 +533,18 @@ def _word_timings_for_script(audio_path: Path, script: str) -> tuple[Transcript,
     ``"estimated"`` in the report — timings are never claimed as
     measured when they were synthesised.
     """
-    try:
-        transcript = transcribe_file(audio_path)
-        if transcript.words:
-            return transcript, "whisper"
-    except Exception as exc:  # noqa: BLE001 - fall back, but say so
-        log.warning("Whisper timing failed (%s); using estimated timings", exc)
+    # On small hosts (Render free, 512 MB) loading faster-whisper inside
+    # the web process OOM-kills the render; estimated timings from the
+    # known script are honest and free. WHISPER_TIMINGS=on forces it.
+    whisper_off = os.environ.get("WHISPER_TIMINGS", "").lower() in {"off", "0", "false"} or (
+        bool(os.environ.get("RENDER")) and os.environ.get("WHISPER_TIMINGS", "").lower() != "on")
+    if not whisper_off:
+        try:
+            transcript = transcribe_file(audio_path)
+            if transcript.words:
+                return transcript, "whisper"
+        except Exception as exc:  # noqa: BLE001 - fall back, but say so
+            log.warning("Whisper timing failed (%s); using estimated timings", exc)
     from backend.video_pipeline.tts import estimated_word_timings
 
     duration = probe_duration(audio_path)
@@ -698,7 +705,7 @@ def render_mpt_style_video(
     combined = out_dir / "combined.mp4"
     _ffmpeg("-f", "concat", "-safe", "0", "-i", str(concat_list),
             "-i", str(audio_path), "-map", "0:v", "-map", "1:a",
-            "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23",
+            "-c:v", "copy",
             "-c:a", "aac", "-b:a", "128k",
             "-t", f"{total_video:.2f}", str(combined))
 

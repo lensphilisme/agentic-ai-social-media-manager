@@ -104,7 +104,7 @@ def create_app() -> FastAPI:
         # Instagram fetches cross-post media from a short-lived signed URL;
         # the HMAC signature (verified in the route) is its credential.
         is_signed_media = (
-            request.method == "GET"
+            request.method in {"GET", "HEAD"}
             and request.url.path.startswith("/media-files/")
             and bool(request.query_params.get("sig"))
             and bool(request.query_params.get("expires"))

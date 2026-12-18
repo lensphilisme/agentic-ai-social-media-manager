@@ -117,11 +117,12 @@ class InstagramClient:
 
     def _wait_finished(self, container_id: str) -> None:
         last_http_error = None
+        status_detail = ""
         for attempt in range(self._poll_attempts):
             try:
                 resp = self._get(
                     f"{_graph_base()}/{container_id}",
-                    params={"fields": "status_code", "access_token": self._token},
+                    params={"fields": "status_code,status", "access_token": self._token},
                     timeout=30, allow_redirects=False,
                 )
             except requests.RequestException:
@@ -152,11 +153,13 @@ class InstagramClient:
                         "granted, then retry"
                     )
                 status = str(body.get("status_code") or "") if isinstance(body, dict) else ""
+                status_detail = str(body.get("status") or "") if isinstance(body, dict) else ""
             if status == "FINISHED":
                 return
             if status in {"ERROR", "EXPIRED"}:
                 raise InstagramPublishError(
                     "Instagram could not process the media (unsupported format or size)"
+                    + (f": {status_detail}" if status_detail else "")
                 )
             if attempt + 1 < self._poll_attempts:
                 self._sleep(self._poll_interval_s)

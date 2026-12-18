@@ -525,7 +525,7 @@ def render_motion_clip(image_path: str | Path, out_path: str | Path, *,
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = [ffmpeg, "-y", "-loop", "1", "-i", str(image_path),
            "-vf", vf, "-t", f"{dur:.2f}", "-an",
-           "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23", str(out)]
+           "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-crf", "23", str(out)]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if result.returncode != 0 or not out.exists() or out.stat().st_size == 0:
         raise VisualSupplyError(

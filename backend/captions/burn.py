@@ -241,7 +241,7 @@ def _burn_gradient(src: Path, transcript: Transcript, out: Path,
         ]
         if _has_audio(src):
             cmd += ["-map", "0:a", "-c:a", "copy"]
-        cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23", str(out)]
+        cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-crf", "23", str(out)]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired as exc:
@@ -427,7 +427,7 @@ def burn_in(
             cmd = [
                 "ffmpeg", "-y", "-i", str(src),
                 "-vf", wm,
-                "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23",
+                "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-crf", "23",
                 "-c:a", "copy", str(out),
             ]
         else:
