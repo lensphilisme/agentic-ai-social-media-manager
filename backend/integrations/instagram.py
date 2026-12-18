@@ -258,8 +258,13 @@ class InstagramClient:
                 source = (meta.json() or {}).get("source")
                 if source:
                     return str(source)
-            except Exception:
-                pass  # fall through to signed URL
+                raise InstagramPublishError("unpublished FB video returned no source URL")
+            except Exception as exc:
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "IG video: unpublished FB upload path failed (%s); "
+                    "falling back to signed URL", exc)
             from backend.security.signed_media import signed_media_url
 
             signed = signed_media_url(url)

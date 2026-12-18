@@ -595,6 +595,26 @@ def _ai_video_job_payload(job) -> dict:
     }
 
 
+def _dispatch_ai_video_job(job_id: int) -> None:
+    """Worker dispatch; on the free tier (eager Celery, no worker) a
+    daemon thread runs the render so the request returns immediately
+    and the Studio polls the job row — inline eager rendering blows
+    the frontend proxy timeout on real renders."""
+    from config.settings import settings as _settings
+
+    if _settings.celery_always_eager:
+        import threading
+
+        from backend.workers.ai_video_tasks import run_ai_video_job
+
+        threading.Thread(target=run_ai_video_job, args=(job_id,),
+                         daemon=True, name=f"ai-video-job-{job_id}").start()
+    else:
+        from backend.workers.ai_video_tasks import ai_video_task
+
+        ai_video_task.delay(job_id)
+
+
 @router.post("/ai-video/jobs", status_code=202)
 def manual_ai_video_enqueue(payload: AiVideoJobRequest, request: Request, db: Session = Depends(get_db)) -> dict:
     from config.settings import settings as _settings
@@ -673,9 +693,7 @@ def manual_ai_video_enqueue(payload: AiVideoJobRequest, request: Request, db: Se
     db.add(job)
     db.commit()
     db.refresh(job)
-    ai_video_task.delay(job.id)
-    # In eager mode the task already ran inline; re-read so the 202
-    # carries the finished state instead of a stale "pending".
+    _dispatch_ai_video_job(job.id)
     db.refresh(job)
     return {"ok": True, **_ai_video_job_payload(job)}
 
@@ -776,8 +794,8 @@ def manual_ai_video_job_resume(job_id: int, request: Request, db: Session = Depe
         db.commit()
         raise
     db.expire(job)
-    ai_video_task.delay(job.id)
-    db.refresh(job)  # eager mode already finished it inline
+    _dispatch_ai_video_job(job.id)
+    db.refresh(job)
     return {"ok": True, **_ai_video_job_payload(job)}
 
 
