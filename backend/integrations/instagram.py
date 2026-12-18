@@ -230,6 +230,36 @@ class InstagramClient:
         if urlsplit(url).scheme in {"http", "https"} and not _is_local_media_url(url):
             return url
         if _is_local_media_url(url):
+            # Preferred: unpublished Facebook Page video -> its CDN
+            # source URL. Instagram's fetcher rejects our signed
+            # backend URL in production (error 2207076, media download
+            # failed) even though it serves fine to browsers; Meta's
+            # own CDN is always fetchable by Instagram. Signed URL is
+            # the fallback.
+            try:
+                from backend.db.session import SessionLocal
+                from backend.security.media import check_media_owner, private_key, read_media
+
+                with SessionLocal() as db:
+                    check_media_owner(db, private_key(url), self._page.user_id)
+                video_bytes, mime = read_media(private_key(url))
+                resp = self._post(
+                    f"{_graph_base()}/{self._page.page_id}/videos",
+                    data={"published": "false", "access_token": self._token},
+                    files={"source": ("video.mp4", video_bytes, mime or "video/mp4")},
+                    timeout=180, allow_redirects=False,
+                )
+                video_id = require_object_id(decode_result(resp.json()))
+                meta = self._get(
+                    f"{_graph_base()}/{video_id}",
+                    params={"fields": "source", "access_token": self._token},
+                    timeout=30, allow_redirects=False,
+                )
+                source = (meta.json() or {}).get("source")
+                if source:
+                    return str(source)
+            except Exception:
+                pass  # fall through to signed URL
             from backend.security.signed_media import signed_media_url
 
             signed = signed_media_url(url)
