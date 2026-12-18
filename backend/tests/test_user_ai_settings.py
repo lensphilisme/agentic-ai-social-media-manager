@@ -207,9 +207,12 @@ class UserAiSettingsTests(unittest.TestCase):
     def test_carousel_ai_path_uses_saved_provider(self):
         self.put(self.h1, {"provider": "groq", "api_key": USER_KEY})
         slides = {"slides": [
-            {"role": "cover", "heading": "Hook", "body": ""},
-            {"role": "body", "heading": "Point", "body": "Text"},
-            {"role": "end", "heading": "Follow", "body": ""},
+            {"role": "cover", "heading": "Hook",
+             "body": "Here is the full method explained in three short slides."},
+            {"role": "body", "heading": "Point",
+             "body": "This point matters because it changes the final result."},
+            {"role": "end", "heading": "Follow",
+             "body": "Keep this checklist handy for the next time you try it."},
         ]}
         with self.sessions() as db:
             agent = db.get(Agent, 1)

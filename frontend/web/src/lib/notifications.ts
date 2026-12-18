@@ -48,6 +48,7 @@ export const KIND_LABELS: Record<string, string> = {
   publish_success: "Published",
   publish_failed: "Publishing problem",
   instagram_crosspost_failed: "Instagram cross-post",
+  instagram_crosspost_published: "Instagram cross-post",
   comment_needs_reply: "Comment",
   quota: "Quota",
   token_issue: "Connection",

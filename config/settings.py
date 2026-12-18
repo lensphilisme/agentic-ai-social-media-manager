@@ -271,6 +271,13 @@ class Settings(BaseSettings):
 
     # Kokoro TTS microservice (separate service, services/kokoro-tts/).
     kokoro_base_url: str | None = None  # e.g. http://127.0.0.1:8880
+    # Unified free TTS chain (backend/video_pipeline/tts.py):
+    # auto = Kokoro when KOKORO_BASE_URL is set, else free in-process
+    # edge-tts (no key, no extra service — the prod default path since
+    # Kokoro is unset there); kokoro/edge pin one provider; none
+    # disables narration with a clear error.
+    tts_provider: str = "auto"  # TTS_PROVIDER: auto|kokoro|edge|none
+    tts_timeout_s: float = 120.0  # per-attempt TTS timeout (seconds)
     # Remotion video templates (optional Node render service, custom licence).
     remotion_enabled: bool = False
     remotion_service_url: str | None = None

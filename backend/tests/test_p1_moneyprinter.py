@@ -327,6 +327,33 @@ class TestPostRenderScoring(unittest.TestCase):
         self.assertEqual(result["disposition"], "review")
         self.assertFalse(result["passed"])
 
+    def test_caption_only_visual_qa_blocks_publishable(self):
+        # Strong transcript, caption-only frames: visual QA hard-fails.
+        result = score_finished_video(
+            "Why do 9 out of 10 budgets fail in the first month? "
+            "Most people track spending after the money is gone. "
+            "Flip the order and the numbers finally add up for you.",
+            topic="budgets",
+            visual_qa={"passed": False, "visual_layer": False,
+                       "caption_only": True, "blank": False,
+                       "reasons": ["caption-only video"]},
+        )
+        self.assertEqual(result["disposition"], "review")
+        self.assertFalse(result["passed"])
+        self.assertFalse(result["visual_layer"])
+
+    def test_passing_visual_qa_keeps_publishable(self):
+        result = score_finished_video(
+            "Why do 9 out of 10 budgets fail in the first month? "
+            "Most people track spending after the money is gone. "
+            "Flip the order and the numbers finally add up for you.",
+            topic="budgets",
+            visual_qa={"passed": True, "visual_layer": True,
+                       "caption_only": False, "blank": False, "reasons": []},
+        )
+        self.assertEqual(result["disposition"], "publishable")
+        self.assertTrue(result["visual_layer"])
+
     def test_trend_never_faked(self):
         result = score_finished_video("Why do budgets fail? Save $40 a week.",
                                       topic="budgets")
@@ -356,21 +383,36 @@ class TestZoomCutDuration(unittest.TestCase):
             self.assertAlmostEqual(probe_duration(out2), 3.74, delta=0.15)
 
 
-class TestMoneyprinterBaseSegments(unittest.TestCase):
-    """Manual Studio wiring: per-sentence generated base segments exist."""
+class TestStudioVisualSegments(unittest.TestCase):
+    """Manual Studio wiring: per-sentence REAL visual segments.
 
-    def test_base_segments_one_per_sentence(self):
+    The solid-colour base segments are gone (caption-only defect):
+    the Studio moneyprinter pool is ``build_visual_segments`` output —
+    visual_layer True, generated_base False, honest visual_source —
+    and match_footage carries that provenance into the plan/report.
+    """
+
+    def test_visual_segments_one_per_sentence(self):
         import tempfile
 
-        from backend.manual.video_service import _moneyprinter_base_segments
+        from backend.video_pipeline.visuals import build_visual_segments
 
         with tempfile.TemporaryDirectory() as tmp:
-            clips = _moneyprinter_base_segments(
-                "Why do budgets fail? Save money now.", Path(tmp))
+            clips = build_visual_segments(
+                "Why do budgets fail? Save money now.", Path(tmp),
+                topic="budgets")
             self.assertEqual(len(clips), 2)
             for clip in clips:
                 self.assertTrue(Path(clip["path"]).is_file())
-                self.assertTrue(clip["generated_base"])
+                self.assertTrue(clip["visual_layer"])
+                self.assertFalse(clip["generated_base"])
+                self.assertEqual(clip["visual_source"], "local_motion_art")
+            plan = match_footage(
+                ["Why do budgets fail?", "Save money now."], clips)
+            for item in plan:
+                self.assertTrue(item["visual_layer"])
+                self.assertFalse(item["generated_base"])
+                self.assertEqual(item["visual_source"], "local_motion_art")
 
 
 class TestScriptHelpers(unittest.TestCase):

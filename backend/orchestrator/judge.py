@@ -466,6 +466,7 @@ def score_draft(
     captions_mode: str = "captions",
     require_credit: bool = False,
     payoff_threshold_s: float = PAYOFF_MAX_GAP_S,
+    visual_qa: dict | None = None,
 ) -> dict:
     """Score a draft 0-100. ``passed`` is True only when score >= 60 and no hard fail fires.
 
@@ -480,7 +481,13 @@ def score_draft(
     (P2 screenshot-repost: the draft must carry a "via @handle" credit
     line, else it hard-fails); ``payoff_threshold_s`` (P3 per-niche
     payoff interval, default 5.0 — the old global rule; a niche such
-    as documentary passes a much longer stretch).
+    as documentary passes a much longer stretch); ``visual_qa`` (the
+    finished-video visual analysis from
+    ``backend/video_pipeline/visuals.py:analyze_video_visuals`` — when
+    supplied and it did not pass, the draft hard-fails: a caption-only
+    /blank video is unusable no matter how good the script is. This
+    closes the hole where text-only judging passed a What-If render
+    with no visual layer at all).
     """
     if captions_mode not in ("captions", "none"):
         raise ValueError(f"captions_mode must be 'captions' or 'none', got {captions_mode!r}")
@@ -644,6 +651,31 @@ def score_draft(
                 "and platform (e.g. 'via @handle on X')."
             )
 
+    # 14. Visual layer (finished video only): caption-only/blank frames
+    # hard-fail. ``visual_qa=None`` (text drafts, pre-render scripts)
+    # skips the check and records that it was skipped — never faked.
+    if visual_qa is None:
+        checks["visual_layer"] = None
+        checks["visual_qa_note"] = "no finished video — visual QA skipped"
+    else:
+        visual_ok = bool(visual_qa.get("passed")) and bool(
+            visual_qa.get("visual_layer", visual_qa.get("passed")))
+        checks["visual_layer"] = visual_ok
+        checks["visual_qa"] = {
+            "caption_only": bool(visual_qa.get("caption_only")),
+            "blank": bool(visual_qa.get("blank")),
+            "motion": visual_qa.get("motion"),
+        }
+        if not visual_ok:
+            hard_fail = True
+            score -= 40
+            detail = "; ".join(visual_qa.get("reasons") or [])
+            reasons.append(
+                "No visual layer: the finished video is caption-only/blank"
+                + (f" ({detail})" if detail else "")
+                + " — regenerate with a visual before publishing."
+            )
+
     score = max(0, min(100, score))
     passed = score >= PASS_THRESHOLD and not hard_fail
     if passed and not reasons:
@@ -771,12 +803,42 @@ def score_carousel(slides, *, topic: str | None = None, guardrails: dict | None 
             + ", ".join(f"{s['heading'][:40]!r} ({len(s['body'])} chars)" for s in overlong)
             + "."
         )
+    # 2b. Central QA gate: title-only / empty / stub-body slides hard
+    # fail (backend.content_qa is the shared gate for every path).
+    from backend.content_qa import check_slide_bodies
+
+    bodies_qa = check_slide_bodies(norm)
+    checks["slide_bodies_ok"] = bodies_qa["passed"]
+    checks["bad_slides"] = bodies_qa["bad_slides"]
+    if not bodies_qa["passed"]:
+        hard_fail = True
+        deductions += 25
+        reasons.extend(bodies_qa["reasons"])
     long_headings = [s for s in one_idea if len(s["heading"].split()) > 8]
     if long_headings:
         deductions += 10
         reasons.append(
             "Heading(s) over 8 words: "
             + ", ".join(f"{s['heading'][:40]!r}" for s in long_headings) + "."
+        )
+
+    # 2b. Title-only slides are unusable content (QA 2026-12-17: a
+    # LISAYSBEAUTY carousel shipped headings with empty bodies and this
+    # judge passed it 96/100). EVERY slide — cover and end included —
+    # must carry a real body. Hard fail, no exceptions.
+    from backend.orchestrator.carousel import slide_body_problems
+
+    body_problems = slide_body_problems(norm)
+    checks["body_min_ok"] = not body_problems
+    checks["slide_bodies_ok"] = not body_problems
+    checks["title_only_slides"] = body_problems
+    checks["bad_slides"] = body_problems
+    if body_problems:
+        hard_fail = True
+        deductions += 30
+        reasons.append(
+            "Title-only slide(s) with no real body: "
+            + "; ".join(body_problems) + "."
         )
 
     # 3. No repeated ideas across one-idea slides.

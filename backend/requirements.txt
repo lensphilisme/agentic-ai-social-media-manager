@@ -52,3 +52,8 @@ crawlee>=1.0
 # documented `uv pip compile` command before the next deploy, or the
 # deployed image will not include rembg.
 rembg==2.0.86
+# Free TTS fallback for video templates (backend/video_pipeline/tts.py):
+# in-process, no API key; used when the Kokoro microservice is unset
+# (prod). Pinned; refresh requirements.lock with the documented
+# `uv pip compile` command before deploy or the image won't include it.
+edge-tts==7.4.2

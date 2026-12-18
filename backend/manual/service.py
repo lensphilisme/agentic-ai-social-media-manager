@@ -493,47 +493,86 @@ def _ai_json(agent: Agent, system_prompt: str, user_prompt: str) -> dict:
         ) from exc
 
 
-def ai_write_carousel_slides(*, agent: Agent, topic: str, count: int) -> list[dict]:
-    """AI-write a full slide set (cover + body slides + end) for a topic."""
-    topic = (topic or "").strip()
-    if not topic:
-        raise HTTPException(status_code=400, detail="Topic is required")
-    count = max(2, min(10, int(count or 7)))
-    niche = (getattr(agent, "niche", "") or "").strip()
-    out = _ai_json(
-        agent,
-        "You write short social-media carousel slides. Reply with JSON only.",
-        f"Write a {count}-slide carousel about: {topic}"
-        + (f" (niche: {niche})" if niche else "")
-        + f". Voice: {agent.tone or 'clear and direct'}. "
-        'Return {"slides":[{"role":"cover|body|end","heading":"<=8 words",'
-        '"body":"<=140 characters"}]} — first slide role cover with a strong '
-        "hook heading and empty body, last slide role end with one comment "
-        "call-to-action heading and empty body, middle slides role body, "
-        "one idea each.",
-    )
+def _parse_ai_slides(out) -> list[dict]:
+    """Normalise provider slide JSON; copy may arrive under many keys."""
     raw = out.get("slides") if isinstance(out, dict) else None
     slides: list[dict] = []
     for row in raw or []:
         if not isinstance(row, dict):
             continue
-        heading = str(row.get("heading") or row.get("title") or "").strip()
+        heading = str(row.get("heading") or row.get("title")
+                      or row.get("headline") or "").strip()
         if not heading:
             continue
+        body = ""
+        for key in ("body", "text", "content", "description", "detail",
+                    "details", "subtext", "copy"):
+            value = str(row.get(key) or "").strip()
+            if value and value != heading:
+                body = value.split("\n\n", 1)[-1].strip() if key == "text" else value
+                break
         role = str(row.get("role") or "body").strip()
         slides.append({
             "role": role if role in ("cover", "body", "end") else "body",
             "heading": heading,
-            "body": str(row.get("body") or "").strip()[:280],
+            "body": body[:280],
         })
-    if len(slides) < 2:
+    if slides:
+        slides[0]["role"] = "cover"
+        slides[-1]["role"] = "end"
+    return slides[:10]
+
+
+def ai_write_carousel_slides(*, agent: Agent, topic: str, count: int) -> list[dict]:
+    """AI-write a full slide set (cover + body slides + end) for a topic.
+
+    Every slide must carry a real body (QA 2026-12-17: the old prompt
+    asked for empty cover/end bodies and the parser accepted empty
+    bodies everywhere, shipping title-only carousels). A title-only
+    answer gets ONE repair call naming the deficient slides; a second
+    title-only answer fails honestly with 502 — never returned as-is.
+    """
+    from backend.orchestrator.carousel import slide_body_problems
+
+    topic = (topic or "").strip()
+    if not topic:
+        raise HTTPException(status_code=400, detail="Topic is required")
+    count = max(2, min(10, int(count or 7)))
+    niche = (getattr(agent, "niche", "") or "").strip()
+    system = "You write short social-media carousel slides. Reply with JSON only."
+    prompt = (
+        f"Write a {count}-slide carousel about: {topic}"
+        + (f" (niche: {niche})" if niche else "")
+        + f". Voice: {agent.tone or 'clear and direct'}. "
+        'Return {"slides":[{"role":"cover|body|end","heading":"<=8 words",'
+        '"body":"60-140 characters"}]} — EVERY slide, cover and end '
+        "included, MUST have a body of 60-140 characters (at least 8 "
+        "words) with real, specific content; a heading alone is not a "
+        "slide. First slide role cover: strong hook heading, body = one "
+        "intro sentence saying what the reader will learn. Last slide "
+        "role end: exactly one call-to-action heading, body = one "
+        "sentence saying why it is worth doing. Middle slides role body, "
+        "one idea each, body explains how or why, with a concrete detail."
+    )
+    slides = _parse_ai_slides(_ai_json(agent, system, prompt))
+    problems = slide_body_problems(slides) if len(slides) >= 2 else ["too few slides"]
+    if problems:
+        repair = (
+            prompt
+            + "\n\nYour previous answer was rejected because these slides "
+              "had no real body: " + "; ".join(problems)
+            + ". Rewrite the FULL slide set now, with a 60-140 character "
+              "body on every single slide."
+        )
+        slides = _parse_ai_slides(_ai_json(agent, system, repair))
+        problems = slide_body_problems(slides) if len(slides) >= 2 else ["too few slides"]
+    if len(slides) < 2 or problems:
         raise HTTPException(
             status_code=502,
-            detail="AI did not return usable slides — your text is unchanged. Try again.",
+            detail="AI returned title-only slides with no body content — "
+                   "your text is unchanged. Try again.",
         )
-    slides[0]["role"] = "cover"
-    slides[-1]["role"] = "end"
-    return slides[:10]
+    return slides
 
 
 def ai_rewrite_carousel_text(
@@ -555,17 +594,33 @@ def ai_rewrite_carousel_text(
         if not text:
             raise HTTPException(status_code=502, detail="AI returned no caption — your text is unchanged.")
         return {"caption": text[:2000]}
-    out = _ai_json(
-        agent,
-        "You rewrite social-media carousel slides. Reply with JSON only.",
+    from backend.orchestrator.carousel import body_is_substantive
+
+    system = "You rewrite social-media carousel slides. Reply with JSON only."
+    prompt = (
         f"Rewrite this carousel slide about '{topic}' to be sharper and clearer. "
         f'Heading: "{heading}" Body: "{body}". '
-        'Return {"heading":"<=8 words","body":"<=140 characters"}.',
+        'Return {"heading":"<=8 words","body":"60-140 characters"}. '
+        "The body MUST be 60-140 characters (at least 8 words) of real, "
+        "specific content — never empty, never just the heading repeated."
     )
-    new_heading = str(out.get("heading") or "").strip()
-    if not new_heading:
-        raise HTTPException(status_code=502, detail="AI returned no slide — your text is unchanged.")
-    return {"heading": new_heading, "body": str(out.get("body") or "").strip()[:280]}
+    for attempt in range(2):
+        out = _ai_json(agent, system, prompt if attempt == 0 else
+                       prompt + "\nYour previous answer had no real body. "
+                                "Include a full 60-140 character body.")
+        new_heading = str(out.get("heading") or out.get("title") or "").strip()
+        new_body = ""
+        for key in ("body", "text", "content", "description", "subtext"):
+            value = str(out.get(key) or "").strip()
+            if value and value != new_heading:
+                new_body = value[:280]
+                break
+        if new_heading and body_is_substantive(new_body):
+            return {"heading": new_heading, "body": new_body}
+    raise HTTPException(
+        status_code=502,
+        detail="AI returned a title-only slide with no body — your text is unchanged.",
+    )
 
 
 def _assert_draft_media_present(post: Post) -> None:

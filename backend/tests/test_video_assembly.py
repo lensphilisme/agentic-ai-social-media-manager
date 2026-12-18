@@ -53,17 +53,38 @@ def _kokoro_available() -> bool:
 
 
 def _make_visual(path: Path, *, seconds: float = 10.0, with_audio: bool = False) -> Path:
-    """A silent (or, when asked, sine-audio) 720x1280 visual stand-in."""
+    """A silent (or, when asked, sine-audio) 720x1280 visual stand-in.
+
+    A moving multi-colour gradient — a REAL visual layer. (The old
+    solid-colour stand-in is exactly the caption-only defect the
+    assembly QA gate now refuses before TTS; see
+    ``test_caption_only_source_visual_refused_before_tts``.)
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         "ffmpeg", "-y", "-f", "lavfi", "-i",
-        f"color=c=0x1B2A4A:s=720x1280:r=30:d={seconds:.2f}",
+        f"gradients=s=720x1280:r=15:d={seconds:.2f}"
+        ":c0=0x1B2A4A:c1=0x00D09E:c2=0xE8A020:c3=0x3A1430:speed=0.02",
     ]
     if with_audio:
         cmd += ["-f", "lavfi", "-i", f"sine=frequency=440:d={seconds:.2f}",
                 "-map", "0:v", "-map", "1:a", "-c:a", "aac", "-shortest"]
-    cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)]
+    cmd += ["-c:v", "libx264", "-preset", "veryfast",
+            "-pix_fmt", "yuv420p", str(path)]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    assert result.returncode == 0, result.stderr[-500:]
+    return path
+
+
+def _make_solid_visual(path: Path, *, seconds: float = 10.0) -> Path:
+    """Flat solid-colour clip — the caption-only defect fixture."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i",
+         f"color=c=0x1B2A4A:s=720x1280:r=15:d={seconds:.2f}",
+         "-c:v", "libx264", "-preset", "veryfast",
+         "-pix_fmt", "yuv420p", str(path)],
+        capture_output=True, text=True, timeout=300)
     assert result.returncode == 0, result.stderr[-500:]
     return path
 
@@ -184,6 +205,10 @@ class AssemblyLogicTests(unittest.TestCase):
         # Judge is record-only: the result exists regardless of its score.
         self.assertIn("judge", result)
         self.assertIn("publishable", result)
+        # Visual QA on the finished file: real visual, not caption-only.
+        self.assertTrue(result["visual_qa"]["passed"], result["visual_qa"])
+        self.assertFalse(result["visual_qa"]["caption_only"])
+        self.assertTrue(result["visual_layer"])
 
     def test_short_narration_padded_with_silence_to_visual_length(self):
         short_wav = _make_tone_wav(self.tmp / "short.wav", seconds=2.0)
@@ -234,24 +259,48 @@ class AssemblyLogicTests(unittest.TestCase):
             self.assertEqual(result["secondary_caption_template"], secondary)
             self.assertTrue(Path(result["video_path"]).exists())
 
-    def test_empty_transcript_raises_never_fabricated(self):
+    def test_empty_transcript_uses_labelled_estimated_timings(self):
+        # Whisper returning no words must not kill the render: estimated
+        # proportional timings are used and labelled, never passed off
+        # as measured (timing_source="estimated").
         def _empty_transcriber(path, model=None, language=None):
             return Transcript(language="en", duration=0.0, segments=[], words=[], text="")
-        with self.assertRaises(RuntimeError):
-            assemble_finished_video(
-                visual_path=self.visual, script=SCRIPT,
-                template_key="zack-d-style", out_dir=self.tmp / "out",
-                speak=_fixture_speak, transcriber=_empty_transcriber,
-            )
+        result = assemble_finished_video(
+            visual_path=self.visual, script=SCRIPT,
+            template_key="zack-d-style", out_dir=self.tmp / "out",
+            speak=_fixture_speak, transcriber=_empty_transcriber,
+        )
+        self.assertEqual(result["timing_source"], "estimated")
+        self.assertGreater(result["word_count"], 0)
+        self.assertTrue(Path(result["video_path"]).exists())
 
-    def test_no_kokoro_configured_raises_clearly(self):
-        with patch.object(settings, "kokoro_base_url", ""):
+    def test_caption_only_source_visual_refused_before_tts(self):
+        from backend.video_pipeline.visuals import CaptionOnlyVideoError
+
+        solid = _make_solid_visual(self.tmp / "solid.mp4", seconds=10.0)
+        calls = []
+        def _speak(text, out_path):
+            calls.append(text)
+            return _fixture_speak(text, out_path)
+        with self.assertRaises(CaptionOnlyVideoError):
+            assemble_finished_video(
+                visual_path=solid, script=SCRIPT,
+                template_key="zack-d-style", out_dir=self.tmp / "out",
+                speak=_speak, transcriber=_even_transcriber(SCRIPT),
+            )
+        self.assertEqual(calls, [], "refused before any TTS spend")
+
+    def test_no_tts_provider_raises_clearly(self):
+        # Kokoro unset + TTS_PROVIDER=none = clear error, never silence.
+        # (With the default auto provider, free edge-tts would narrate.)
+        with patch.object(settings, "kokoro_base_url", ""), \
+                patch.object(settings, "tts_provider", "none"):
             with self.assertRaises(RuntimeError) as ctx:
                 assemble_finished_video(
                     visual_path=self.visual, script=SCRIPT,
                     template_key="zack-d-style", out_dir=self.tmp / "out",
                 )
-        self.assertIn("Kokoro", str(ctx.exception))
+        self.assertIn("TTS_PROVIDER", str(ctx.exception))
 
 
 class LiveAssemblyTests(unittest.TestCase):

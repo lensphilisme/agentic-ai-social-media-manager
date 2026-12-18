@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import inspect
 
@@ -10,7 +10,8 @@ from backend.db.session import get_db
 from backend.models.agent import Agent
 from backend.models.page import Page
 from backend.models.post import Post
-from backend.publishing import dispatch_post
+from backend.publishing import InstagramRetryConflict, dispatch_post, retry_instagram_crosspost
+from backend.security.auth import require_user
 from backend.security.guardrails import validate_post
 from datetime import datetime, timezone
 import hashlib
@@ -31,6 +32,27 @@ def get_post(post_id: int, db: Session = Depends(get_db)) -> PostResponse:
     if not post:
         raise HTTPException(404, "Post not found")
     return post_response(post)
+
+
+@router.post("/{post_id}/retry-instagram")
+def retry_instagram(post_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Retry ONLY the Instagram cross-post of a published post.
+
+    Ownership-scoped (foreign post 404s). Only instagram_status=failed
+    may retry — already published / skipped / never attempted is a 409
+    no-op, as is a second concurrent retry (CAS claim in publishing).
+    Facebook is never re-sent. A retry that Instagram rejects again
+    returns 200 with ok=False and the honest reason (the attempt ran;
+    the state is recorded on the post + notification), so the UI can
+    toast the reason instead of a generic HTTP error.
+    """
+    user = require_user(request)
+    try:
+        return retry_instagram_crosspost(db, post_id=post_id, user_id=user.id)
+    except LookupError:
+        raise HTTPException(404, "Post not found") from None
+    except InstagramRetryConflict as exc:
+        raise HTTPException(409, str(exc)) from None
 
 
 @router.post("/{post_id}/reconcile")

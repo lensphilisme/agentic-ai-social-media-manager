@@ -45,7 +45,7 @@ class _AgentInput(BaseModel):
         if not isinstance(schedule, dict):
             raise ValueError("posting_schedule must be an object")
         if schedule:
-            if schedule.get("type", "frequency") not in {"custom", "frequency"}:
+            if schedule.get("type", "frequency") not in {"custom", "frequency", "auto"}:
                 raise ValueError("Invalid schedule type")
             try:
                 ZoneInfo(str(schedule.get("timezone", "UTC")))

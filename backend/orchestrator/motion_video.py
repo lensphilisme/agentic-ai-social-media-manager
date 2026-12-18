@@ -273,6 +273,61 @@ def _reserve_render_quota(agent) -> None:
     reserve_generation(agent.user_id, "image")
 
 
+
+def _visual_qa_or_repair(result: dict, *, template_key: str, topic: str,
+                         db=None, agent=None) -> tuple[str, dict]:
+    """QA the rendered file's visual layer; repair caption-only renders.
+
+    The Studio pipeline's local render historically produced narration
+    + captions over flat colour (no visual) and text-only judging
+    passed it. Here the finished file is frame-sampled
+    (``visuals.analyze_video_visuals``): a caption-only/blank render is
+    re-rendered once through ``render_template_clip`` (gateway scene
+    image -> local motion art, same narration audio + script) and the
+    repaired file replaces it. If repair is impossible or still fails
+    QA, raise — the slot is held, nothing caption-only is ever queued.
+    Returns (video_path, visual_qa).
+    """
+    from backend.video_pipeline.visuals import (
+        CaptionOnlyVideoError,
+        analyze_video_visuals,
+        assert_visual_layer,
+    )
+
+    video_path = str(result.get("video_path") or "")
+    if not Path(video_path).is_file():
+        # Not a local file (stamped/remote, or missing): no verdict is
+        # invented here — durable ingest (store_rendered_video) fails
+        # loudly on a missing file, and the publish gate frame-samples
+        # resolvable media before anything goes out.
+        return video_path, {"passed": True, "visual_layer": None,
+                            "skipped": "video file not local",
+                            "frames": [], "reasons": []}
+    qa = analyze_video_visuals(video_path)
+    if qa["passed"]:
+        return video_path, qa
+    logger.warning(
+        "Autonomous %s render is caption-only/blank (%s); "
+        "re-rendering with a visual layer", template_key, qa["reasons"])
+    narration = str(result.get("narration") or "").strip()
+    audio_path = str(result.get("audio_path") or "")
+    if not narration or not audio_path or not Path(audio_path).is_file():
+        raise CaptionOnlyVideoError(
+            "Rendered video has no visual layer and cannot be repaired "
+            "(narration/audio unavailable) — not queued. "
+            + "; ".join(qa["reasons"]))
+    from backend.video_pipeline.video_templates import render_template_clip
+
+    repaired = render_template_clip(
+        key=template_key, script=narration, topic=topic,
+        narration_audio=audio_path, db=db,
+        user_id=getattr(agent, "user_id", None),
+    )
+    repaired_path = str(repaired["video_path"])
+    repaired_qa = assert_visual_layer(repaired_path)
+    return repaired_path, repaired_qa
+
+
 def _render_video_template(agent, topic: str, template_key: str, db) -> RenderOutcome:
     """Deep video template via the Studio pipeline (script->voice->edit)."""
     from backend.manual.video_service import generate_ai_video
@@ -300,9 +355,24 @@ def _render_video_template(agent, topic: str, template_key: str, db) -> RenderOu
         )
     if not result.get("video_path"):
         raise RuntimeError("Video render returned no video file.")
+    # Visual QA gate (+ one repair re-render): caption-only video is
+    # never queued for publishing, whatever the script judge said.
+    video_path, visual_qa = _visual_qa_or_repair(
+        result, template_key=template_key, topic=topic, db=db, agent=agent)
+    judge = {**judge, "visual_qa": visual_qa,
+             "visual_layer": visual_qa.get("visual_layer")}
+    if not visual_qa.get("passed"):
+        return RenderOutcome(
+            status="judge_failed", family="video",
+            template_key=template_key, caption=caption,
+            script_text=str(result.get("narration") or ""),
+            judge=judge,
+            error="Finished video has no visual layer (caption-only) "
+                  "— not queued.",
+        )
     return RenderOutcome(
         status="rendered", family="video", template_key=template_key,
-        video_path=str(result["video_path"]), caption=caption,
+        video_path=video_path, caption=caption,
         script_text=str(result.get("narration") or ""), judge=judge,
     )
 
@@ -310,6 +380,7 @@ def _render_video_template(agent, topic: str, template_key: str, db) -> RenderOu
 def _render_motion_template(agent, topic: str, template_key: str, db) -> RenderOutcome:
     """Motion template: fresh script -> judge -> HyperFrames render."""
     from backend.video_pipeline.motion_design import (
+        SCRIPT_EXCLUDED_TEMPLATES,
         SCRIPT_RENDER_TEMPLATES,
         MotionDesignError,
         render_motion_script,
@@ -317,12 +388,15 @@ def _render_motion_template(agent, topic: str, template_key: str, db) -> RenderO
 
     if template_key not in SCRIPT_RENDER_TEMPLATES:
         # Fail before any script/quota work: publishing the shipped
-        # example composition is never the fallback.
+        # example composition is never the fallback. Keep the message
+        # under safe_error_message's 240-char limit (the supported-key
+        # list outgrew it in wave 3) so the honest reason survives
+        # into the failure notification.
+        reason = SCRIPT_EXCLUDED_TEMPLATES.get(template_key)
+        detail = f": it {reason}" if reason else " yet"
         raise MotionDesignError(
             f"Motion template {template_key!r} has no autonomous "
-            "script renderer yet (supported: "
-            f"{sorted(SCRIPT_RENDER_TEMPLATES)}); it stays "
-            "Studio-manual until its fresh-script builder lands."
+            f"script renderer{detail}. Studio-manual only."
         )
 
     from backend.content_engine.engine import ContentGenerationEngine
@@ -383,6 +457,24 @@ def _render_motion_template(agent, topic: str, template_key: str, db) -> RenderO
     )
     if not result.get("video_path"):
         raise RuntimeError("Motion render returned no video file.")
+    from backend.video_pipeline.visuals import analyze_video_visuals
+
+    if Path(str(result["video_path"])).is_file():
+        visual_qa = analyze_video_visuals(str(result["video_path"]))
+    else:
+        visual_qa = {"passed": True, "visual_layer": None,
+                     "skipped": "video file not local",
+                     "frames": [], "reasons": []}
+    judge = {**judge, "visual_qa": visual_qa,
+             "visual_layer": visual_qa.get("visual_layer")}
+    if not visual_qa.get("passed"):
+        return RenderOutcome(
+            status="judge_failed", family="motion",
+            template_key=template_key, caption=caption or narration,
+            script_text=narration, judge=judge,
+            error="Finished motion video has no visual layer "
+                  "(caption-only/blank) — not queued.",
+        )
     return RenderOutcome(
         status="rendered", family="motion", template_key=template_key,
         video_path=str(result["video_path"]),

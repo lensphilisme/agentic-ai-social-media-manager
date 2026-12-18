@@ -14,13 +14,15 @@ Steps, in order:
 1. Resolve the video template (``backend/video_pipeline/video_templates.py``)
    — the template owns the caption template, the secondary caption
    template (e.g. finance headline cards) and the captions mode.
-2. Kokoro TTS narrates the script (same OpenAI-compatible
-   ``/v1/audio/speech`` call as ``backend/manual/video_service.py``;
-   the ``speak`` parameter exists ONLY for tests). No Kokoro -> a clear
-   RuntimeError, never silence.
+2. The unified free TTS chain narrates the script (Kokoro when
+   ``KOKORO_BASE_URL`` is set, else free edge-tts;
+   ``backend/video_pipeline/tts.py``; the ``speak`` parameter exists
+   ONLY for tests). No provider -> a clear RuntimeError, never silence.
 3. faster-whisper transcribes the narration (``backend/captions/transcribe.py``,
-   reused, never reimplemented) for real word timings. An empty
-   transcript raises — timings are never fabricated or synthesised.
+   reused, never reimplemented) for real word timings. When Whisper
+   is unavailable or returns no words, proportional estimated timings
+   are used and labelled ``timing_source="estimated"`` in the result
+   — never claimed as measured.
 4. FFmpeg muxes the narration over the visual. The generator's audio is
    dropped first: only ``0:v`` (the visual) and ``1:a`` (our narration)
    are mapped, so a generator audio stream can never leak through.
@@ -37,6 +39,10 @@ finished length, always:
   frozen on its last frame to cover a long narration, and the narration
   tail past the visual is cut — so keep scripts near the visual length.
 
+Visual QA gates the source: a measured caption-only/blank visual
+raises ``CaptionOnlyVideoError`` before TTS; the finished file is
+re-analysed and ``publishable`` requires that pass too.
+
 The judge is run for the record only and NEVER gates this assembly:
 this is a local render the user explicitly asked for (P0 rule). A
 failing score is recorded in the result as ``judge`` /
@@ -45,11 +51,8 @@ path, where the judge blocks before any fal call is made.)
 """
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
-import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 from typing import Callable
@@ -58,7 +61,6 @@ from backend.captions.burn import burn_in, probe_duration
 from backend.captions.models import CaptionStyle, Transcript
 from backend.captions.transcribe import transcribe_file
 from backend.video_pipeline.video_templates import resolve_video_template
-from config.settings import settings
 
 #: The duration rule applied by every assembly in this module.
 #: The visual sets the finished length; the narration is padded with
@@ -67,49 +69,16 @@ MUX_RULE = "visual_length"
 
 
 def _kokoro_speak(text: str, out_path: Path, *, voice: str = "af_heart") -> Path:
-    """Narrate ``text`` with Kokoro TTS into ``out_path`` (WAV).
+    """Narrate ``text`` into ``out_path`` (WAV) via the unified TTS chain.
 
-    Mirrors ``backend/manual/video_service._kokoro_speak`` (same endpoint,
-    voice and error contract) — duplicated here rather than imported so
-    ``backend/video_pipeline`` never imports ``backend/manual`` (which
-    imports this package). A missing/unreachable service raises
-    RuntimeError with the setup step, never silence.
+    Name/signature kept for back-compat: Kokoro when
+    ``KOKORO_BASE_URL`` is set, else free in-process edge-tts, else a
+    clear RuntimeError — never silence. See
+    ``backend/video_pipeline/tts.py`` (``TTS_PROVIDER``).
     """
-    base = (settings.kokoro_base_url or "").strip().rstrip("/")
-    if not base:
-        raise RuntimeError(
-            "Finished-video assembly needs a voice service: Kokoro TTS is "
-            "not configured. Start the kokoro-tts microservice "
-            "(services/kokoro-tts/) and set KOKORO_BASE_URL, e.g. "
-            "http://127.0.0.1:8880. No video was assembled."
-        )
-    payload = json.dumps(
-        {
-            "model": "kokoro",
-            "input": text,
-            "voice": voice,
-            "response_format": "wav",
-        }
-    ).encode()
-    req = urllib.request.Request(
-        f"{base}/v1/audio/speech",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            audio = resp.read()
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError(
-            f"Kokoro TTS failed (HTTP {exc.code}): {exc.read()[:300].decode(errors='replace')}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Could not reach Kokoro TTS at {base}: {exc.reason}") from exc
-    if not audio:
-        raise RuntimeError("Kokoro TTS returned empty audio — no video was assembled.")
-    out_path.write_bytes(audio)
-    return out_path
+    from backend.video_pipeline.tts import speak
+
+    return speak(text, out_path, voice=voice)
 
 
 def _mux_narration_over_visual(
@@ -212,7 +181,25 @@ def assemble_finished_video(
     if video_duration <= 0:
         raise RuntimeError(f"Visual has no playable duration: {visual}")
 
-    # 1. Narration — Kokoro (real service unless a test injects `speak`).
+    # Visual QA gate on the SOURCE visual, before any TTS spend: a
+    # measured caption-only/blank visual can never become a finished
+    # video, so refuse it here instead of narrating over flat colour.
+    # (An unprobeable file is not measured — probe_duration above and
+    # the mux step own that failure.)
+    from backend.video_pipeline.visuals import (
+        CaptionOnlyVideoError,
+        analyze_video_visuals,
+        measured_caption_only,
+    )
+
+    source_visual_qa = analyze_video_visuals(visual)
+    if measured_caption_only(source_visual_qa):
+        raise CaptionOnlyVideoError(
+            "Source visual has no visual layer (caption-only/blank) — "
+            "refusing to assemble or publish it. "
+            + "; ".join(source_visual_qa["reasons"]))
+
+    # 1. Narration — TTS chain (real provider unless a test injects `speak`).
     audio_path = out / "narration.wav"
     if speak is not None:
         speak(script, audio_path)
@@ -225,12 +212,25 @@ def assemble_finished_video(
         raise RuntimeError("Narration audio has no playable duration — no video was assembled.")
 
     # 2. Word timings — real faster-whisper (reused, never reimplemented).
-    transcript = transcribe_file(audio_path, transcriber=transcriber)
+    # Whisper unavailable / no words -> proportional ESTIMATED timings
+    # over the narration duration, labelled in the result as
+    # timing_source="estimated" (never claimed as measured).
+    timing_source = "whisper"
+    try:
+        transcript = transcribe_file(audio_path, transcriber=transcriber)
+    except Exception:  # noqa: BLE001 - estimated fallback below, labelled
+        transcript = Transcript(language="en", duration=0.0, segments=[],
+                                words=[], text="")
     if not transcript.words and not transcript.segments:
-        raise RuntimeError(
-            "Whisper returned no words for the narration — timings cannot "
-            "be fabricated, so no video was assembled."
-        )
+        from backend.video_pipeline.tts import estimated_word_timings
+
+        transcript = estimated_word_timings(script, narration_duration)
+        timing_source = "estimated"
+        if not transcript.words:
+            raise RuntimeError(
+                "No caption timings could be built for the narration — "
+                "no video was assembled."
+            )
 
     # 3. Mux — generator audio dropped, duration rule applied.
     with_audio, mux_detail = _mux_narration_over_visual(
@@ -251,6 +251,10 @@ def assemble_finished_video(
     ass_path = final_path.with_suffix(".ass")
     style_path = final_path.with_suffix(".caption_style.json")
 
+    # Visual QA on the FINISHED file (captions burned): publishable
+    # requires sampled frames to still carry a real visual layer.
+    visual_qa = analyze_video_visuals(final_path)
+
     # 5. Judge for the record only — a failing score never blocks this
     # explicit user-requested local render (P0 rule).
     judge: dict | None = None
@@ -265,6 +269,7 @@ def assemble_finished_video(
                 topic=topic or video_tpl.name,
                 transcript=transcript,
                 captions_mode=captions_mode,
+                visual_qa=visual_qa,
             )
         except Exception as exc:  # record-only: never fail the render
             judge_error = f"{type(exc).__name__}: {exc}"
@@ -288,11 +293,20 @@ def assemble_finished_video(
         "ass_path": str(ass_path) if ass_path.exists() else None,
         "caption_style_path": str(style_path) if style_path.exists() else None,
         "transcript_text": transcript.text,
+        "timing_source": timing_source,
         "word_count": len(transcript.words),
         "mux_rule": MUX_RULE,
         "mux_detail": mux_detail,
         "judge": judge,
         "judge_error": judge_error,
-        # Record-only: a failing judge does NOT block this render.
-        "publishable": bool(judge["passed"]) if judge is not None else None,
+        "visual_qa": visual_qa,
+        "visual_layer": bool(visual_qa.get("visual_layer")),
+        "source_visual_qa": source_visual_qa,
+        # Record-only: a failing judge does NOT block this render, but
+        # publishable requires BOTH the judge and the visual QA pass.
+        "publishable": (
+            bool(judge["passed"]) and bool(visual_qa.get("passed"))
+            if judge is not None
+            else (False if not visual_qa.get("passed") else None)
+        ),
     }

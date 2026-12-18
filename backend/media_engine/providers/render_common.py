@@ -45,28 +45,30 @@ def font_path(key: str) -> Path | None:
 
 
 def _default_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    # Pillow on Windows/Linux typically has a default bitmap font available.
-    try:
-        # Prefer modern UI fonts when available, then fall back.
-        for fname in ["segoeui.ttf", "arial.ttf", "calibri.ttf"]:
-            try:
-                return ImageFont.truetype(fname, size=size)
-            except Exception:
-                continue
-    except Exception:
-        return ImageFont.load_default()
+    # QA 2026-12-17: this used to try Windows font names and fall back to
+    # ImageFont.load_default(), which IGNORES size (10px bitmap) — every
+    # twitter-card render on Linux had microscopic body text. Use the
+    # bundled sans at the requested size.
+    path = font_path("inter") or font_path("sans")
+    if path is not None:
+        try:
+            font = ImageFont.truetype(str(path), size=size)
+            _apply_weight(font, 400)
+            return font
+        except Exception:
+            pass
     return ImageFont.load_default()
 
 
 def _default_font_bold(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    try:
-        for fname in ["segoeuib.ttf", "arialbd.ttf", "calibrib.ttf", "arial.ttf"]:
-            try:
-                return ImageFont.truetype(fname, size=size)
-            except Exception:
-                continue
-    except Exception:
-        return ImageFont.load_default()
+    path = font_path("inter") or font_path("sans")
+    if path is not None:
+        try:
+            font = ImageFont.truetype(str(path), size=size)
+            _apply_weight(font, 700)
+            return font
+        except Exception:
+            pass
     return ImageFont.load_default()
 
 
@@ -229,18 +231,47 @@ def draw_watermark(
     return img
 
 
+# Bundled fonts have no colour-emoji / pictograph glyphs: an emoji in
+# copy rendered as a tofu box on every template (QA 2026-12-17). Strip
+# pictographs (and joiners/variation selectors) before drawing; the
+# words around them carry the meaning. Arrows like → are in Montserrat
+# and stay.
+_UNSUPPORTED_GLYPHS = re.compile(
+    "[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u20E3]"
+)
+
+
+def strip_unsupported_glyphs(text: str) -> str:
+    cleaned = _UNSUPPORTED_GLYPHS.sub("", text or "")
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+
+
 def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_width: int) -> list[str]:
-    words = re.split(r"\s+", (text or "").strip())
+    words = re.split(r"\s+", strip_unsupported_glyphs(text))
     lines: list[str] = []
     current: list[str] = []
+
+    def _fits(s: str) -> bool:
+        return draw.textbbox((0, 0), s, font=font)[2] <= max_width
+
     for w in words:
         if not w:
             continue
-        trial = " ".join(current + [w]).strip()
-        if not trial:
+        # A single word wider than the column (long hashtag/URL) is
+        # split by characters instead of overflowing the canvas edge.
+        while w and not _fits(w):
+            if current:
+                lines.append(" ".join(current))
+                current = []
+            cut = max(1, len(w) - 1)
+            while cut > 1 and not _fits(w[:cut]):
+                cut -= 1
+            lines.append(w[:cut])
+            w = w[cut:]
+        if not w:
             continue
-        bbox = draw.textbbox((0, 0), trial, font=font)
-        if bbox[2] <= max_width:
+        trial = " ".join(current + [w]).strip()
+        if _fits(trial):
             current.append(w)
         else:
             if current:

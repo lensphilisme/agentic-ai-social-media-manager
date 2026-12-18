@@ -120,8 +120,21 @@ class TestNoneSentinelResolvesToTemplateCaption(unittest.TestCase):
         def fake_render(**kw):
             seen.update(kw)
             out_dir = Path(kw["out_dir"])
+            # Real visual file: the Studio path now frame-samples the
+            # result and refuses caption-only/missing video (QA gate).
+            import subprocess
+
+            video_path = out_dir / "fake.mp4"
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
+                 "gradients=s=360x640:c0=0x123456:c1=0xAA3322:"
+                 "c2=0x22AA88:c3=0xEEEEEE:d=3:r=10",
+                 "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                 str(video_path)],
+                check=True, capture_output=True, timeout=60,
+            )
             return {
-                "video_path": str(out_dir / "fake.mp4"),
+                "video_path": str(video_path),
                 "duration_seconds": 9.0,
                 "ass_path": None,
                 "report_path": str(out_dir / "report.json"),

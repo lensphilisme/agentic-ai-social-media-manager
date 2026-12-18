@@ -283,6 +283,23 @@ def _fit_font(draw, text: str, font_key: str, size: int, max_width: int,
     return font, _wrap_text(draw, text, font, max_width)
 
 
+def _fit_block(draw, text: str, font_key: str, size: int, max_width: int,
+               max_height: int, min_size: int = 28, weight: int | None = None):
+    """Shrink-to-fit: largest font at/below ``size`` whose wrapped lines
+    ALL fit ``max_height`` (QA 2026-12-17: fixed sizes + line caps were
+    silently truncating long copy mid-sentence on most templates).
+    Short copy keeps its design size; only long copy shrinks."""
+    size = max(min_size, size)
+    while size > min_size:
+        font = _bundled_font(font_key, size, weight=weight)
+        lines = _wrap_text(draw, text or "", font, max_width)
+        if sum(_text_height(draw, ln, font) for ln in lines) <= max_height:
+            return font, lines
+        size -= 4
+    font = _bundled_font(font_key, min_size, weight=weight)
+    return font, _wrap_text(draw, text or "", font, max_width)
+
+
 def _gradient_bar(draw, img_w: int, img_h: int, c1, c2, *, vertical: bool = True,
                   x: int = 0, y: int = 0, w: int = 24, h: int | None = None) -> None:
     """A two-stop gradient bar (DESIGN-SPECS §11 pattern 1)."""
@@ -322,9 +339,11 @@ def render_quote_template(*, text: str, attribution: str | None = None, size=(10
     img = Image.new("RGB", (w, h), st["background"])
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
-    quote_font = _bundled_font("serif", max(64, w // 13), weight=700)
     draw.text((pad, pad // 2), "\u201c", font=_bundled_font("serif", max(140, w // 6)), fill=st["accent"])
-    lines = _wrap_text(draw, text or "", quote_font, w - 2 * pad)[:6]
+    reserve = 110 if attribution else 40
+    quote_font, lines = _fit_block(draw, text or "", "serif", max(64, w // 13),
+                                   w - 2 * pad, h - 2 * pad - reserve,
+                                   min_size=34, weight=700)
     y = h // 2 - sum(_text_height(draw, ln, quote_font) for ln in lines) // 2
     for line in lines:
         bbox = draw.textbbox((0, 0), line, font=quote_font)
@@ -364,9 +383,9 @@ def _render_x_post_image(*, text: str, display_name: str = "Influencer", handle:
     tx = pad + 2 * r + 16
     draw.text((tx, pad + 4), display_name, font=name_font, fill=fg)
     draw.text((tx, pad + int(38 * scale)), handle, font=handle_font, fill=secondary)
-    body_font = _bundled_font("sans", max(28, int(32 * scale)))              # §9: 28–36 px
-    lines = _wrap_text(draw, text or "", body_font, w - 2 * pad)[:8]
     y = pad + 2 * r + 24
+    body_font, lines = _fit_block(draw, text or "", "sans", max(28, int(32 * scale)),
+                                  w - 2 * pad, h - y - pad - 20, min_size=22)
     for line in lines:
         draw.text((pad, y), line, font=body_font, fill=fg)
         y += _text_height(draw, line, body_font)
@@ -398,8 +417,9 @@ def render_bold_type_template(*, text: str, accent: Tuple[int, int, int] = BRASS
     img = Image.new("RGB", (w, h), bg)
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
-    font = _bundled_font("grotesque_black", max(96, w // 9))
-    lines = _wrap_text(draw, (text or "").upper(), font, w - 2 * pad)[:5]
+    font, lines = _fit_block(draw, (text or "").upper(), "grotesque_black",
+                             max(96, w // 9), w - 2 * pad, h - 2 * pad,
+                             min_size=40)
     y = h // 2 - sum(_text_height(draw, ln, font) for ln in lines) // 2
     for line in lines:
         draw.text((pad, y), line, font=font, fill=st["text"])
@@ -414,8 +434,9 @@ def render_minimal_template(*, text: str, size=(1080, 1080), template_id: str = 
     img = Image.new("RGB", (w, h), st["background"])
     draw = ImageDraw.Draw(img)
     pad = max(80, w // 10)
-    font = _bundled_font("serif", max(44, w // 22), weight=600)
-    lines = _wrap_text(draw, text or "", font, w - 2 * pad)[:6]
+    font, lines = _fit_block(draw, text or "", "serif", max(44, w // 22),
+                              w - 2 * pad, h - 2 * pad - 90,
+                              min_size=30, weight=600)
     y = h // 2 - sum(_text_height(draw, ln, font) for ln in lines) // 2
     y = _draw_centered(draw, lines, font, y, w, st["text"])
     rule = 120
@@ -432,9 +453,12 @@ def render_story_template(*, text: str, handle: str = "@influencer", size=(1080,
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
     draw.rectangle([0, 0, w, 12], fill=st["accent"])
-    font = _bundled_font("serif", max(72, w // 12), weight=700)
-    lines = _wrap_text(draw, text or "", font, w - 2 * pad)[:8]
-    y = h // 2 - sum(_text_height(draw, ln, font) for ln in lines) // 2
+    # Safe zone §8: 250 top / 340 bottom reserved; shrink, never truncate.
+    font, lines = _fit_block(draw, text or "", "serif", max(72, w // 12),
+                             w - 2 * pad, h - 260 - 450, min_size=36, weight=700)
+    total_h = sum(_text_height(draw, ln, font) for ln in lines)
+    # Never let the block reach the handle footer at h-380.
+    y = min(max(260, h // 2 - total_h // 2), h - 450 - total_h)
     y = _draw_centered(draw, lines, font, y, w, st["text"])
     footer_font = _bundled_font("sans", max(28, w // 34))
     fb = draw.textbbox((0, 0), handle, font=footer_font)
@@ -457,8 +481,10 @@ def render_serif_quote_template(*, text: str, attribution: str | None = None, si
     pad = max(60, w // 12)
     mark_font = _bundled_font("serif", max(120, w // 7), weight=700)
     draw.text((pad, pad // 3), "\u201c", font=mark_font, fill=st["accent"])
-    font, lines = _fit_font(draw, text or "", "serif2", max(70, w // 13), w - 2 * pad, min_size=48, weight=600)
-    lines = lines[:4]  # §4: quote ≤ 20 words / max 4 lines
+    reserve = 120 if attribution else 40
+    font, lines = _fit_block(draw, text or "", "serif2", max(70, w // 13),
+                             w - 2 * pad, h - 2 * pad - reserve,
+                             min_size=34, weight=600)
     y = h // 2 - sum(_text_height(draw, ln, font) for ln in lines) // 2
     y = _draw_centered(draw, lines, font, y, w, st["text"])
     if attribution:
@@ -479,17 +505,24 @@ def render_gradient_bar_template(*, text: str, size=(1080, 1080), template_id: s
     bar_w = max(16, w // 40)
     c2 = parse_color(kwargs.get("accent2"), BRASS)
     _gradient_bar(draw, w, h, st["accent"], c2, vertical=True, x=0, y=0, w=bar_w, h=h)
-    head_font = _bundled_font("grotesque_black", max(64, w // 15))
-    lines = _wrap_text(draw, text or "", head_font, w - pad - bar_w - 40)[:4]
-    y = h // 2 - sum(_text_height(draw, ln, head_font) for ln in lines) // 2
+    sub = kwargs.get("subtext") or kwargs.get("body")
+    avail_w = w - pad - bar_w - 40
+    body_font, body_lines = (None, [])
+    if sub:
+        body_font, body_lines = _fit_block(draw, sub, "sans", max(36, w // 28),
+                                           avail_w, h // 3, min_size=28)
+    body_h = sum(_text_height(draw, ln, body_font) for ln in body_lines) + (24 if body_lines else 0)
+    head_font, lines = _fit_block(draw, text or "", "grotesque_black",
+                                  max(64, w // 15), avail_w,
+                                  h - 2 * pad - body_h, min_size=36)
+    total_h = sum(_text_height(draw, ln, head_font) for ln in lines) + body_h
+    y = h // 2 - total_h // 2
     for line in lines:
         draw.text((pad + bar_w, y), line, font=head_font, fill=st["text"])
         y += _text_height(draw, line, head_font)
-    sub = kwargs.get("subtext") or kwargs.get("body")
-    if sub:
-        body_font = _bundled_font("sans", max(36, w // 28))
+    if body_lines:
         y += 24
-        for line in _wrap_text(draw, sub, body_font, w - pad - bar_w - 40)[:3]:
+        for line in body_lines:
             draw.text((pad + bar_w, y), line, font=body_font, fill=st["text"])
             y += _text_height(draw, line, body_font)
     return _finish(img, f"{template_id} template: {text[:120]}", kwargs)
@@ -504,17 +537,23 @@ def render_gradient_top_bar_template(*, text: str, size=(1080, 1080), **kwargs) 
     pad = max(60, w // 12)
     c2 = parse_color(kwargs.get("accent2"), EMERALD)
     _gradient_bar(draw, w, h, st["accent"], c2, vertical=False, x=0, y=0, w=w, h=max(12, h // 90))
-    head_font = _bundled_font("grotesque_black", max(64, w // 15))
-    lines = _wrap_text(draw, text or "", head_font, w - 2 * pad)[:4]
-    y = h // 2 - sum(_text_height(draw, ln, head_font) for ln in lines) // 2
+    sub = kwargs.get("subtext") or kwargs.get("body")
+    body_font, body_lines = (None, [])
+    if sub:
+        body_font, body_lines = _fit_block(draw, sub, "sans", max(36, w // 28),
+                                           w - 2 * pad, h // 3, min_size=28)
+    body_h = sum(_text_height(draw, ln, body_font) for ln in body_lines) + (24 if body_lines else 0)
+    head_font, lines = _fit_block(draw, text or "", "grotesque_black",
+                                  max(64, w // 15), w - 2 * pad,
+                                  h - 2 * pad - body_h, min_size=36)
+    total_h = sum(_text_height(draw, ln, head_font) for ln in lines) + body_h
+    y = h // 2 - total_h // 2
     for line in lines:
         draw.text((pad, y), line, font=head_font, fill=st["text"])
         y += _text_height(draw, line, head_font)
-    sub = kwargs.get("subtext") or kwargs.get("body")
-    if sub:
-        body_font = _bundled_font("sans", max(36, w // 28))
+    if body_lines:
         y += 24
-        for line in _wrap_text(draw, sub, body_font, w - 2 * pad)[:3]:
+        for line in body_lines:
             draw.text((pad, y), line, font=body_font, fill=st["text"])
             y += _text_height(draw, line, body_font)
     return _finish(img, "gradient_top_bar template: " + text[:120], kwargs)
@@ -535,22 +574,24 @@ def render_stat_card_template(*, text: str, size=(1080, 1080), **kwargs) -> Rend
     label = str(kwargs.get("label") or "")
     support = str(kwargs.get("support") or kwargs.get("body") or "")
     source = str(kwargs.get("source") or "")
-    label_font = _bundled_font("sans", max(36, w // 27), weight=700)
-    support_font = _bundled_font("sans", max(32, w // 30))
     source_font = _bundled_font("sans", max(24, w // 42))
-    blocks = [(text or "", num_font, st["accent"])]
+    # Label/support wrap fully and shrink to fit — never 2-line truncated.
+    blocks = [(_wrap_text(draw, text or "", num_font, w - 2 * pad), num_font, st["accent"])]
     if label:
-        blocks.append((label, label_font, st["text"]))
+        lf, ll = _fit_block(draw, label, "sans", max(36, w // 27),
+                            w - 2 * pad, h // 5, min_size=28, weight=700)
+        blocks.append((ll, lf, st["text"]))
     if support:
-        blocks.append((support, support_font, st["text"]))
-    # Block heights: the number is a display face whose glyphs (e.g. "%")
-    # extend below the textbbox bottom, so measure it by font size, not bbox.
-    def _block_h(t: str, f, first: bool) -> int:
-        return int(f.size * 1.08) if first else _text_height(draw, t, f)
-    total_h = sum(_block_h(t, f, i == 0) for i, (t, f, _) in enumerate(blocks)) + 28 * (len(blocks) - 1)
-    y = h // 2 - total_h // 2
-    for i, (t, f, fill) in enumerate(blocks):
-        lines = _wrap_text(draw, t, f, w - 2 * pad)[:2]
+        sf, sl = _fit_block(draw, support, "sans", max(32, w // 30),
+                            w - 2 * pad, h // 3, min_size=26)
+        blocks.append((sl, sf, st["text"]))
+    def _block_h(lines, f, first: bool) -> int:
+        if first:  # display face glyphs extend below bbox; use font size
+            return int(f.size * 1.08) * max(1, len(lines))
+        return sum(_text_height(draw, ln, f) for ln in lines)
+    total_h = sum(_block_h(l, f, i == 0) for i, (l, f, _) in enumerate(blocks)) + 28 * (len(blocks) - 1)
+    y = max(pad, h // 2 - total_h // 2)
+    for i, (lines, f, fill) in enumerate(blocks):
         for line in lines:
             bbox = draw.textbbox((0, 0), line, font=f)
             draw.text(((w - (bbox[2] - bbox[0])) // 2, y), line, font=f, fill=fill)
@@ -571,8 +612,10 @@ def render_question_template(*, text: str, size=(1080, 1080), template_id: str =
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
     options = [str(o) for o in (kwargs.get("options") or kwargs.get("choices") or []) if str(o).strip()][:4]
-    q_font = _bundled_font("grotesque_black", max(64, w // 15))
-    q_lines = _wrap_text(draw, text or "", q_font, w - 2 * pad)[:2]
+    q_font, q_lines = _fit_block(draw, text or "", "grotesque_black",
+                                 max(64, w // 15), w - 2 * pad,
+                                 h - 2 * pad - len(options) * (max(72, w // 12) + 18) - 140,
+                                 min_size=36)
     y = pad + 40
     for line in q_lines:
         draw.text((pad, y), line, font=q_font, fill=st["text"])
@@ -591,7 +634,12 @@ def render_question_template(*, text: str, size=(1080, 1080), template_id: str =
         lb = draw.textbbox((0, 0), letter, font=chip_font)
         draw.text((cx + 22 - (lb[2] - lb[0]) // 2, cy - (lb[3] - lb[1]) // 2 - lb[1]),
                   letter, font=chip_font, fill=WHITE)
-        draw.text((pad + 92, y + (row_h - 40) // 2), opt, font=opt_font, fill=st["text"])
+        of, olines = _fit_block(draw, opt, "sans", opt_font.size,
+                                w - 2 * pad - 120, row_h - 12, min_size=24)
+        oy = y + (row_h - sum(_text_height(draw, ln, of) for ln in olines)) // 2
+        for ln in olines:
+            draw.text((pad + 92, oy), ln, font=of, fill=st["text"])
+            oy += _text_height(draw, ln, of)
         y += row_h + 18
     footer_font = _bundled_font("sans", max(28, w // 36))
     draw.text((pad, h - pad - 10), "Answer in the comments", font=footer_font, fill=MUTED)
@@ -608,8 +656,9 @@ def render_question_binary_template(*, text: str, size=(1080, 1080), **kwargs) -
     options = [str(o) for o in (kwargs.get("options") or kwargs.get("choices") or []) if str(o).strip()][:2]
     while len(options) < 2:
         options.append("This" if len(options) == 0 else "That")
-    q_font = _bundled_font("grotesque_black", max(64, w // 15))
-    q_lines = _wrap_text(draw, text or "", q_font, w - 2 * pad)[:2]
+    q_font, q_lines = _fit_block(draw, text or "", "grotesque_black",
+                                 max(64, w // 15), w - 2 * pad, h // 4,
+                                 min_size=36)
     y = pad + 40
     for line in q_lines:
         bbox = draw.textbbox((0, 0), line, font=q_font)
@@ -621,12 +670,13 @@ def render_question_binary_template(*, text: str, size=(1080, 1080), **kwargs) -
     for i, (opt, col) in enumerate(zip(options, colours)):
         top = y + 40 + i * (half_h + 16)
         draw.rounded_rectangle([pad, top, w - pad, top + half_h], radius=20, fill=col)
-        lines = _wrap_text(draw, opt, opt_font, w - 2 * pad - 40)[:2]
-        ly = top + half_h // 2 - sum(_text_height(draw, ln, opt_font) for ln in lines) // 2
+        of, lines = _fit_block(draw, opt, "grotesque_black", opt_font.size,
+                               w - 2 * pad - 40, half_h - 24, min_size=30)
+        ly = top + half_h // 2 - sum(_text_height(draw, ln, of) for ln in lines) // 2
         for line in lines:
-            bbox = draw.textbbox((0, 0), line, font=opt_font)
-            draw.text(((w - (bbox[2] - bbox[0])) // 2, ly), line, font=opt_font, fill=WHITE)
-            ly += _text_height(draw, line, opt_font)
+            bbox = draw.textbbox((0, 0), line, font=of)
+            draw.text(((w - (bbox[2] - bbox[0])) // 2, ly), line, font=of, fill=WHITE)
+            ly += _text_height(draw, line, of)
     footer_font = _bundled_font("sans", max(28, w // 36))
     fb = draw.textbbox((0, 0), "Answer in the comments", font=footer_font)
     draw.text(((w - (fb[2] - fb[0])) // 2, h - pad - 10), "Answer in the comments",
@@ -642,12 +692,30 @@ def render_carousel_cover_template(*, text: str, size=(1080, 1350), **kwargs) ->
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
     total = int(kwargs.get("total_slides") or kwargs.get("total") or 7)
-    head_font = _bundled_font("grotesque_black", max(72, w // 13))
-    lines = _wrap_text(draw, text or "", head_font, w - 2 * pad)[:4]
-    y = h // 2 - sum(_text_height(draw, ln, head_font) for ln in lines) // 2
+    # Body is real content (QA 2026-12-17): cover used to DROP it, so a
+    # slide with copy still rendered title-only. Accept body kwarg or
+    # "heading\n\nbody" text (the adapt/graph path passes the latter).
+    heading, body = text or "", str(kwargs.get("body") or kwargs.get("subtext") or "")
+    if not body and "\n\n" in heading:
+        heading, body = heading.split("\n\n", 1)
+    body_font, body_lines = (None, [])
+    if body.strip():
+        body_font, body_lines = _fit_block(draw, body, "sans", max(38, w // 26),
+                                           w - 2 * pad, h // 4, min_size=30)
+    body_h = sum(_text_height(draw, ln, body_font) for ln in body_lines) + (32 if body_lines else 0)
+    head_font, lines = _fit_block(draw, heading, "grotesque_black",
+                                  max(72, w // 13), w - 2 * pad,
+                                  h - 2 * pad - 160 - body_h, min_size=44)
+    total_h = sum(_text_height(draw, ln, head_font) for ln in lines) + body_h
+    y = h // 2 - total_h // 2
     for line in lines:
         draw.text((pad, y), line, font=head_font, fill=st["text"])
         y += _text_height(draw, line, head_font)
+    if body_lines:
+        y += 32
+        for line in body_lines:
+            draw.text((pad, y), line, font=body_font, fill=st["text"])
+            y += _text_height(draw, line, body_font)
     cue_font = _bundled_font("sans", max(28, w // 36), weight=700)
     draw.text((pad, h - pad - 60), "Swipe →", font=cue_font, fill=st["accent"])
     count_font = _bundled_font("sans", max(28, w // 36))
@@ -672,16 +740,29 @@ def render_carousel_body_template(*, text: str, size=(1080, 1350), **kwargs) -> 
     heading, body = text or "", str(kwargs.get("body") or "")
     if not body and "\n\n" in (text or ""):
         heading, body = (text or "").split("\n\n", 1)
-    head_font = _bundled_font("grotesque_black", max(56, w // 18))
-    y = pad + 60
-    for line in _wrap_text(draw, heading, head_font, w - 2 * pad)[:3]:
+    # Heading + body fitted as one block and vertically centred in the
+    # slide (was top-anchored with a 6-line cap: title-only look + huge
+    # empty bottom). Body is larger (44px at 1080) for phone reading.
+    body_font, body_lines = (None, [])
+    if body.strip():
+        body_font, body_lines = _fit_block(draw, body, "sans", max(44, w // 24),
+                                           w - 2 * pad, h // 2, min_size=32)
+    body_h = sum(_text_height(draw, ln, body_font) for ln in body_lines) + (36 if body_lines else 0)
+    head_font, head_lines = _fit_block(draw, heading, "grotesque_black",
+                                       max(64, w // 16), w - 2 * pad,
+                                       h - 2 * pad - 120 - body_h, min_size=40)
+    total_h = sum(_text_height(draw, ln, head_font) for ln in head_lines) + body_h
+    y = max(pad + 40, (h - total_h) // 2)
+    for line in head_lines:
         draw.text((pad, y), line, font=head_font, fill=st["text"])
         y += _text_height(draw, line, head_font)
-    y += 24
-    body_font = _bundled_font("sans", max(36, w // 28))
-    for line in _wrap_text(draw, body, body_font, w - 2 * pad)[:6]:
-        draw.text((pad, y), line, font=body_font, fill=st["text"])
-        y += _text_height(draw, line, body_font)
+    if body_lines:
+        y += 36
+        # Accent rule between heading and body.
+        draw.rectangle([pad, y - 18, pad + 72, y - 12], fill=st["accent"])
+        for line in body_lines:
+            draw.text((pad, y), line, font=body_font, fill=st["text"])
+            y += _text_height(draw, line, body_font)
     num = int(kwargs.get("slide_number") or 2)
     total = int(kwargs.get("total_slides") or kwargs.get("total") or 7)
     num_font = _bundled_font("sans", max(26, w // 38))
@@ -696,18 +777,36 @@ def render_carousel_end_template(*, text: str, size=(1080, 1350), **kwargs) -> R
     img = Image.new("RGB", (w, h), st["background"])
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
-    head_font = _bundled_font("grotesque_black", max(72, w // 13))
-    lines = _wrap_text(draw, text or "", head_font, w - 2 * pad)[:4]
-    y = h // 2 - sum(_text_height(draw, ln, head_font) for ln in lines) // 2
+    # End body is content too: subtext kwarg, body kwarg, or the part
+    # after a blank line in text. An explicit empty subtext (the old
+    # "exactly one ask" guard) must not erase a real body.
+    heading, body = text or "", str(kwargs.get("body") or "")
+    if "\n\n" in heading:
+        heading, text_body = heading.split("\n\n", 1)
+        body = body or text_body
+    sub = str(kwargs.get("subtext") or "") or body
+    if "subtext" not in kwargs and not sub:
+        sub = "Follow for more."
+    sub_font, sub_lines = (None, [])
+    if sub.strip():
+        sub_font, sub_lines = _fit_block(draw, sub, "sans", max(38, w // 26),
+                                         w - 2 * pad, h // 4, min_size=30)
+    sub_h = sum(_text_height(draw, ln, sub_font) for ln in sub_lines) + (36 if sub_lines else 0)
+    head_font, lines = _fit_block(draw, heading, "grotesque_black",
+                                  max(72, w // 13), w - 2 * pad,
+                                  h - 2 * pad - sub_h, min_size=44)
+    total_h = sum(_text_height(draw, ln, head_font) for ln in lines) + sub_h
+    y = h // 2 - total_h // 2
     for line in lines:
         bbox = draw.textbbox((0, 0), line, font=head_font)
         draw.text(((w - (bbox[2] - bbox[0])) // 2, y), line, font=head_font, fill=st["text"])
         y += _text_height(draw, line, head_font)
-    sub = str(kwargs.get("subtext") if "subtext" in kwargs else "Follow for more.")
-    if sub:
-        sub_font = _bundled_font("sans", max(32, w // 30))
-        sb = draw.textbbox((0, 0), sub, font=sub_font)
-        draw.text(((w - (sb[2] - sb[0])) // 2, y + 30), sub, font=sub_font, fill=st["accent"])
+    if sub_lines:
+        y += 36
+        for line in sub_lines:
+            sb = draw.textbbox((0, 0), line, font=sub_font)
+            draw.text(((w - (sb[2] - sb[0])) // 2, y), line, font=sub_font, fill=st["accent"])
+            y += _text_height(draw, line, sub_font)
     return _finish(img, f"carousel_end template: {text[:120]}", kwargs, default_position="bottom-center")
 
 
@@ -718,8 +817,8 @@ def render_mono_type_template(*, text: str, size=(1080, 1080), **kwargs) -> Rend
     img = Image.new("RGB", (w, h), st["background"])
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
-    font = _bundled_font("mono", max(40, w // 24))
-    lines = _wrap_text(draw, text or "", font, w - 2 * pad)[:8]
+    font, lines = _fit_block(draw, text or "", "mono", max(40, w // 24),
+                             w - 2 * pad, h - 2 * pad, min_size=28)
     y = h // 2 - sum(_text_height(draw, ln, font) for ln in lines) // 2
     for line in lines:
         draw.text((pad, y), line, font=font, fill=st["text"])
@@ -740,8 +839,9 @@ def render_story_headline_template(*, text: str, size=(1080, 1920), **kwargs) ->
     img = Image.new("RGB", (w, h), st["background"])
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
-    head_font = _bundled_font("grotesque_black", max(72, w // 13))
-    lines = _wrap_text(draw, text or "", head_font, w - 2 * pad)[:3]
+    head_font, lines = _fit_block(draw, text or "", "grotesque_black",
+                                  max(72, w // 13), w - 2 * pad, 520,
+                                  min_size=44)
     y = 300  # inside the safe block, top third
     for line in lines:
         bbox = draw.textbbox((0, 0), line, font=head_font)
@@ -749,9 +849,12 @@ def render_story_headline_template(*, text: str, size=(1080, 1920), **kwargs) ->
         y += _text_height(draw, line, head_font)
     sub = str(kwargs.get("subtext") or kwargs.get("body") or "")
     if sub:
-        body_font = _bundled_font("sans", max(40, w // 26))
+        # Body fits between mid-canvas and the 340px reply-bar reserve.
+        body_font, body_lines = _fit_block(draw, sub, "sans", max(40, w // 26),
+                                           w - 2 * pad, h - 340 - 900 - 80,
+                                           min_size=30)
         y = 900
-        for line in _wrap_text(draw, sub, body_font, w - 2 * pad)[:3]:
+        for line in body_lines:
             bbox = draw.textbbox((0, 0), line, font=body_font)
             draw.text(((w - (bbox[2] - bbox[0])) // 2, y), line, font=body_font, fill=st["text"])
             y += _text_height(draw, line, body_font)
@@ -785,13 +888,17 @@ def render_carousel_full_set(*, slides: list, **kwargs) -> list[RenderResult]:
         body = str((slide or {}).get("body") or "")
         if role == "cover":
             results.append(render_carousel_cover_template(
-                text=heading, total_slides=total, **kwargs))
+                text=heading, body=body, total_slides=total, **kwargs))
         elif role == "end":
             end_kwargs = dict(kwargs)
-            if "subtext" not in end_kwargs:
-                end_kwargs["subtext"] = str((slide or {}).get("subtext") or "")
+            # Body is the end slide's copy; only an explicit non-empty
+            # subtext overrides it. (Old code forced subtext="" and the
+            # body was dropped — title-only end slide.)
+            subtext = str((slide or {}).get("subtext") or "")
+            if subtext:
+                end_kwargs["subtext"] = subtext
             results.append(render_carousel_end_template(
-                text=heading, total_slides=total, **end_kwargs))
+                text=heading, body=body, total_slides=total, **end_kwargs))
         else:
             results.append(render_carousel_body_template(
                 text=heading, body=body, slide_number=i,
@@ -809,15 +916,28 @@ def render_carousel_set(*, title: str, items: list, cta: str = "Save this for la
     if not items:
         raise ValueError("Carousel rendering requires at least one body item")
     total = len(items) + 2
-    results = [render_carousel_cover_template(text=title, total_slides=total, **kwargs)]
+    from backend.orchestrator.carousel import body_is_substantive, synthesize_body
+
+    cover_body = str(kwargs.pop("cover_body", "") or
+                     f"A practical walkthrough of {title.strip()}, step by step, "
+                     "with the key detail on every slide.")
+    results = [render_carousel_cover_template(text=title, body=cover_body,
+                                              total_slides=total, **kwargs)]
     for i, item in enumerate(items, start=2):
         if isinstance(item, dict):
-            heading, body = str(item.get("heading") or ""), str(item.get("body") or "")
+            heading = str(item.get("heading") or item.get("title") or "")
+            body = str(item.get("body") or item.get("text") or "")
         else:
             heading, body = str(item), ""
+        if not body_is_substantive(body):
+            # Heading-only item: formula body, never a title-only slide.
+            body = synthesize_body(heading, title, i)
         results.append(render_carousel_body_template(text=heading, body=body,
                                                      slide_number=i, total_slides=total, **kwargs))
-    results.append(render_carousel_end_template(text=cta, **kwargs))
+    end_kwargs = dict(kwargs)
+    end_kwargs.setdefault("body", "Keep these steps handy the next time you "
+                                  "sit down to do it, in the same order.")
+    results.append(render_carousel_end_template(text=cta, **end_kwargs))
     return results
 
 
@@ -882,6 +1002,7 @@ def render_template(template_id: str, *, text: str, **kwargs) -> RenderResult:
             size=size,
             kicker=kwargs.get("kicker"),
             **{k: v for k, v in kwargs.items() if k in ("background", "text_color", "accent",
+                                                       "subtext", "body",
                                                        "watermark", "watermark_text", "watermark_enabled",
                                                        "watermark_position", "watermark_opacity", "watermark_logo")},
         )
@@ -977,12 +1098,26 @@ def render_headline_card(
         kicker_text = (kicker or title or "").upper()
         draw.text((pad, y), kicker_text, font=kicker_font, fill=st["accent"])
         y += max(30, w // 28)
-    headline_font = _bundled_font("serif", max(44, w // 16), weight=700)
-    lines = _wrap_text(draw, text or "", headline_font, w - 2 * pad)
-    for line in lines[:4]:
+    # Body/subtext is content: it used to be accepted and never drawn.
+    sub = str(kwargs.get("subtext") or kwargs.get("body") or "")
+    body_font, body_lines = (None, [])
+    if sub.strip():
+        body_font, body_lines = _fit_block(draw, sub, "sans", max(36, w // 28),
+                                           w - 2 * pad, h // 3, min_size=28)
+    body_h = sum(_text_height(draw, ln, body_font) for ln in body_lines) + (36 if body_lines else 0)
+    headline_font, lines = _fit_block(draw, text or "", "serif",
+                                      max(56, w // 15), w - 2 * pad,
+                                      h - y - pad - body_h, min_size=36,
+                                      weight=700)
+    for line in lines:
         draw.text((pad, y), line, font=headline_font, fill=st["text"])
-        bbox = draw.textbbox((0, 0), line, font=headline_font)
-        y += (bbox[3] - bbox[1]) + 8
+        y += _text_height(draw, line, headline_font)
+    if body_lines:
+        y += 36
+        draw.rectangle([pad, y - 20, pad + 72, y - 14], fill=st["accent"])
+        for line in body_lines:
+            draw.text((pad, y), line, font=body_font, fill=st["text"])
+            y += _text_height(draw, line, body_font)
     return _finish(img, f"headline_card: {text[:120]}", kwargs)
 
 

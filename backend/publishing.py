@@ -25,6 +25,251 @@ from backend.security.guardrails import validate_post
 logger = logging.getLogger(__name__)
 
 
+class InstagramRetryConflict(Exception):
+    """Retry is not allowed for this post right now (HTTP 409)."""
+
+
+
+def caption_only_video_reason(media_url: str) -> str | None:
+    """Refusal reason when a resolvable video has no visual layer.
+
+    Our own media (local path or ``/media-files/...`` storage) is
+    frame-sampled with ``visuals.analyze_video_visuals``; a
+    caption-only/blank video returns a clear refusal so it can never
+    publish. Unresolvable media (external https URL, missing bytes,
+    QA tooling unavailable) returns None — existing publish error
+    handling owns those, and this gate must not invent a verdict it
+    did not measure.
+    """
+    import tempfile
+    from pathlib import Path
+
+    value = str(media_url or "").strip()
+    local: Path | None = None
+    temp_path: Path | None = None
+    try:
+        if value.startswith("/media-files/"):
+            from backend.media_engine.storage import get_media_storage
+
+            got = get_media_storage().get_bytes(
+                key=value[len("/media-files/"):])
+            if not got:
+                return None
+            suffix = Path(value.split("?")[0]).suffix or ".mp4"
+            with tempfile.NamedTemporaryFile(
+                    suffix=suffix, delete=False) as fh:
+                fh.write(got[0])
+                temp_path = Path(fh.name)
+            local = temp_path
+        elif value and not value.startswith(("http://", "https://")):
+            candidate = Path(value)
+            if candidate.is_file():
+                local = candidate
+        if local is None:
+            return None
+        from backend.video_pipeline.visuals import analyze_video_visuals
+
+        qa = analyze_video_visuals(local)
+        if qa["passed"]:
+            return None
+        # Only a measured caption-only/blank verdict refuses; a QA
+        # tooling failure (no frames sampled) must not block publish.
+        if not qa.get("frames"):
+            logger.warning("visual QA could not sample %s: %s",
+                           value, qa.get("reasons"))
+            return None
+        return (
+            "Publishing blocked: this video has no visual layer "
+            "(caption-only/blank frames) — regenerate it with a visual "
+            "before publishing."
+        )
+    except Exception:  # noqa: BLE001 - gate must never crash publishing
+        logger.exception("caption-only publish gate failed for %s", value)
+        return None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def crosspost_instagram_feed(db, post: Post, agent: Agent, page: Page,
+                             media_urls: list[str]) -> dict:
+    """Publish one feed post to the Page's linked Instagram account.
+
+    Shared by the first publish and the manual retry so both persist the
+    same outcome: instagram_status/media id/caption-truncation on the
+    Post plus a publish_instagram / publish_instagram_failed action log.
+    Never touches Facebook. Returns {"ok": True, "id": ..., ...} or
+    {"ok": False, "error": <user-safe message>}; the caller decides how
+    to surface the failure (error_message wording differs by path).
+    """
+    try:
+        from backend.integrations.instagram import InstagramClient
+        ig_result = InstagramClient(page).publish_feed(
+            media_urls=media_urls, caption=post.content)
+    except Exception as exc:
+        logger.exception("Instagram cross-post failed for post %s", post.id)
+        error = safe_error_message(exc, "Instagram could not accept the post. Try again.")
+        post.instagram_status = "failed"
+        db.add(AgentActionLog(agent_id=agent.id, action_type="publish_instagram_failed",
+                              target_id=str(post.id),
+                              detail={"error": error}))
+        db.commit()
+        return {"ok": False, "error": error}
+    post.instagram_media_id = str(ig_result["id"])
+    post.instagram_status = "published"
+    post.instagram_caption_truncated = bool(ig_result.get("caption_truncated"))
+    db.add(AgentActionLog(agent_id=agent.id, action_type="publish_instagram",
+                          target_id=str(ig_result["id"])))
+    db.commit()
+    return {"ok": True, **ig_result}
+
+
+def _notify_instagram_retry(db, *, user_id: int, post: Post, page: Page,
+                            ok: bool, error: str | None) -> None:
+    """One notification per retry attempt (unique source_key per attempt)."""
+    from backend.models.notification import Notification
+
+    now = datetime.now(timezone.utc)
+    where = page.page_name or f"Page #{post.page_id}"
+    db.add(Notification(
+        user_id=user_id,
+        kind="instagram_crosspost_published" if ok else "instagram_crosspost_failed",
+        severity="info" if ok else "warning",
+        title=(f"Instagram cross-post published for {where}" if ok
+               else f"Instagram cross-post failed again for {where}"),
+        body=("The retry published the Instagram copy; Facebook was not re-sent."
+              if ok else
+              "The Facebook post is still live; only the Instagram copy failed."
+              + (f" Reason: {error}" if error else "")),
+        href="/scheduler",
+        source_key=f"ig_retry:post:{post.id}:{now.isoformat()}:{'ok' if ok else 'failed'}",
+        event_at=now,
+    ))
+    db.commit()
+
+
+def retry_instagram_crosspost(db, *, post_id: int, user_id: int) -> dict:
+    """Re-run ONLY the Instagram half of a published post whose cross-post
+    failed (e.g. PUBLIC_BASE_URL was unset for a video, now fixed).
+
+    Ownership-scoped (foreign post = LookupError/404). Only
+    instagram_status='failed' may retry; already-published and every
+    other state raise InstagramRetryConflict (409), so a repeat call is
+    a clear no-op. A compare-and-set claim (failed -> retrying, with the
+    claim time in publish_started_at) stops two concurrent retries from
+    both sending; a claim older than 30 minutes is treated as crashed
+    and may be reclaimed. Facebook is never re-sent.
+    """
+    post = (db.query(Post).join(Agent, Agent.id == Post.agent_id)
+            .filter(Post.id == post_id, Agent.user_id == user_id).first())
+    if post is None:
+        raise LookupError("Post not found")
+    if post.instagram_status == "published":
+        raise InstagramRetryConflict(
+            "This post is already on Instagram — nothing to retry.")
+    now = datetime.now(timezone.utc)
+    stale_before = now - timedelta(minutes=30)
+    if post.instagram_status not in {"failed", "retrying"}:
+        raise InstagramRetryConflict(
+            "Only a failed Instagram cross-post can be retried "
+            f"(current Instagram status: {post.instagram_status or 'none'}).")
+    if post.post_status != "published" or not post.platform_post_id:
+        raise InstagramRetryConflict(
+            "The Facebook post is not published, so there is no cross-post to retry.")
+    agent = db.get(Agent, post.agent_id)
+    page = db.get(Page, post.page_id)
+    if agent is None or page is None or page.user_id != user_id:
+        raise LookupError("Post not found")
+    original_started_at = post.publish_started_at
+    claimed = db.query(Post).filter(
+        Post.id == post_id,
+        or_(Post.instagram_status == "failed",
+            (Post.instagram_status == "retrying")
+            & ((Post.publish_started_at.is_(None))
+               | (Post.publish_started_at < stale_before))),
+    ).update({Post.instagram_status: "retrying",
+              Post.publish_started_at: now,
+              Post.revision: Post.revision + 1},
+             synchronize_session=False)
+    db.commit()
+    if not claimed:
+        raise InstagramRetryConflict(
+            "An Instagram retry is already running for this post.")
+    db.refresh(post)
+
+    def finish(result: dict) -> dict:
+        # Restore the original publish timestamp the claim borrowed, and
+        # keep error_message honest about which half failed.
+        post.publish_started_at = original_started_at
+        if result["ok"]:
+            post.error_message = None
+            if post.instagram_caption_truncated:
+                post.error_message = (
+                    "Instagram published. Caption was truncated to 2,200 "
+                    "characters (the Facebook post keeps the full text).")
+        else:
+            post.instagram_status = "failed"
+            post.error_message = (
+                f"Facebook published. Instagram cross-post failed: {result['error']}")
+        db.commit()
+        _notify_instagram_retry(db, user_id=user_id, post=post, page=page,
+                                ok=bool(result["ok"]),
+                                error=result.get("error"))
+        return {"ok": bool(result["ok"]), "post_id": post.id,
+                "instagram_status": post.instagram_status,
+                "instagram_media_id": post.instagram_media_id,
+                "error": result.get("error")}
+
+    if not getattr(page, "instagram_id", None):
+        return finish({"ok": False, "error":
+                       "No Instagram account is linked to this Page anymore — "
+                       "reconnect the Page, then retry."})
+    if page.credential_issue_at:
+        return finish({"ok": False, "error":
+                       "Reconnect this Page before retrying the Instagram cross-post."})
+
+    urls = [str(u) for u in (post.media_urls or []) if u]
+    if not urls and post.media_url:
+        urls = [post.media_url]
+    if not urls:
+        # Text-only post: render the same quote image the first publish
+        # would have used (4:5, Instagram's feed range).
+        try:
+            from backend.media_engine.engine import MediaGenerationEngine
+            from backend.media_engine.models import MediaGenerateRequest
+            asset = MediaGenerationEngine().generate(MediaGenerateRequest(
+                agent_id=agent.id, kind="twitter_style", text=post.content[:520],
+                template=agent.story_template, display_name=agent.name,
+                provider="render", size="1080x1350", return_b64=False))
+            urls = [asset.url]
+        except Exception:
+            logger.exception("Instagram retry media render failed for post %s", post_id)
+            return finish({"ok": False, "error":
+                           "could not render an image for the text post"})
+    # Honest media-missing error instead of a Graph rejection: local
+    # media that no longer exists (ephemeral uploads) cannot be fetched
+    # by Instagram no matter how often we retry.
+    from backend.security.media import private_key, stat_media
+    for url in urls:
+        try:
+            key = private_key(url)
+        except Exception:
+            key = None
+        if key:
+            try:
+                stat_media(key)
+            except Exception:
+                return finish({"ok": False, "error":
+                               "The media file is missing on the server "
+                               "(uploads do not survive redeploys), so Instagram "
+                               "cannot fetch it. Re-upload it, then retry."})
+    # Media URLs are re-derived here: InstagramClient rebuilds the public
+    # URL per attempt (unpublished Page photo for images, fresh signed
+    # PUBLIC_BASE_URL link for local videos), so a retry after fixing
+    # PUBLIC_BASE_URL works without touching the stored post.
+    return finish(crosspost_instagram_feed(db, post, agent, page, urls))
+
+
 def dispatch_post(post_id: int) -> bool:
     from backend.workers.tasks import publish_post
 
@@ -148,6 +393,15 @@ def publish_prepared_post(post_id: int) -> dict:
             post.content_type.startswith("video")
             or urls[0].split("?")[0].lower().endswith((".mp4", ".mov", ".webm"))
         )
+        if is_video:
+            # Caption-only gate: a finished video must carry a visual
+            # layer, not just narration + captions on flat colour.
+            refusal = caption_only_video_reason(urls[0])
+            if refusal:
+                post.post_status = "failed"
+                post.error_message = refusal
+                db.commit()
+                return {"ok": False, "error": refusal}
 
         async def send():
             client = build_facebook_mcp_client(page)
@@ -243,30 +497,15 @@ def publish_prepared_post(post_id: int) -> dict:
                     failures.append("Instagram cross-post failed: could not render an image for the text post")
 
         if crosspost_instagram and media_urls:
-            try:
-                from backend.integrations.instagram import InstagramClient
-                ig_result = InstagramClient(page).publish_feed(
-                    media_urls=media_urls, caption=post.content)
-                crosspost["instagram"] = {"ok": True, **ig_result}
-                post.instagram_media_id = str(ig_result["id"])
-                post.instagram_status = "published"
-                post.instagram_caption_truncated = bool(ig_result.get("caption_truncated"))
+            ig_result = crosspost_instagram_feed(db, post, agent, page, media_urls)
+            crosspost["instagram"] = ig_result
+            if ig_result["ok"]:
                 if post.instagram_caption_truncated:
                     failures.append(
                         "Instagram caption was truncated to 2,200 characters "
                         "(the Facebook post keeps the full text)")
-                db.add(AgentActionLog(agent_id=agent.id, action_type="publish_instagram",
-                                      target_id=str(ig_result["id"])))
-                db.commit()
-            except Exception as exc:
-                logger.exception("Instagram cross-post failed for published post %s", post_id)
-                error = safe_error_message(exc, "Instagram could not accept the post. Try again.")
-                crosspost["instagram"] = {"ok": False, "error": error}
-                post.instagram_status = "failed"
-                failures.append(f"Instagram cross-post failed: {error}")
-                db.add(AgentActionLog(agent_id=agent.id, action_type="publish_instagram_failed",
-                                      target_id=str(post.id)))
-                db.commit()
+            else:
+                failures.append(f"Instagram cross-post failed: {ig_result['error']}")
 
         if share_to_story and not post.content_type.startswith("story"):
             story_url = media_urls[0] if media_urls else None

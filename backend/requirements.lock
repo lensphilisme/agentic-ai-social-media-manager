@@ -1,5 +1,8 @@
 # Resolved for Python 3.12+ on Linux and Windows.
 # Regenerate from requirements.txt with uv pip compile --python-version 3.12 --universal --no-annotate.
+aiohappyeyeballs==2.7.1
+aiohttp==3.14.5
+aiosignal==1.4.0
 amqp==5.4.2
 annotated-doc==0.0.7
 annotated-types==0.8.0
@@ -26,12 +29,14 @@ cryptography==51.0.1
 ctranslate2==4.9.2
 dateparser==1.5.1
 distro==1.9.0
+edge-tts==7.4.2
 fastapi==0.168.0
 faster-whisper==1.2.1
 feedparser==6.0.14
 feedparser-sgmllib==2.1.0
 filelock==4.5.1
 flatbuffers==26.12.11
+frozenlist==1.8.0
 fsspec==2026.9.0
 google-api-core==2.46.1
 google-api-python-client==2.204.1
@@ -129,6 +134,7 @@ sniffio==1.3.1
 sqlalchemy==2.1.10
 sse-starlette==3.7.1
 starlette==1.10.0
+tabulate==0.10.0
 tenacity==9.2.1
 tifffile==2026.11.26
 tokenizers==0.23.3

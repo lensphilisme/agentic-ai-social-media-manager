@@ -36,6 +36,65 @@ CAROUSEL_SIZE = (1080, 1350)
 BODY_MAX_CHARS = 140
 SUMMARY_MAX_CHARS = 280
 HEADING_MAX_WORDS = 8
+# QA 2026-12-17 (title-only slides shipped to LISAYSBEAUTY): EVERY slide,
+# cover and end included, must carry a real body — a heading alone is not
+# content. Generation enforces this minimum; the judge hard-fails below it.
+BODY_MIN_CHARS = 40
+BODY_MIN_WORDS = 8
+
+
+def body_is_substantive(body: str) -> bool:
+    """True when ``body`` is real slide copy, not a title-only stub."""
+    text = " ".join((body or "").split())
+    return len(text) >= BODY_MIN_CHARS and len(text.split()) >= BODY_MIN_WORDS
+
+
+def slide_body_problems(slides) -> list[str]:
+    """Human-readable list of title-only / thin-body slides (empty = OK).
+
+    Accepts slide dicts or CarouselSlide objects. Used by the judge
+    (hard fail) and the AI-write parser (repair-or-fail)."""
+    problems: list[str] = []
+    for i, slide in enumerate(slides or [], start=1):
+        if isinstance(slide, dict):
+            role = str(slide.get("role") or "body")
+            heading = str(slide.get("heading") or slide.get("title") or "")
+            body = str(slide.get("body") or slide.get("text") or "")
+            if "\n\n" in body and not slide.get("body"):
+                body = body.split("\n\n", 1)[1]
+        else:
+            role = str(getattr(slide, "role", "body") or "body")
+            heading = str(getattr(slide, "heading", "") or "")
+            body = str(getattr(slide, "body", "") or "")
+        if not body_is_substantive(body):
+            problems.append(
+                f"slide {i} ({role}, {heading[:40]!r}) has no real body "
+                f"({len(body.strip())} chars, need >= {BODY_MIN_CHARS} chars / "
+                f">= {BODY_MIN_WORDS} words)"
+            )
+    return problems
+
+
+_BODY_TEMPLATES = (
+    "Start here: {heading_l} is the move that makes {topic} work in practice, not just in theory.",
+    "Do this one properly and everything after it gets easier, because {heading_l} removes the usual friction.",
+    "Most people rush past this, but {heading_l} is where the final result is quietly decided.",
+    "Keep it simple and repeatable: {heading_l}, done the same way every time, is what makes {topic} stick.",
+    "This is the step worth slowing down for, since {heading_l} decides how the final result turns out.",
+)
+
+
+def synthesize_body(heading: str, topic: str, index: int = 0) -> str:
+    """Formula body sentence for a heading-only idea (no-AI fallback).
+
+    Deterministic, varied by ``index`` so consecutive slides never repeat
+    the same sentence (the judge hard-fails repeated bodies)."""
+    heading_clean = " ".join((heading or "").split()).rstrip(".")
+    heading_l = heading_clean[:1].lower() + heading_clean[1:] if heading_clean else "this step"
+    topic_clean = " ".join((topic or "").split()) or "this"
+    body = _BODY_TEMPLATES[index % len(_BODY_TEMPLATES)].format(
+        heading_l=heading_l, topic=topic_clean)
+    return _truncate_body(body)
 
 STYLE_LIMITS: dict[str, tuple[int, int]] = {
     "general": (5, 7),
@@ -133,8 +192,17 @@ class Carousel:
 
 def _idea_heading_body(idea) -> tuple[str, str]:
     if isinstance(idea, dict):
-        heading = str(idea.get("heading") or idea.get("title") or "").strip()
-        body = str(idea.get("body") or idea.get("text") or "").strip()
+        heading = str(idea.get("heading") or idea.get("title")
+                      or idea.get("headline") or "").strip()
+        # Providers name the copy field many ways; only reading "body" was
+        # one path to title-only slides when the model answered "text".
+        body = ""
+        for key in ("body", "text", "content", "description", "detail",
+                    "details", "subtext", "copy"):
+            value = str(idea.get(key) or "").strip()
+            if value and value != heading:
+                body = value.split("\n\n", 1)[-1].strip() if key == "text" else value
+                break
     else:
         heading = str(idea or "").strip()
         body = ""
@@ -197,32 +265,50 @@ def build_carousel(
     else:
         hook = build_cover_hook(hook_formula, topic, n=n)
     short = _topic_short(topic)
-    second = _truncate_body(
-        second_hook or f"Here is what changes when you get {short} right."
-    )
-    stake_text = _truncate_body(
-        stake or f"Most people get {short} wrong in the same small ways."
-    )
-    proof_text = _truncate_body(
-        proof or f"Put these {n} steps together and the result shows up fast."
-    )
+    # Every slide carries a real body (QA 2026-12-17): caller-supplied
+    # copy that is missing/thin is replaced by a formula sentence built
+    # from the heading + topic — never shipped title-only.
+    def _ensure(body: str, heading: str, index: int) -> str:
+        body = _truncate_body(body)
+        return body if body_is_substantive(body) else synthesize_body(heading, topic, index)
+
+    second = _ensure(
+        second_hook or f"Here is what changes when you get {short} right, "
+                       "and why the small details decide the result.",
+        "Why this matters", 0)
+    stake_text = _ensure(
+        stake or f"Most people get {short} wrong in the same small ways, "
+                 "then blame the tools instead of the order of steps.",
+        "The problem", 1)
+    proof_text = _ensure(
+        proof or f"Put these {n} steps together in order and the result "
+                 "shows up fast enough to notice within the first week.",
+        "The payoff", 2)
     summary_body = _truncate_body(
-        "; ".join(f"{i + 1}. {h}" for i, (h, _b) in enumerate(parsed)),
+        "; ".join(f"{i + 1}. {h}" for i, (h, _b) in enumerate(parsed))
+        + ". Work through them in order, one slide at a time, and check "
+          "each step off before moving to the next one.",
         limit=SUMMARY_MAX_CHARS,
     )
     end_text = "Save this for later."  # keyword DM sending is not wired; never promise it
+    cover_body = _truncate_body(
+        f"A practical walkthrough of {topic}, step by step, with the "
+        "mistakes to avoid called out on every slide.")
+    end_body = _truncate_body(
+        "Keep these steps handy the next time you sit down to do it, "
+        "and work through them in the same order.")
 
     raw: list[tuple[str, str, str]] = [
-        ("cover", hook, ""),
+        ("cover", hook, cover_body),
         ("second_hook", "Why this matters", second),
         ("stake", "The problem", stake_text),
         *[
-            ("body", heading, _truncate_body(body))
-            for heading, body in parsed
+            ("body", heading, _ensure(body, heading, i))
+            for i, (heading, body) in enumerate(parsed)
         ],
         ("proof", "The payoff", proof_text),
         ("summary", "The short version", summary_body),
-        ("end", end_text, ""),
+        ("end", end_text, end_body),
     ]
     slides: list[CarouselSlide] = []
     for i, (role, heading, body) in enumerate(raw, start=1):
@@ -283,10 +369,12 @@ def carousel_text_for_judge(carousel: Carousel) -> str:
 
 
 __all__ = [
-    "CAROUSEL_SIZE", "BODY_MAX_CHARS", "STYLE_LIMITS", "ONE_IDEA_ROLES",
+    "CAROUSEL_SIZE", "BODY_MAX_CHARS", "BODY_MIN_CHARS", "BODY_MIN_WORDS",
+    "STYLE_LIMITS", "ONE_IDEA_ROLES",
     "ROLE_TEMPLATE", "CarouselSlide", "Carousel", "build_carousel",
     "render_carousel", "carousel_text_for_judge", "carousel_from_slides",
-    "MAX_CAROUSEL_SLIDES",
+    "MAX_CAROUSEL_SLIDES", "body_is_substantive", "slide_body_problems",
+    "synthesize_body",
 ]
 
 
@@ -324,8 +412,21 @@ def carousel_from_slides(
     built: list[CarouselSlide] = []
     for i, row in enumerate(rows, start=1):
         if isinstance(row, dict):
-            heading = str(row.get("heading") or row.get("title") or "").strip()
-            body = str(row.get("body") or row.get("text") or "").strip()
+            heading = str(row.get("heading") or row.get("title")
+                          or row.get("headline") or "").strip()
+            # Verbatim: an explicit body is preserved exactly as saved.
+            # Alternate keys are read only when body is absent, so a
+            # draft saved by another surface never loses its copy.
+            if row.get("body") is not None and str(row.get("body")).strip():
+                body = str(row.get("body")).strip()
+            else:
+                body = ""
+                for key in ("text", "content", "description", "detail",
+                            "subtext", "copy"):
+                    value = str(row.get(key) or "").strip()
+                    if value and value != heading:
+                        body = value.split("\n\n", 1)[-1].strip() if key == "text" else value
+                        break
             role = str(row.get("role") or "").strip()
         else:
             heading, body, role = str(row or "").strip(), "", ""

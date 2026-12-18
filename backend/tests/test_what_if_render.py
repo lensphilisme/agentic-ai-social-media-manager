@@ -1,8 +1,8 @@
 """Acceptance: What-If (zack-d-style) local render path.
 
 Uses the real Kokoro narration fixture from a previous render (Kokoro
-service itself is not assumed up) and the generated base segments the
-manual flow uses when no stock/AI visual exists. Whisper is forced to
+service itself is not assumed up) and the per-sentence visual segments
+(gateway image / local motion art) the manual Studio flow builds. Whisper is forced to
 its labelled even-split fallback so the test is deterministic and
 offline; the proof render in acceptance-proof-2026-12-15 used real
 Whisper timings.
@@ -33,7 +33,7 @@ FIXTURE_WAV = REPO / "media" / "video_templates" / "zack-d-style" / "ed6fbbcb483
 class WhatIfLocalRenderTests(unittest.TestCase):
     def test_render_covers_full_narration_at_1080x1920(self):
         from backend.captions.burn import probe_duration
-        from backend.manual.video_service import _moneyprinter_base_segments
+        from backend.video_pipeline.visuals import build_visual_segments
         from backend.video_pipeline import moneyprinter
         from backend.video_pipeline.video_templates import (
             CANNED_SCRIPTS, resolve_video_template)
@@ -46,7 +46,10 @@ class WhatIfLocalRenderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "what-if"
             out_dir.mkdir(parents=True)
-            media_clips = _moneyprinter_base_segments(script, out_dir)
+            media_clips = build_visual_segments(
+                script, out_dir,
+                topic=CANNED_SCRIPTS["zack-d-style"]["topic"],
+                template_key=tpl.key)
             with patch.object(moneyprinter, "transcribe_file",
                               side_effect=RuntimeError("offline test")):
                 result = moneyprinter.render_mpt_style_video(
@@ -75,7 +78,16 @@ class WhatIfLocalRenderTests(unittest.TestCase):
                 capture_output=True, text=True, timeout=60)
             stream = json.loads(probe.stdout)["streams"][0]
             self.assertEqual((stream["width"], stream["height"]), (1080, 1920))
-            self.assertEqual(result["report"]["timing_source"], "even_split")
+            self.assertEqual(result["report"]["timing_source"], "estimated")
+            # Visual layer: finished frames are NOT caption-only, and
+            # the report carries the QA + per-segment provenance.
+            self.assertTrue(result["visual_qa"]["passed"], result["visual_qa"])
+            self.assertFalse(result["visual_qa"]["caption_only"])
+            self.assertTrue(result["report"]["visual_layer"])
+            for seg in result["report"]["segments"]:
+                self.assertTrue(seg["visual_layer"])
+                self.assertFalse(seg["generated_base"])
+                self.assertEqual(seg["visual_source"], "local_motion_art")
             self.assertTrue(Path(result["ass_path"]).is_file())
 
 

@@ -40,13 +40,17 @@ class FakeAiEngine:
     def generate_json(self, *, agent, system_prompt, user_prompt):
         if "carousel about" in user_prompt and "slides" in user_prompt:
             return {"slides": [
-                {"role": "cover", "heading": "AI cover hook", "body": ""},
-                {"role": "body", "heading": "AI step", "body": "AI body."},
-                {"role": "end", "heading": "Comment GUIDE", "body": ""},
+                {"role": "cover", "heading": "AI cover hook",
+                 "body": "Here is the whole method in three slides, step by step."},
+                {"role": "body", "heading": "AI step",
+                 "body": "Do this step first because it makes every later step easier."},
+                {"role": "end", "heading": "Comment GUIDE",
+                 "body": "Keep the checklist handy so the next round takes half the time."},
             ]}
         if "caption/intro" in user_prompt:
             return {"caption": "AI intro caption."}
-        return {"heading": "Rewritten heading", "body": "Rewritten body."}
+        return {"heading": "Rewritten heading",
+                "body": "Rewritten body with enough real detail to be useful."}
 
 
 class CarouselFromSlidesTest(unittest.TestCase):

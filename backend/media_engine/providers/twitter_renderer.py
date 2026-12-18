@@ -7,7 +7,14 @@ from typing import Tuple
 
 from PIL import Image, ImageDraw, ImageFilter
 
-from backend.media_engine.providers.render_common import RenderResult, _default_font, _default_font_bold
+from backend.media_engine.providers.render_common import (
+    RenderResult,
+    _bundled_font,
+    _default_font,
+    _default_font_bold,
+    _wrap_text,
+    strip_unsupported_glyphs,
+)
 
 
 def render_twitter_style_v4(
@@ -35,6 +42,44 @@ def render_twitter_style_v4(
     w, h = size
     theme = (template or "").strip().lower()
     dark = "dark" in theme
+
+    if theme == "text_only":
+        # QA 2026-12-17: "Text only" story rendered as a tiny light
+        # twitter card. It is a plain big-text story: dark canvas, text
+        # fitted inside the story safe zone, handle footer.
+        img = Image.new("RGB", (w, h), (11, 15, 14))
+        d = ImageDraw.Draw(img)
+        pad = max(60, w // 12)
+        top_reserve = 250 if h > w else pad
+        bottom_reserve = 420 if h > w else pad + 60
+        body = strip_unsupported_glyphs(text or "")
+        size_px = max(56, w // 14)
+        while size_px > 32:
+            font = _bundled_font("sans", size_px, weight=700)
+            lines = _wrap_text(d, body, font, w - 2 * pad)
+            line_h = d.textbbox((0, 0), "Ag", font=font)[3] + 10
+            if len(lines) * line_h <= h - top_reserve - bottom_reserve:
+                break
+            size_px -= 4
+        font = _bundled_font("sans", size_px, weight=700)
+        lines = _wrap_text(d, body, font, w - 2 * pad)
+        line_h = d.textbbox((0, 0), "Ag", font=font)[3] + 10
+        y = max(top_reserve, (h - len(lines) * line_h) // 2)
+        for line in lines:
+            bbox = d.textbbox((0, 0), line, font=font)
+            d.text(((w - (bbox[2] - bbox[0])) // 2, y), line, font=font,
+                   fill=(247, 244, 236))
+            y += line_h
+        handle_text = strip_unsupported_glyphs(handle or "")
+        if handle_text:
+            hf = _bundled_font("sans", max(28, w // 34))
+            hb = d.textbbox((0, 0), handle_text, font=hf)
+            d.text(((w - (hb[2] - hb[0])) // 2, h - bottom_reserve + 40),
+                   handle_text, font=hf, fill=(0, 208, 158))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return RenderResult(png_bytes=buf.getvalue(),
+                            prompt_used="render_twitter_style_v4_text_only")
 
     # Stories are portrait. We want the *exact same* card layout/line breaks as the normal
     # twitter card, so we render a standard landscape snapshot first, then scale/center it
@@ -247,19 +292,29 @@ def render_twitter_style_v4(
             lines.append(cur)
         return lines
 
-    paragraphs = [p for p in (text or "").replace("\r", "").split("\n") if p.strip()]
-    rich_lines: list[list[tuple[str, bool]]] = []
-    for p in paragraphs:
-        rich_lines.extend(wrap_rich(p))
-
-    if len(rich_lines) > 5:
-        raise RuntimeError("text_too_long_for_twitter_template")
-
+    paragraphs = [p for p in strip_unsupported_glyphs(text or "").replace("\r", "").split("\n") if p.strip()]
     header_bottom = max(av_y + avatar_d, handle_y + handle_bbox[3])
     body_top_y = header_bottom + int(card_h * 0.07)
+    # Shrink the body font until the copy fits the card (QA 2026-12-17:
+    # long copy used to raise text_too_long and produce NO image).
+    # wrap_rich/tw read body_font from the enclosing scope.
+    while True:
+        rich_lines = []
+        for p in paragraphs:
+            rich_lines.extend(wrap_rich(p))
+        line_h = tmp.textbbox((0, 0), "Ag", font=body_font)[3]
+        gap = int(line_h * 0.10)
+        needed = len(rich_lines) * (line_h + gap)
+        if body_top_y + needed <= body_max_y or body_font.size <= 22:
+            break
+        body_font = _default_font(max(22, body_font.size - 3))
+    if body_top_y + len(rich_lines) * (line_h + gap) > body_max_y:
+        # Extreme copy at minimum size: keep what fits, mark the cut.
+        max_lines = max(1, int((body_max_y - body_top_y) // max(1, line_h + gap)))
+        rich_lines = rich_lines[:max_lines]
+        if rich_lines:
+            rich_lines[-1] = rich_lines[-1] + [(" \u2026", False)]
     y = body_top_y
-    line_h = tmp.textbbox((0, 0), "Ag", font=body_font)[3]
-    gap = int(line_h * 0.10)
     for parts in rich_lines:
         xx = x0
         for tok, is_hash in parts:
@@ -267,8 +322,6 @@ def render_twitter_style_v4(
             xx += tw(tok)
         y += line_h + gap
 
-    if y > body_max_y:
-        raise RuntimeError("text_too_long_for_twitter_template")
 
     def _default_date() -> str:
         return datetime.now().strftime("%d %b %Y").lstrip("0").replace(" 0", " ")

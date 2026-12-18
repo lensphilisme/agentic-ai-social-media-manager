@@ -513,12 +513,29 @@ function carouselElement(body: Record<string, unknown>, template: string) {
   const total = Number(body.total_slides ?? body.total ?? 7);
   const num = Number(body.slide_number ?? 2);
   if (template === "carousel_cover") {
+    // Cover body is real content (mirrors the Pillow renderer): the
+    // `body`/`subtext` field, or the part after a blank line in text.
+    // It used to be dropped, so covers rendered title-only.
+    let heading = text;
+    let coverBody = String(body.body || body.subtext || "");
+    if (!coverBody && heading.includes("\n\n")) {
+      const splitAt = heading.indexOf("\n\n");
+      coverBody = heading.slice(splitAt + 2);
+      heading = heading.slice(0, splitAt);
+    }
     return baseDiv(body, template, { padding: 90, fontFamily: "'Archivo Black', Archivo, 'DejaVu Sans', sans-serif" }, [
       React.createElement(
         "div",
-        { key: "text", style: { marginTop: "auto", marginBottom: "auto", fontSize: 72, lineHeight: 1.2, fontWeight: 700, whiteSpace: "pre-wrap" } },
-        text
+        { key: "text", style: { marginTop: "auto", fontSize: 72, lineHeight: 1.2, fontWeight: 700, whiteSpace: "pre-wrap" } },
+        heading
       ),
+      coverBody.trim()
+        ? React.createElement(
+            "div",
+            { key: "body", style: { marginTop: 32, marginBottom: "auto", fontSize: 40, lineHeight: 1.3, fontFamily: "Inter, 'DejaVu Sans', sans-serif", whiteSpace: "pre-wrap" } },
+            coverBody
+          )
+        : React.createElement("div", { key: "spacer", style: { marginBottom: "auto", display: "flex" } }),
       React.createElement("div", { key: "bar", style: { height: 6, backgroundColor: "#3c3c3c", display: "flex" } },
         React.createElement("div", { style: { width: `${100 / total}%`, backgroundColor: p.accent } })),
       React.createElement(
@@ -531,7 +548,19 @@ function carouselElement(body: Record<string, unknown>, template: string) {
     ]);
   }
   if (template === "carousel_end") {
-    const sub = String(body.subtext ?? "Follow for more.");
+    // End body is content too (mirrors the Pillow renderer): explicit
+    // subtext wins, then the `body` field, then text after a blank
+    // line. "Follow for more." is only the default when none is given
+    // (an explicit empty subtext suppresses it, as in Pillow).
+    let heading = text;
+    let endBody = String(body.body ?? "");
+    if (heading.includes("\n\n")) {
+      const splitAt = heading.indexOf("\n\n");
+      endBody = endBody || heading.slice(splitAt + 2);
+      heading = heading.slice(0, splitAt);
+    }
+    const sub = String(body.subtext ?? "") || endBody ||
+      ("subtext" in body ? "" : "Follow for more.");
     return baseDiv(body, template, {
       alignItems: "center", justifyContent: "center", padding: 90, textAlign: "center",
       fontFamily: "'Archivo Black', Archivo, 'DejaVu Sans', sans-serif",
@@ -539,9 +568,11 @@ function carouselElement(body: Record<string, unknown>, template: string) {
       React.createElement(
         "div",
         { key: "text", style: { fontSize: 72, lineHeight: 1.2, fontWeight: 700, whiteSpace: "pre-wrap" } },
-        text
+        heading
       ),
-      React.createElement("div", { key: "sub", style: { marginTop: 30, fontSize: 32, color: p.accent, fontFamily: "Inter, 'DejaVu Sans', sans-serif" } }, sub),
+      sub.trim()
+        ? React.createElement("div", { key: "sub", style: { marginTop: 30, fontSize: 36, lineHeight: 1.3, color: p.accent, fontFamily: "Inter, 'DejaVu Sans', sans-serif", whiteSpace: "pre-wrap" } }, sub)
+        : null,
       watermarkEl(body, "bottom-center"),
     ]);
   }

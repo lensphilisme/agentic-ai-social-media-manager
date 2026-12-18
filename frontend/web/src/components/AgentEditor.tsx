@@ -32,6 +32,7 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
   const [draft, setDraft] = useState(() => ({ ...agent, instagram_crosspost_enabled: agent.instagram_crosspost_enabled === true, content_mix: Object.keys(agent.content_mix).length ? agent.content_mix : { meme: 40, educational: 30, news: 20, community: 10, story: 0 } }));
   const [zone, setZone] = useState(String(agent.posting_schedule?.timezone || ""));
   const [scheduleType, setScheduleType] = useState(String(agent.posting_schedule?.type || "frequency"));
+  const [bestTime, setBestTime] = useState<{ sufficient: boolean; reason: string | null; posts_analyzed: number; suggestions: { weekday_label: string; hour: number; posts: number }[] } | null>(null);
   const [times, setTimes] = useState(Array.isArray(agent.posting_schedule?.times) ? agent.posting_schedule.times.join(", ") : "09:00, 13:00, 17:00");
   const [forbidden, setForbidden] = useState(Array.isArray(agent.guardrails?.forbidden_words) ? agent.guardrails.forbidden_words.join(", ") : "");
   const [domains, setDomains] = useState(Array.isArray(agent.guardrails?.allow_domains) ? agent.guardrails.allow_domains.join(", ") : "");
@@ -68,6 +69,18 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
       mounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (scheduleType !== "auto") return;
+    let mounted = true;
+    const pageId = selectedPageIds[0] ?? agent.page_id;
+    apiGetJson<{ sufficient: boolean; reason: string | null; posts_analyzed: number; suggestions: { weekday_label: string; hour: number; posts: number }[] }>(
+      "/analytics/best-time?page_id=" + pageId,
+    )
+      .then((data) => { if (mounted) setBestTime(data); })
+      .catch(() => { if (mounted) setBestTime(null); });
+    return () => { mounted = false; };
+  }, [scheduleType, selectedPageIds, agent.page_id]);
 
   const textFields = (fields: [TextKey, string, boolean?][]) =>
     fields.map(([key, label, multiline]) => (
@@ -126,7 +139,7 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           JSON.stringify(agent.quote_template_mix || {})
             ? deriveTemplateCompat(preferredTemplates).quote_template_mix
             : extras.quote_template_mix,
-        posting_schedule: scheduleType === "custom" ? { type: "custom", ...zoneOverride, times: customTimes } : { type: "frequency", ...zoneOverride, posts_per_day: draft.posting_frequency },
+        posting_schedule: scheduleType === "custom" ? { type: "custom", ...zoneOverride, times: customTimes } : { type: scheduleType === "auto" ? "auto" : "frequency", ...zoneOverride, posts_per_day: draft.posting_frequency },
         guardrails: { ...draft.guardrails, forbidden_words: forbidden.split(",").map((x) => x.trim()).filter(Boolean), allow_domains: domains.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean) },
       });
       setNotice("Agent configuration saved. Start or pause it from Agents Manager.");
@@ -201,7 +214,8 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           <label className="block text-sm">
             Schedule type
             <select className="field mt-1" value={scheduleType} onChange={(e) => setScheduleType(e.target.value)}>
-              <option value="frequency">Spread across the day</option>
+              <option value="frequency">Spread across the day (default times)</option>
+              <option value="auto">Auto — best time from this Page&apos;s own results</option>
               <option value="custom">Specific local times</option>
             </select>
           </label>
@@ -212,6 +226,15 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
             </label>
           ) : null}
         </div>
+        {scheduleType === "auto" ? (
+          <p className="text-sm text-muted" role="status">
+            {bestTime === null
+              ? "Checking this Page's measured posts for a best time…"
+              : bestTime.sufficient && bestTime.suggestions.length
+                ? `Basis: best time from this Page's own ${bestTime.posts_analyzed} measured posts — strongest slot ${bestTime.suggestions[0].weekday_label} ${String(bestTime.suggestions[0].hour).padStart(2, "0")}:00 (${bestTime.suggestions[0].posts} posts). Daily slots use your proven best hours; any extra daily slots fall back to default times.`
+                : `Basis: default times for now. ${bestTime.reason || "Not enough measured posts yet to prove a best time, so no best time is claimed."} Auto switches to your proven best hours once enough posts are measured.`}
+          </p>
+        ) : null}
         <p className="text-xs text-muted">Leave the timezone blank to follow your account timezone. Recurring schedules account for daylight-saving changes.</p>
       </section>
       <section className={`panel space-y-4 ${hidden("mix")}`}>

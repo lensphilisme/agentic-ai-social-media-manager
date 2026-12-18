@@ -284,6 +284,12 @@ class MotionTemplate:
         data = asdict(self)
         data["thumbnail_url"] = f"/templates/motion/{self.key}/thumbnail"
         data["thumbnail_exists"] = motion_thumbnail_path(self.key).is_file()
+        # Autonomous fresh-script render status (wave 3): the picker
+        # badges read this, never a hardcoded key list. SCRIPT_* are
+        # defined later in this module; resolved at call time.
+        data["autonomous_render"] = self.key in SCRIPT_RENDER_TEMPLATES
+        data["autonomous_exclusion"] = SCRIPT_EXCLUDED_TEMPLATES.get(
+            self.key)
         return data
 
 
@@ -727,21 +733,30 @@ def render_motion_template(key: str, out_dir: str | Path,
 
 
 # ---------------------------------------------------------------------------
-# Script-driven autonomous render (god-level wave item 1).
+# Script-driven autonomous render (god-level wave item 1 + wave 3).
 #
 # ``render_motion_template`` above renders the template's SHIPPED EXAMPLE
 # composition — right for proofs/thumbnails, wrong for autonomous posting
 # (the same example video would publish again and again, and the
 # mindsetvibrations README's iron rule forbids reusing its diagram
 # sequence for different content). The autonomous pipeline therefore
-# builds a FRESH composition from the generated script beats:
-# mindsetvibrations first (its Film/karaoke/motif API is scriptable);
-# other motion templates have no script-driven builder yet and raise a
-# clear error instead of silently publishing their example.
+# builds a FRESH composition from the generated script beats for every
+# template in SCRIPT_RENDER_TEMPLATES; templates whose assets cannot
+# be supplied autonomously raise a clear error instead of silently
+# publishing their example (see SCRIPT_EXCLUDED_TEMPLATES below).
 # ---------------------------------------------------------------------------
 
 #: Motion templates with a fresh-script autonomous builder.
-SCRIPT_RENDER_TEMPLATES: frozenset[str] = frozenset({"mindsetvibrations"})
+SCRIPT_RENDER_TEMPLATES: frozenset[str] = frozenset({
+    "mindsetvibrations",
+    "big-number",
+    "explode-view",
+    "neuronvisuals",
+    "paint-mv",
+    "she-explained",
+    "stick-toon",
+    "vox-explainer",
+})
 
 _MAX_SCRIPT_PHRASES = 8
 _KARAOKE_LINE_CHARS = 32  # mv1 maxw 880px at 48px Poppins, with margin
@@ -784,6 +799,12 @@ def plan_script_phrases(beats: list[str]) -> list[dict]:
                     take = n
                 else:
                     break
+            # Never strand a 1-2 word orphan phrase ("childhood." alone
+            # on screen for 2.6s — frame QA 2026-12-17): shrink this
+            # chunk so the remainder is a real phrase too.
+            remainder = len(words) - take
+            if 0 < remainder < 3 and take > 4:
+                take -= 3 - remainder
             chunk_words, words = words[:take], words[take:]
             if len(chunk_words) > 1 and len(" ".join(chunk_words)) > _KARAOKE_LINE_CHARS:
                 split = min(
@@ -805,15 +826,10 @@ def plan_script_phrases(beats: list[str]) -> list[dict]:
                 )
             else:
                 chunk_lines = [[0, len(chunk_words) - 1]]
-            keyword = max(
-                (w.strip(".,!?;:'\"") for w in chunk_words),
-                key=lambda w: len(w) if w.isalpha() else 0,
-                default="",
-            )
             phrases.append({
                 "words": chunk_words,
                 "lines": chunk_lines,
-                "keyword": keyword.upper()[:14] if len(keyword) >= 4 else "",
+                "keyword": _keyword_of(" ".join(chunk_words)),
                 "duration": round(max(2.6, len(chunk_words) * 0.34 + 0.9), 2),
             })
             if len(phrases) >= _MAX_SCRIPT_PHRASES:
@@ -857,11 +873,15 @@ for i, phrase in enumerate(phrases):
     film.scene(f"b{i + 1}", t, t + dur)
     motif = i % 4
     if motif == 0:
+        # Default stroke draw is ~3.6s for r=150: on a short phrase
+        # the circle never closed and the label never appeared
+        # (frame QA 2026-12-17). Cap the draw so both land.
         film.m_circle(f"d{i + 1}", 540, 770, 150, t0=t + 0.1,
+                      dur=max(1.2, dur - 1.4),
                       label=keyword or "ONE IDEA")
     elif motif == 1:
         film.m_teal_circle(f"d{i + 1}", 540, 770, 150, t0=t + 0.1,
-                           dur=max(1.0, dur - 0.4),
+                           dur=max(1.2, dur - 1.4),
                            label=keyword or "EVERY TIME")
     elif motif == 2:
         film.m_infinity(f"d{i + 1}", 540, 800, 400, 170, t0=t + 0.1,
@@ -889,6 +909,934 @@ print(f"autonomous build: {len(phrases)} phrases, {total:.1f}s")
 '''
 
 
+
+# ---------------------------------------------------------------------------
+# Fresh-script builders for the other motion templates (god-level wave 3).
+#
+# Same contract as mindsetvibrations: a staged autonomous_script.json
+# {title, phrases, beats, plan} + a generated build script driving that
+# template's OWN Film/motif API with the AI beats — never the shipped
+# example content or diagram sequence. Templates whose grammar needs
+# assets the autonomous pipeline cannot supply (real footage, real
+# product screenshots, generated illustration/art plates) stay excluded
+# with the reason recorded in SCRIPT_EXCLUDED_TEMPLATES and raise a
+# clear error — no placeholder/example reuse, ever.
+# ---------------------------------------------------------------------------
+
+#: Templates that stay Studio-manual, with the honest reason. These are
+#: NOT in SCRIPT_RENDER_TEMPLATES; build_motion_script_html raises with
+#: this reason so the failure is explicit, never a silent example post.
+SCRIPT_EXCLUDED_TEMPLATES: dict[str, str] = {
+    "colored-pencil": (
+        "needs a generated illustration per beat; no illustration "
+        "supply is wired in and the shipped assets are placeholders"
+    ),
+    "product-video": (
+        "needs real screenshots of the actual product; the shipped "
+        "Domino captures must not stand in for another product"
+    ),
+    "raw_footage_topic_video": (
+        "needs real licensed footage for both sides, watched and "
+        "matched into an EDL; none is available autonomously"
+    ),
+    "storyboard-film": (
+        "needs generated art plates per shot under an approved "
+        "storyboard; no autonomous art supply exists"
+    ),
+}
+
+#: User rule: music OFF by default for these two. The autonomous render
+#: is silent for every template today; the plan records music=False
+#: explicitly so a future audio mux must opt in, never inherit a bed.
+MUSIC_OFF_TEMPLATES: frozenset[str] = frozenset({"paint-mv", "vox-explainer"})
+
+
+def _clean_beats(beats: list[str]) -> list[str]:
+    return [
+        re.sub(r"\s+", " ", str(b or "")).strip()
+        for b in (beats or [])
+        if str(b or "").strip()
+    ]
+
+
+def _phrase_text(phrase: dict) -> str:
+    return " ".join(phrase["words"])
+
+
+def _phrase_lines(phrase: dict) -> list[str]:
+    return [
+        " ".join(phrase["words"][a:b + 1]) for a, b in phrase["lines"]
+    ]
+
+
+def _keyword_of(text: str) -> str:
+    """Display keyword for a phrase: longest real word that fits a
+    label (4-14 chars), preferring non-adverbs. Never truncates —
+    a 15-char word cut to 14 reads as a misspelling on screen
+    (frame QA 2026-12-17: "NEUROPLASTICIT" label, "EMBARRASSINGLY."
+    twist). Falls back to a long word only when nothing else fits."""
+    words = [w.strip(".,!?;:'\"()") for w in str(text or "").split()]
+    alpha = [w for w in words if w.isalpha() and len(w) >= 4]
+    fitting = [w for w in alpha if len(w) <= 14]
+    non_adverb = [w for w in fitting if not w.lower().endswith("ly")]
+    pool = non_adverb or fitting or alpha
+    if not pool:
+        return ""
+    best = max(pool, key=len)
+    return best.upper() if len(best) <= 14 else ""
+
+
+def _short_label(text: str, limit: int) -> str:
+    label = re.sub(r"\s+", " ", str(text or "")).strip().upper()
+    if len(label) <= limit:
+        return label
+    cut = label[:limit].rsplit(" ", 1)[0].strip()
+    return cut or label[:limit]
+
+
+_NUMBER_RE = re.compile(
+    r"(?<![\w.])(\d[\d,]*(?:\.\d+)?)\s*"
+    r"(%|percent|million|billion|thousand|[kKmM]\b|x\b)?"
+)
+_NUMBER_MULTIPLIERS = {
+    "thousand": 1_000, "k": 1_000,
+    "million": 1_000_000, "m": 1_000_000,
+    "billion": 1_000_000_000,
+}
+
+
+def _stat_from_beats(beats: list[str]) -> dict | None:
+    """The first honest number actually stated in the beats, or None.
+
+    Never invents a stat: only numerals present in the script count,
+    with their stated unit (%, k, million, x). Non-integer values are
+    skipped (the giant numeral counts in whole units; rounding 3.5 to
+    4 would falsify it). Years are skipped — a date is not a stat.
+    """
+    best: dict | None = None
+    for beat in beats:
+        for match in _NUMBER_RE.finditer(beat):
+            raw, unit = match.group(1), (match.group(2) or "").lower()
+            try:
+                value = float(raw.replace(",", ""))
+            except ValueError:
+                continue
+            if value != int(value) or value <= 0:
+                continue
+            if not unit and 1900 <= value <= 2099 and len(raw) == 4:
+                continue  # a year, not a statistic
+            multiplier = _NUMBER_MULTIPLIERS.get(unit, 1)
+            # The FIRST stated stat is the script's own emphasis (the
+            # hook number), not whichever later number is biggest.
+            following = [
+                w.strip(".,!?;:'\"()") for w in beat[match.end():].split()
+            ]
+            noun = next(
+                (w.upper()[:14] for w in following
+                 if w.isalpha() and len(w) >= 3
+                 and w.lower() not in ("of", "the", "a", "an", "who",
+                                       "that", "in", "on", "per")),
+                "",
+            )
+            return {
+                "target": int(value) * multiplier,
+                "unit": "%" if unit in ("%", "percent") else unit,
+                "beat": beat,
+                "noun": noun,
+            }
+    return best
+
+
+def _plan_big_number(phrases: list[dict], beats: list[str],
+                     title: str) -> dict:
+    """big-number grammar: one giant count-up + graph + label.
+
+    With a number stated in the beats, that number is the target and
+    the line draws the count-up itself, 0 -> target (frame QA
+    2026-12-17: word-count bars read as a declining trend under a
+    rising number — derived, but misleading). Without one, the count
+    is the number of
+    ideas in the script itself and the line graph counts them up.
+    Beat phrases caption underneath so the script is on screen.
+    """
+    stat = _stat_from_beats(beats)
+    captions = [
+        {"lines": _phrase_lines(p), "keyword": p["keyword"]}
+        for p in phrases
+    ]
+    duration = round(min(14.0, 5.0 + len(phrases) * 1.5), 2)
+    if stat:
+        keyword = stat.get("noun") or _keyword_of(stat["beat"]) \
+            or _keyword_of(title)
+        label = keyword or "THE NUMBER"
+        if stat["unit"] == "%":
+            label = _short_label(f"{label} %", 18)
+        return {
+            "target": stat["target"], "label": _short_label(label, 18),
+            "graph": "line",
+            "values": [0, stat["target"]],
+            "graph_labels": ["0", f"{stat['target']:,}{stat['unit']}"],
+            "source": "beat-stat", "duration": duration,
+            "captions": captions,
+        }
+    keyword = _keyword_of(title) or (phrases[0]["keyword"] if phrases else "")
+    return {
+        "target": len(phrases),
+        "label": _short_label(keyword or "KEY IDEAS", 18),
+        "graph": "line",
+        # line_graph needs >=2 points; a one-idea script counts 0 -> 1.
+        "values": [0, 1] if len(phrases) == 1
+        else list(range(1, len(phrases) + 1)),
+        "source": "beat-count", "duration": duration,
+        "captions": captions,
+    }
+
+
+def _plan_explode_view(phrases: list[dict], beats: list[str],
+                       title: str) -> dict:
+    """explode-view grammar: assembled stack -> layers separate ->
+    numbered callouts -> re-stack. Each script phrase is one layer of
+    the idea (generic iso solids, not the example's brake caliper);
+    callouts carry the phrase keyword, captions carry the phrase."""
+    layers = [
+        {
+            "name": _short_label(p["keyword"] or _phrase_text(p), 16)
+            or f"LAYER {i + 1}",
+            "lines": _phrase_lines(p),
+        }
+        for i, p in enumerate(phrases[:6])
+    ]
+    heading = _short_label(title, 18) or _keyword_of(beats[0] if beats else "")
+    return {
+        "title": heading or "THE IDEA",
+        "subtitle": f"EXPLODED VIEW · {len(layers)} LAYERS",
+        "layers": layers,
+        "duration": round(9.0 + len(layers) * 0.7, 2),
+    }
+
+
+def _plan_neuronvisuals(phrases: list[dict], beats: list[str],
+                        title: str) -> dict:
+    """neuronvisuals grammar: clay figure acting in the figure zone,
+    text only in the top band. Phrases land as a thought cascade, a
+    BEATS ticker counts them, the figure gestures per phrase, and the
+    last keyword is the twist. Duration stays under the engine's 18s
+    hard ceiling."""
+    # Frame QA 2026-12-17: 58-char lines at size 17 were unreadable
+    # and truncated with "…" (words silently dropped). Wrap each
+    # phrase into <=36-char cascade lines at a readable size instead;
+    # cap the stack at 10 lines so the bubble stays in the top band.
+    chosen = []
+    entries = []  # {text, phrase} — wrapped lines, phrase = slot index
+    for phrase in phrases[:6]:
+        wrapped = []
+        current = ""
+        for word in _phrase_text(phrase).split():
+            candidate = f"{current} {word}".strip()
+            if len(candidate) <= 36 or not current:
+                current = candidate
+            else:
+                wrapped.append(current)
+                current = word
+        if current:
+            wrapped.append(current)
+        if len(entries) + len(wrapped) > 10 and chosen:
+            break
+        entries.extend({"text": line, "phrase": len(chosen)}
+                       for line in wrapped)
+        chosen.append(phrase)
+    slot = 2.0 if len(chosen) <= 5 else 1.8
+    return {
+        "lines": [e["text"] for e in entries],
+        "entries": entries,
+        "keywords": [p["keyword"] for p in chosen],
+        "slot": slot,
+        "twist": chosen[-1]["keyword"] if chosen else "",
+        "duration": round(1.0 + len(chosen) * slot + 1.6, 2),
+    }
+
+
+def _line_units(phrases: list[dict], cap: int) -> list[dict]:
+    """Flatten phrases to karaoke lines (each <=32 chars) — the unit
+    paint-mv lyric shots, she-explained caption chunks, stick-toon
+    captions and vox subtitles can actually set without overflowing."""
+    units: list[dict] = []
+    for p in phrases:
+        for line in _phrase_lines(p):
+            keyword = p["keyword"]
+            if keyword and keyword.lower() not in line.lower():
+                keyword = _keyword_of(line)
+            units.append({"text": line, "keyword": keyword})
+            if len(units) >= cap:
+                return units
+    return units
+
+
+def _plan_paint_mv(phrases: list[dict], beats: list[str],
+                   title: str) -> dict:
+    """paint-mv grammar: one lyric line = one shot on the BPM grid,
+    chapters with a brush wipe between. Music OFF by default (user
+    rule) — the beat grid is the timeline skeleton, no track muxed."""
+    units = _line_units(phrases, cap=8)
+    slot = 3.0  # 5 beats at BPM 100; every cut lands on the grid
+    return {
+        "lines": units, "slot": slot, "bpm": 100, "music": False,
+        "duration": round(len(units) * slot, 2),
+    }
+
+
+def _plan_she_explained(phrases: list[dict], beats: list[str],
+                        title: str) -> dict:
+    """she-explained grammar: phrase-chunk captions at top (exactly
+    one keyword each), neon scenes below. Scenes rotate the motif
+    vocabulary (cross-section, icon grid, thesis rings); a stat badge
+    appears only when the beat itself states a number."""
+    chosen = phrases[:6]
+    scenes = []
+    for p in chosen:
+        stat = _stat_from_beats([_phrase_text(p)])
+        badge = ""
+        if stat:
+            # A bare "21" badge means nothing; carry its noun/unit.
+            suffix = stat["unit"] or (
+                f" {stat['noun']}" if stat.get("noun") else "")
+            badge = f"{stat['target']:,}{suffix}" if suffix else ""
+        scenes.append({
+            "keyword": p["keyword"],
+            "words": len(p["words"]),
+            "badge": badge,
+            "negation": bool(re.search(
+                r"\b(not|never|no|n't)\b", _phrase_text(p), re.I)),
+        })
+    # Frame QA 2026-12-17: 32-char chunks wrapped with orphan words
+    # ("every" alone on line 2) at CAP_FS=72, and fixed 0.3s word
+    # spacing left caption-less gaps between chunks. Chunk to <=22
+    # chars (one line at CAP_FS=72/MAXW=860) and give each chunk a slot its word timings
+    # are spread across, so a caption is always on screen.
+    captions = []
+    for phrase in chosen:
+        local = []
+        current = ""
+        for word in phrase["words"]:
+            candidate = f"{current} {word}".strip()
+            if len(candidate) <= 25 or not current:
+                current = candidate
+            else:
+                local.append(current)
+                current = word
+        if current:
+            local.append(current)
+        # No one-word caption chunk ("twice." alone): fold it into
+        # the previous chunk of the same phrase (wraps to 2 lines).
+        if len(local) > 1 and len(local[-1].split()) == 1:
+            local[-2] = f"{local[-2]} {local[-1]}"
+            local.pop()
+        captions.extend(local)
+    caption_units = []
+    for text in captions[:16]:
+        keyword = _keyword_of(text)
+        caption_units.append({
+            "text": text, "keyword": keyword,
+            "slot": round(max(1.35, len(text.split()) * 0.4), 2),
+        })
+    return {
+        "captions": caption_units, "scenes": scenes,
+        "slot": caption_units[0]["slot"] if caption_units else 2.4,
+        "duration": round(
+            sum(c["slot"] for c in caption_units) + 0.6, 2),
+    }
+
+
+def _plan_stick_toon(phrases: list[dict], beats: list[str],
+                     title: str) -> dict:
+    """stick-toon grammar: caption-driven gag beats, expression swaps
+    are the acting. Dave (the template's own character — the README
+    allows reusing him) acts out each caption line; washes/props are
+    generic coded motifs, never the example's bed/alarm/mug gag."""
+    units = _line_units(phrases, cap=6)
+    slot = 3.0  # 6 beats at 120bpm
+    return {
+        "captions": units, "slot": slot,
+        "duration": round(len(units) * slot, 2),
+    }
+
+
+def _plan_vox_explainer(phrases: list[dict], beats: list[str],
+                        title: str) -> dict:
+    """vox-explainer grammar: one idea per beat, 8-14s spoken window
+    (engine asserts 8-16s), headline + VO-timed subtitles. Phrases
+    group into up to 3 beats; subtitle timings are authored stand-ins
+    (no VO in the silent autonomous render). Music OFF by default."""
+    groups: list[list[dict]] = []
+    if len(phrases) <= 2:
+        groups = [[p] for p in phrases]
+    else:
+        per = -(-len(phrases) // 3)  # ceil
+        groups = [phrases[i:i + per] for i in range(0, len(phrases), per)]
+    vox_beats = []
+    for group in groups:
+        headline = group[0]["keyword"] or _keyword_of(title) or "THE IDEA"
+        vox_beats.append({
+            "headline": _short_label(headline, 14),
+            "subtitles": _line_units(group, cap=8),
+            "duration": round(max(
+                8.0, min(14.0, sum(p["duration"] for p in group) + 3.0)
+            ), 2),
+        })
+    return {
+        "beats": vox_beats, "music": False,
+        "duration": round(sum(b["duration"] for b in vox_beats), 2),
+    }
+
+
+_SCRIPT_PLANNERS = {
+    "big-number": _plan_big_number,
+    "explode-view": _plan_explode_view,
+    "neuronvisuals": _plan_neuronvisuals,
+    "paint-mv": _plan_paint_mv,
+    "she-explained": _plan_she_explained,
+    "stick-toon": _plan_stick_toon,
+    "vox-explainer": _plan_vox_explainer,
+}
+
+
+def plan_autonomous_script(key: str, beats: list[str],
+                           title: str = "") -> dict:
+    """The staged autonomous_script.json spec for one template.
+
+    Pure function (no I/O): phrases from plan_script_phrases, plus the
+    per-template plan where the grammar needs different units.
+    Excluded/unknown keys raise with the recorded reason.
+    """
+    get_motion_template(key)  # unknown key raises, as everywhere else
+    if key in SCRIPT_EXCLUDED_TEMPLATES:
+        raise MotionDesignError(
+            f"Motion template {key!r} has no autonomous script "
+            f"renderer: it {SCRIPT_EXCLUDED_TEMPLATES[key]}. "
+            "Studio-manual only."
+        )
+    if key not in SCRIPT_RENDER_TEMPLATES:
+        raise MotionDesignError(
+            f"Motion template {key!r} has no autonomous script renderer "
+            f"yet (supported: {sorted(SCRIPT_RENDER_TEMPLATES)}); it "
+            "stays Studio-manual until its fresh-script builder lands."
+        )
+    clean = _clean_beats(beats)
+    phrases = plan_script_phrases(clean)
+    if not phrases:
+        raise MotionDesignError(
+            f"Motion template {key!r}: script beats were empty — "
+            "nothing to build."
+        )
+    plan = (
+        _SCRIPT_PLANNERS[key](phrases, clean, title or "")
+        if key in _SCRIPT_PLANNERS else {}
+    )
+    spec = {
+        "title": (title or "Untitled")[:120],
+        "phrases": phrases,
+        "beats": clean,
+        "plan": plan,
+        "duration": plan.get(
+            "duration", round(sum(p["duration"] for p in phrases) + 0.4, 2)),
+    }
+    if key in MUSIC_OFF_TEMPLATES:
+        spec["music"] = False
+    return spec
+
+
+# Generated per-template build scripts. Each reads autonomous_script.json
+# staged beside it and drives that template's own API. Shared layout:
+# staged work copy at out/work/<key>/, shared fonts/gsap at out/_shared/
+# (../../_shared from the work dir), build output example_build/.
+_BUILD_PREAMBLE = '''#!/usr/bin/env python3
+"""Generated fresh-script build (autonomous motion pipeline)."""
+import json
+import os
+import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "example_build")
+SHARED = os.path.normpath(os.path.join(HERE, "..", "..", "_shared"))
+os.makedirs(OUT, exist_ok=True)
+with open(os.path.join(HERE, "autonomous_script.json"), encoding="utf-8") as fh:
+    spec = json.load(fh)
+plan = spec["plan"]
+
+
+def copy_assets(names, src_dir=None):
+    for asset in names:
+        src = os.path.join(src_dir or SHARED, asset)
+        if os.path.isfile(src):
+            shutil.copy(src, OUT)
+
+
+def esc(s):
+    return str(s).replace("&", "&amp;").replace("<", "&lt;")
+
+
+def caption_svg_js(captions, t_start, slot, y=1740, size=40, fill="#FFFFFF"):
+    """One beat phrase at a time under the hero visual (fade in/out)."""
+    svg, js = "", []
+    for i, cap in enumerate(captions):
+        lines = cap["lines"] if isinstance(cap, dict) else cap
+        t0 = t_start + i * slot
+        tspans = "".join(
+            f'<tspan x="540" dy="{0 if j == 0 else size + 14}">'
+            f'{esc(line)}</tspan>'
+            for j, line in enumerate(lines))
+        svg += (f'<text id="cap{i}" x="540" y="{y}" text-anchor="middle" '
+                f'font-family="Poppins, sans-serif" font-size="{size}" '
+                f'fill="{fill}" opacity="0">{tspans}</text>')
+        js.append(f'tl.to("#cap{i}", {{opacity: 1, duration: 0.4}}, {t0:.2f});')
+        js.append(f'tl.to("#cap{i}", {{opacity: 0, duration: 0.4}}, '
+                  f'{t0 + slot - 0.4:.2f});')
+    return svg, js
+
+'''
+
+_BIG_NUMBER_BUILD = _BUILD_PREAMBLE + '''
+from template import Film
+from motifs import label, giant_numeral, count_up, line_graph, bar_set
+
+dur = plan["duration"]
+film = Film(spec.get("title") or "Untitled", dur)
+t0, t_land = 1.2, dur - 2.2
+s1, j1 = label("a", plan["label"], 540, 560, t_in=0.3)
+s2, j2 = giant_numeral("a", plan["target"], 540, 1020, t_in=0.3)
+if plan["graph"] == "line":
+    values = plan["values"]
+    s3, j3, _ep = line_graph(
+        "a", values, t0, t_land - t0,
+        months=plan.get("graph_labels") or ["1", str(values[-1])])
+else:
+    s3, j3 = bar_set("a", plan["values"], t0, t0 + 0.4,
+                     months=["START", "END"])
+captions = plan["captions"]
+slot = max(1.2, (dur - 0.6) / max(1, len(captions)))
+s4, j4 = caption_svg_js(captions, 0.4, slot, y=1760, size=38,
+                        fill="#3A3A3A")
+film.close_scene("s1", s1 + s2 + s3 + s4)
+film.fade("s1", 0.0, 0.4, 1)
+for stmt in j1 + j2 + j3 + j4:
+    film.js(stmt)
+cjs, _times, _vals = count_up("anum", plan["target"], t0, t_land - t0,
+                              steps=36)
+for stmt in cjs:
+    film.js(stmt)
+film.build(os.path.join(OUT, "index.html"))
+copy_assets(["gsap.min.js", "Poppins-Regular.ttf", "Poppins-Bold.ttf"])
+print(f"autonomous build: big-number target={plan['target']} "
+      f"source={plan['source']} {dur:.1f}s")
+'''
+
+_EXPLODE_BUILD = _BUILD_PREAMBLE + '''
+from template import Film
+import motifs
+
+layers = plan["layers"]
+n = len(layers)
+dur = plan["duration"]
+film = Film(spec.get("title") or "Untitled", dur, assets_dir=SHARED, seed=7)
+palettes = [motifs.CAST, motifs.STEEL, motifs.RUBBER, motifs.FRICTION]
+top_y, bot_y = 580, 1380
+svg = ""
+for i, layer in enumerate(layers):
+    ey = top_y if n == 1 else top_y + i * (bot_y - top_y) / (n - 1)
+    ay = 960 + (i - (n - 1) / 2) * 58
+    side = "right" if i % 2 == 0 else "left"
+    anchor = (170, 0) if side == "right" else (-170, 0)
+    film.add_layer(i + 1, layer["name"], ey, ay, side, anchor,
+                   prefix=f"l{i + 1}")
+    if i % 2 == 0:
+        part = motifs.iso_box(340 - i * 18, 210, 64,
+                              palette=palettes[i % len(palettes)],
+                              gid=f"p{i}")
+    else:
+        part = motifs.iso_cylinder(120 - i * 6, 58,
+                                   palette=palettes[i % len(palettes)],
+                                   gid=f"p{i}")
+    svg += film.layer_svg(f"l{i + 1}", part)
+svg += film.axis_line(y0=480, y1=1460)
+for layer in film.layers:
+    svg += film.callout_svg(layer)
+svg += film.title_block(plan["title"], plan["subtitle"])
+slot = max(1.0, (dur - 3.4) / max(1, n))
+s_cap, j_cap = caption_svg_js(layers, 2.6, slot, y=1720, size=38,
+                              fill="#E8E4DA")
+svg += s_cap
+film.close_scene("s1", svg)
+film.assemble(cx=540, t=0.0)
+film.fade("s1", 0.0, 0.5, 1)
+film.show_title(t=0.6)
+film.explode(t0=2.2, dur=1.4, stagger=0.09, ease="expo.out")
+film.callouts(t0=3.9, leader_dur=0.5, chip_stagger=0.15)
+implode_t = dur - 2.6
+film.implode(t0=implode_t, dur=1.0, stagger=0.06, ease="expo.inOut")
+film.restack_flash(540, 960, t=implode_t + 1.35, fid="fl")
+for stmt in j_cap:
+    film.js(stmt)
+film.build(os.path.join(OUT, "index.html"))
+copy_assets(["gsap.min.js", "Poppins-Regular.ttf", "Poppins-Bold.ttf"])
+print(f"autonomous build: explode-view {n} layers {dur:.1f}s")
+'''
+
+_NEURON_BUILD = _BUILD_PREAMBLE + '''
+from template import Film
+import motifs  # noqa: F401  (attaches scene devices to Film)
+import props  # noqa: F401  (attaches floor builder)
+
+lines = plan["lines"]
+slot = plan["slot"]
+dur = plan["duration"]
+film = Film(spec.get("title") or "Untitled", dur, assets_dir=SHARED, seed=7)
+film.stage()
+svg = film.floor("fla", variant="bokeh", y=1440, seed=7)
+svg += film.figure("hero", 540, 1440, H=518, pose="stand")
+svg += film.fx.dust("dua", 100, 980, 800, 1400, n=24, t0=0.0,
+                    dur=max(1.0, dur - 0.6), seed=7)
+film.scene("A", svg, t0=0.0)
+n_phrases = len(plan["keywords"])
+events = [(0.4 + i * slot, i + 1) for i in range(n_phrases)]
+film.m_ticker("nv", "BEATS", [(0.4, 0)] + events, 880, 680)
+film.m_thought_cascade(
+    "th", 140, 350,
+    [(0.5 + e["phrase"] * slot, e["text"]) for e in plan["entries"]],
+    bubble_w=700, size=27, lh=40, max_lines=len(lines), t0=0.4)
+poses = ["talk_a", "talk_b", "proclaim", "pump", "wave", "point_up"]
+for i in range(n_phrases):
+    film.pose("hero", poses[i % len(poses)], 0.5 + i * slot, dur=0.35)
+film.pose("hero", "stand", 0.5 + n_phrases * slot, dur=0.35)
+film.idle("hero", 0.0, dur - 0.6, phase=0.3)
+if plan.get("twist"):
+    # Below the cascade bubble (bottom ~743), above the figure head.
+    film.twist(plan["twist"] + ".", dur - 1.5, y=800)
+film.build(os.path.join(OUT, "index.html"))
+copy_assets(["gsap.min.js", "Silkscreen-Regular.ttf"])
+print(f"autonomous build: neuronvisuals {n_phrases} beats {dur:.1f}s")
+'''
+
+_PAINT_BUILD = _BUILD_PREAMBLE + '''
+import math
+from template import Film
+
+# Music OFF by default (user rule): no track is muxed; the BPM grid is
+# only the timeline skeleton every cut lands on.
+assert spec.get("music") is False
+lines = plan["lines"]
+slot = plan["slot"]
+dur = plan["duration"]
+film = Film(spec.get("title") or "Untitled", dur, bpm=plan["bpm"],
+            first_beat=0.0, seed=7)
+palettes = [
+    ("#F3E6C8", "#7A9BB5", "#9DB98A"),
+    ("#EBD8BE", "#C96F4A", "#D9B45B"),
+    ("#E8E4D8", "#6E7B8A", "#B5654D"),
+    ("#F0E2CE", "#8AA8A0", "#C98A5A"),
+]
+
+
+def draw_points(shape):
+    if shape == 0:  # open arc / horizon
+        return [(180 + i * 36, 980 - 340 * math.sin(math.pi * i / 20))
+                for i in range(21)]
+    if shape == 1:  # wave
+        return [(140 + i * 40, 880 + 110 * math.sin(i * 0.55))
+                for i in range(21)]
+    if shape == 2:  # rising steps
+        pts = []
+        for i in range(6):
+            x, y = 200 + i * 120, 1120 - i * 90
+            pts += [(x, y), (x + 120, y)]
+        return pts
+    if shape == 3:  # spiral inward
+        return [(540 + (300 - i * 11) * math.cos(i * 0.42),
+                 860 + (300 - i * 11) * math.sin(i * 0.42))
+                for i in range(26)]
+    if shape == 4:  # zigzag ridge
+        return [(160 + i * 76, 760 if i % 2 else 1020) for i in range(11)]
+    # concentric-ish loop
+    return [(540 + 300 * math.cos(2 * math.pi * i / 24),
+             860 + 300 * math.sin(2 * math.pi * i / 24))
+            for i in range(25)]
+
+
+half = (len(lines) + 1) // 2
+for chapter in range(2):
+    start = 0 if chapter == 0 else half
+    end = half if chapter == 0 else len(lines)
+    if start >= end:
+        continue
+    paper, wash_a, wash_b = palettes[chapter % len(palettes)]
+    t_in = 0.0 if chapter == 0 else start * slot - 0.6
+    film.chapter(f"ch{chapter + 1}", paper=paper, t_in=t_in,
+                 t_out=end * slot,
+                 washes=[(540, 700, 380, 260, wash_a),
+                         (300, 1300, 300, 200, wash_b)])
+    if chapter == 1:
+        film.wipe(start * slot)
+    for i in range(start, end):
+        keyword = lines[i]["keyword"].lower() or None
+        film.shot(f"s{i + 1}", lines[i]["text"],
+                  t0=i * slot + 0.1, t1=(i + 1) * slot,
+                  draw=draw_points(i % 6),
+                  wash=(540, 840, 320, 210,
+                        wash_a if i % 2 == 0 else wash_b),
+                  keyword=keyword)
+film.build(os.path.join(OUT, "index.html"))
+copy_assets(["gsap.min.js", "Poppins-Regular.ttf", "Poppins-Bold.ttf"])
+print(f"autonomous build: paint-mv {len(lines)} lines {dur:.1f}s music=off")
+'''
+
+_SHE_BUILD = _BUILD_PREAMBLE + '''
+import math
+from template import Film, PINK_CORE, PINK_HALO, BLUE_CORE, BLUE_HALO, GOLD, WHITE
+import motifs  # noqa: F401  (attaches motif builders to Film)
+
+captions = plan["captions"]
+scenes = plan["scenes"]
+slot = plan["slot"]
+dur = plan["duration"]
+
+# Authored word timings (silent render): caption chunks on the slot grid.
+words = []
+cursor = 0.1
+for cap in captions:
+    cap_words = cap["text"].split()
+    step = cap["slot"] / max(1, len(cap_words))
+    for j, word in enumerate(cap_words):
+        s = cursor + j * step
+        words.append({"w": word, "s": round(s, 2),
+                      "e": round(s + step * 0.92, 2)})
+    cursor += cap["slot"]
+words_path = os.path.join(HERE, "autonomous_words.json")
+with open(words_path, "w", encoding="utf-8") as fh:
+    json.dump(words, fh)
+
+film = Film(spec.get("title") or "Untitled", dur, words_json=words_path,
+            assets_dir=HERE, seed=7)
+idx = 0
+for i, cap in enumerate(captions):
+    count = len(cap["text"].split())
+    keyword = cap["keyword"].lower()
+    if keyword not in [w.strip(".,!?;:'\\"").lower()
+                       for w in cap["text"].split()]:
+        keyword = max(cap["text"].split(), key=len).strip(".,!?;:'\\"")
+    film.caption(f"c{i + 1}", idx, idx + count - 1, cap["text"],
+                 keyword=keyword)
+    idx += count
+
+
+def rings(f, p):
+    svg = ""
+    for k, r in enumerate((70, 130, 190)):
+        svg += f.neon_circle(f"{p}r{k}", 0, 0, r,
+                             PINK_CORE if k % 2 == 0 else GOLD,
+                             PINK_HALO if k % 2 == 0 else GOLD, w=3.5)
+    for k in range(8):
+        a = 2 * math.pi * k / 8
+        svg += f.glow_dot(230 * math.cos(a), 230 * math.sin(a), r=5,
+                          core=WHITE, halo=PINK_HALO, gid=f"{p}d{k}")
+    return svg
+
+
+scene_slot = dur / max(1, len(scenes))
+for i, scene in enumerate(scenes):
+    t_in, t_out = i * scene_slot, (i + 1) * scene_slot
+    p = f"s{i + 1}"
+    if scene["negation"]:
+        icon = film.neon_circle(f"{p}ic", 540, 950, 130,
+                                PINK_CORE, PINK_HALO, w=4)
+        svg = film.m_negation(p, icon, 540, 950, t_in=t_in + 0.2,
+                              t_dim=max(t_in + 0.8, t_out - 0.8),
+                              label=scene["keyword"] or "NOT THIS",
+                              label_y=1300)
+    elif i % 3 == 0:
+        svg = film.m_cross_section(
+            p, 540, 990, 240, t_in=t_in + 0.2,
+            dur=max(1.0, scene_slot - 0.4),
+            detail="bulb" if i % 2 == 0 else "vessel",
+            label=scene["keyword"] or None, label_at=t_in + 0.6)
+    elif i % 3 == 1:
+        n = max(3, min(9, scene["words"]))
+        svg = film.m_icon_grid(
+            p, [(PINK_CORE, PINK_HALO, n, scene["keyword"] or "IDEAS"),
+                (BLUE_CORE, BLUE_HALO, max(2, n - 2), "")],
+            t_in=t_in + 0.2, stagger=0.05)
+    else:
+        svg = film.m_thesis_object(
+            p, rings(film, p), 540, 1040, t_in=t_in + 0.2,
+            t_end=t_out - 0.2, spin=10.0,
+            particles=(6, t_in + 0.8, 90, 140))
+        if scene["keyword"]:
+            svg += film.m_gold_label(f"{p}g", 540, 1420,
+                                     scene["keyword"], t_in + 0.5)
+    if scene["badge"]:
+        svg += film.m_stat_badge(f"{p}b", 540, 1400, scene["badge"],
+                                 t_in + 0.7)
+    film.close_scene(p, svg)
+    film.cut(p, t_in, 1)
+    film.cut(p, min(dur, t_out + 0.05), 0)
+film.build(os.path.join(OUT, "index.html"))
+copy_assets(["gsap.min.js"])
+copy_assets(["Inter-Regular.ttf", "Inter-Bold.ttf"], src_dir=HERE)
+print(f"autonomous build: she-explained {len(captions)} captions "
+      f"{dur:.1f}s")
+'''
+
+_STICK_BUILD = _BUILD_PREAMBLE + '''
+import motifs
+from template import Film
+
+captions = plan["captions"]
+slot = plan["slot"]
+dur = plan["duration"]
+film = Film(title=spec.get("title") or "Untitled", duration=dur,
+            assets_dir=SHARED, sprites_dir=os.path.join(HERE, "assets"),
+            seed=7, bpm=120)
+# Floor colours are deep enough for white caption text + the fixed
+# yellow punch word (#FFD93D) to stay readable — frame QA 2026-12-17
+# found yellow-on-mustard illegible.
+washes = [
+    ("#7BDFF2", "#2E7FA8"), ("#F7B267", "#C25E2E"),
+    ("#B8A9E8", "#6E5AA8"), ("#9BE8C3", "#2F8F66"),
+    ("#F2A7C3", "#B44E7E"), ("#FFE29A", "#A8741A"),
+]
+for i in range(len(captions)):
+    top, floor = washes[i % len(washes)]
+    decor = ""
+    if i % 3 == 0:
+        decor = motifs.m_sun(170, 300, 85, pid=f"sun{i}")
+    elif i % 3 == 1:
+        decor = motifs.m_stars(80, 140, 920, 420, n=22, seed=7 + i,
+                               pid=f"stars{i}")
+    else:
+        decor = motifs.m_ring_lines(880, 360, 90, pid=f"ring{i}")
+    film.close_scene(f"sc{i + 1}",
+                     motifs.m_wash(top, floor, 560, pid=f"wash{i}") + decor)
+    film.fade(f"sc{i + 1}", i * slot, i * slot + 0.4, 1)
+    if i + 1 < len(captions):
+        film.fade(f"sc{i + 1}", (i + 1) * slot - 0.2,
+                  (i + 1) * slot + 0.2, 0)
+
+film.character("dave", x=540, y=1330, h=680, default="happy")
+expressions = ["happy", "determined", "happy", "shocked", "happy",
+               "determined"]
+for i, cap in enumerate(captions):
+    t = i * slot
+    film.express("dave", expressions[i % len(expressions)], t + 0.3,
+                 pop=True)
+    if i % 3 == 0:
+        film.hop("dave", t + 0.9, height=130)
+    elif i % 3 == 1:
+        film.move("dave", t + 0.6, 0.6, 460 if i % 2 else 620, 1330)
+    else:
+        film.shake("dave", t + 0.9, dur=0.45, amp=20)
+    punch = (cap["keyword"].lower(),) if cap["keyword"] else ()
+    # Tight caption window: 0.4/0.2 margins left a 0.6s caption-less
+    # gap at every beat boundary (frame QA 2026-12-17).
+    film.caption(f"c{i + 1}", t + 0.15, t + slot - 0.05, cap["text"],
+                 punch=punch)
+film.build(os.path.join(OUT, "index.html"))
+copy_assets(["gsap.min.js", "Poppins-Bold.ttf"])
+print(f"autonomous build: stick-toon {len(captions)} captions {dur:.1f}s")
+'''
+
+_VOX_BUILD = _BUILD_PREAMBLE + '''
+from template import Film
+
+# Music OFF by default (user rule): no bed is muxed; subtitles carry
+# the beat timing in the silent autonomous render.
+assert spec.get("music") is False
+vox_beats = plan["beats"]
+dur = plan["duration"]
+
+# Authored word timings (silent render): subtitle chunks distributed
+# evenly inside each beat window, last word ending before the cut.
+words, chunks = [], []
+t_cursor = 0.0
+for beat in vox_beats:
+    subs = beat["subtitles"]
+    span = beat["duration"]
+    for i, sub in enumerate(subs):
+        # Spread words across the whole subtitle slot: fixed 0.3s
+        # spacing left subtitle-less gaps (frame QA 2026-12-17).
+        slot = (span - 1.0) / max(1, len(subs))
+        start = t_cursor + 0.3 + i * slot
+        a = len(words)
+        sub_words = sub["text"].split()
+        # Leave 0.5s tail: the template holds a subtitle 0.4s past
+        # its last word, so ending at the slot edge overlaps the
+        # next chunk (double-text garble, frame QA 2026-12-17).
+        step = max(0.1, slot - 0.5) / max(1, len(sub_words))
+        for j, word in enumerate(sub_words):
+            s = start + j * step
+            words.append({"w": word, "s": round(s, 2),
+                          "e": round(s + step * 0.92, 2)})
+        chunks.append((a, len(words) - 1, sub))
+    t_cursor += span
+words_path = os.path.join(HERE, "autonomous_words.json")
+with open(words_path, "w", encoding="utf-8") as fh:
+    json.dump(words, fh)
+
+accents = ["#C94F2E", "#2E6E8E", "#7A4E9E", "#3E7A4E"]
+accent = accents[len(spec.get("title") or "") % len(accents)]
+film = Film(spec.get("title") or "Untitled", dur, words_json=words_path,
+            assets_dir=SHARED, accent=accent)
+t_cursor = 0.0
+for i, beat in enumerate(vox_beats):
+    film.beat(f"b{i + 1}", beat["headline"], t_in=t_cursor,
+              t_out=t_cursor + beat["duration"], tape=i)
+    # Frame QA 2026-12-17: img=None renders empty torn-paper
+    # rectangles — a placeholder, not a visual. Overlay a coded
+    # collage card carrying the beat's actual idea (keyword + the
+    # beat's own words) so the frame has content without art supply.
+    idea = " ".join(sub["text"] for sub in beat["subtitles"])
+    if len(idea) > 110:
+        idea = idea[:109].rsplit(" ", 1)[0] + "…"
+    rot = -2 if i % 2 == 0 else 2
+    film._html.append(
+        f'<div class="scene" id="card{i + 1}" style="opacity:0">'
+        f'<div style="position:absolute;left:190px;top:620px;width:700px;'
+        f'background:#FFFDF6;padding:56px 48px;transform:rotate({rot}deg);'
+        f'box-shadow:0 14px 36px rgba(34,28,21,0.35);text-align:center;'
+        f'font-family:Poppins,sans-serif">'
+        f'<div style="font-size:34px;font-weight:700;letter-spacing:6px;'
+        f'color:{accent}">IDEA {i + 1}</div>'
+        f'<div style="font-size:84px;font-weight:700;line-height:1.05;'
+        f'color:#221C15;margin:18px 0">{esc(beat["headline"])}</div>'
+        f'<div style="height:10px;background:{accent};margin:10px 120px">'
+        f'</div>'
+        f'<div style="font-size:40px;line-height:1.35;color:#4A3F33;'
+        f'margin-top:22px">{esc(idea)}</div>'
+        f'</div></div>')
+    film.js(f'tl.to("#card{i + 1}", {{opacity: 1, duration: 0.5}}, '
+            f'{t_cursor + 0.4:.2f});')
+    film.js(f'tl.to("#card{i + 1}", {{opacity: 0, duration: 0.4}}, '
+            f'{t_cursor + beat["duration"] - 0.5:.2f});')
+    t_cursor += beat["duration"]
+for i, (a, b, sub) in enumerate(chunks):
+    keywords = [sub["keyword"].lower()] if sub["keyword"] else []
+    film.subtitle(f"s{i + 1}", a, b, sub["text"], keywords=keywords)
+film.build(os.path.join(OUT, "index.html"))
+copy_assets(["gsap.min.js", "Poppins-Regular.ttf", "Poppins-Bold.ttf"])
+print(f"autonomous build: vox-explainer {len(vox_beats)} beats "
+      f"{dur:.1f}s music=off")
+'''
+
+_AUTONOMOUS_BUILD_SCRIPTS: dict[str, str] = {
+    "big-number": _BIG_NUMBER_BUILD,
+    "explode-view": _EXPLODE_BUILD,
+    "neuronvisuals": _NEURON_BUILD,
+    "paint-mv": _PAINT_BUILD,
+    "she-explained": _SHE_BUILD,
+    "stick-toon": _STICK_BUILD,
+    "vox-explainer": _VOX_BUILD,
+}
+
+
 def build_motion_script_html(key: str, beats: list[str],
                              out_dir: str | Path,
                              *, title: str = "") -> dict:
@@ -898,28 +1846,21 @@ def build_motion_script_html(key: str, beats: list[str],
     others raise :class:`MotionDesignError` — autonomous posting must
     never fall back to publishing a template's shipped example.
     """
-    get_motion_template(key)  # unknown key raises, as everywhere else
-    if key not in SCRIPT_RENDER_TEMPLATES:
-        raise MotionDesignError(
-            f"Motion template {key!r} has no autonomous script renderer "
-            f"yet (supported: {sorted(SCRIPT_RENDER_TEMPLATES)}); it "
-            "stays Studio-manual until its fresh-script builder lands."
-        )
-    phrases = plan_script_phrases(beats)
-    if not phrases:
-        raise MotionDesignError(
-            f"Motion template {key!r}: script beats were empty — "
-            "nothing to build."
-        )
+    # plan_autonomous_script validates the key (unknown raises),
+    # refuses excluded templates with their recorded reason, and
+    # rejects empty beats — before any staging or quota-adjacent work.
+    spec = plan_autonomous_script(key, beats, title=title)
+    phrases = spec["phrases"]
     skills_loaded = load_template_skill_playbooks(key)
     work = _stage_template_work(key, out_dir)
     (work / "autonomous_script.json").write_text(
-        json.dumps({"title": (title or "Untitled")[:120],
-                    "phrases": phrases}),
-        encoding="utf-8",
+        json.dumps(spec), encoding="utf-8")
+    build_script = (
+        _AUTONOMOUS_BUILD_SCRIPT if key == "mindsetvibrations"
+        else _AUTONOMOUS_BUILD_SCRIPTS[key]
     )
     (work / "autonomous_build.py").write_text(
-        _AUTONOMOUS_BUILD_SCRIPT, encoding="utf-8")
+        build_script, encoding="utf-8")
     proc = subprocess.run(
         [sys.executable, "autonomous_build.py"],
         cwd=str(work), capture_output=True, text=True, timeout=600,
@@ -942,8 +1883,8 @@ def build_motion_script_html(key: str, beats: list[str],
         "work_dir": str(work),
         "skills_loaded": skills_loaded,
         "phrases": len(phrases),
-        "duration_seconds": round(
-            sum(p["duration"] for p in phrases) + 0.4, 2),
+        "duration_seconds": spec["duration"],
+        "music": spec.get("music"),
         "stdout": proc.stdout.strip().splitlines()[-1]
         if proc.stdout.strip() else "",
     }
@@ -972,6 +1913,258 @@ def render_motion_script(key: str, beats: list[str],
     result.update(_render_hyperframes(key, build_dir, out_dir,
                                       fps=fps, tmpdir=tmpdir))
     return result
+
+# ---------------------------------------------------------------------------
+# Colored-pencil art-supply prototype (frame QA chunk, 2026-12-17).
+#
+# colored-pencil stays in SCRIPT_EXCLUDED_TEMPLATES: the autonomous
+# pipeline does not call this yet. But the art supply it needs DOES
+# exist — the Muse gateway's image kind (backend.gateway.service:
+# enqueue kind="image" -> wait_for_result -> media_url). This prototype
+# builds a fresh colored-pencil composition from beats + one generated
+# illustration per beat, and fails honestly (MotionDesignError) when
+# the supplier is unavailable or returns nothing usable. It NEVER
+# falls back to the shipped placeholder panels.
+#
+# Promotion checklist before adding "colored-pencil" to
+# SCRIPT_RENDER_TEMPLATES: (1) wire user_id through the autonomous
+# video path so gateway rows carry their owner/quota, (2) one live
+# gateway render frame-checked end to end, (3) decide the per-video
+# image budget (one gateway image per beat, cap 6).
+# ---------------------------------------------------------------------------
+
+COLORED_PENCIL_STYLE = (
+    "Colored pencil and crayon illustration on warm cream paper "
+    "(#F6EEDC), hand-drawn storybook style, dusty blue, terracotta, "
+    "sage and mustard pencils, dark warm brown outlines, soft paper "
+    "texture, one clear scene, generous empty paper around the "
+    "drawing, vertical composition, absolutely no text, no letters, "
+    "no words, no watermark."
+)
+
+
+def colored_pencil_illustration_prompt(beat: str, title: str = "") -> str:
+    """One style-anchored illustration prompt per beat."""
+    topic = f" The video is titled {title!r}." if title else ""
+    return (f"{COLORED_PENCIL_STYLE}{topic} "
+            f"Draw exactly this moment: {beat}")
+
+
+def gateway_image_supplier(*, user_id: int | None = None,
+                           timeout_s: float | None = None):
+    """Image supplier backed by the Muse gateway image kind.
+
+    Returns ``supplier(prompt, dest_path) -> Path``. Raises
+    MotionDesignError when the gateway is unreachable, times out, or
+    returns media that cannot be materialised as a local file — the
+    caller must fail the render, never substitute placeholder art.
+    """
+    def supply(prompt: str, dest: Path) -> Path:
+        try:
+            from backend.db.session import SessionLocal
+            from backend.gateway import service as gateway
+        except Exception as exc:  # pragma: no cover - import guard
+            raise MotionDesignError(
+                f"colored-pencil art supply unavailable: gateway "
+                f"import failed ({exc})") from exc
+        db = SessionLocal()
+        try:
+            row = gateway.enqueue(
+                db, kind="image",
+                prompt={"prompt": prompt},
+                params={"aspect_ratio": "9:16", "purpose": "colored-pencil"},
+                user_id=user_id)
+            done = gateway.wait_for_result(
+                db, request_id=row.id, timeout_s=timeout_s)
+        except Exception as exc:
+            raise MotionDesignError(
+                f"colored-pencil art supply unavailable: gateway "
+                f"image request failed ({exc})") from exc
+        finally:
+            db.close()
+        media_url = (getattr(done, "media_url", None) or "").strip()
+        if not media_url:
+            raise MotionDesignError(
+                "colored-pencil art supply unavailable: gateway "
+                "returned no media_url")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if media_url.startswith("/media-files/"):
+            from config.settings import settings
+
+            root = Path(settings.media_local_dir).resolve()
+            src = (root / media_url[len("/media-files/"):]).resolve()
+            if root not in src.parents or not src.is_file():
+                raise MotionDesignError(
+                    "colored-pencil art supply unavailable: gateway "
+                    f"media {media_url!r} is not on local disk")
+            shutil.copyfile(src, dest)
+        elif media_url.startswith(("http://", "https://")):
+            try:
+                with urllib.request.urlopen(media_url, timeout=120) as resp:
+                    dest.write_bytes(resp.read())
+            except Exception as exc:
+                raise MotionDesignError(
+                    "colored-pencil art supply unavailable: could not "
+                    f"download gateway media ({exc})") from exc
+        else:
+            raise MotionDesignError(
+                "colored-pencil art supply unavailable: gateway "
+                f"media_url {media_url!r} is not fetchable")
+        return dest
+
+    return supply
+
+
+_COLORED_PENCIL_BUILD = '''#!/usr/bin/env python3
+"""Generated colored-pencil build (gateway-art prototype)."""
+import json
+import os
+import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from template import Film
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "example_build")
+os.makedirs(OUT, exist_ok=True)
+with open(os.path.join(HERE, "autonomous_script.json"), encoding="utf-8") as fh:
+    spec = json.load(fh)
+plan = spec["plan"]
+words_path = os.path.join(HERE, "autonomous_words.json")
+with open(words_path, "w", encoding="utf-8") as fh:
+    json.dump(plan["words"], fh)
+film = Film(spec["title"], plan["duration"], words_json=words_path,
+            assets_dir=HERE, paper_color="#F6EEDC")
+for i, cap in enumerate(plan["captions"]):
+    film.caption(f"c{i + 1}", cap["a"], cap["b"], cap["text"])
+for i, scene in enumerate(plan["scenes"]):
+    film.scene(f"s{i + 1}", scene["img"], mode="full",
+               t_in=scene["t_in"], t_out=scene["t_out"],
+               kb="in" if i % 2 == 0 else "out")
+film.build(os.path.join(OUT, "index.html"))
+shutil.copy(os.path.join(HERE, "..", "..", "_shared", "gsap.min.js"), OUT)
+shutil.copy(os.path.join(HERE, "Virgil.ttf"), OUT)
+for scene in plan["scenes"]:
+    shutil.copy(os.path.join(HERE, scene["img"]), OUT)
+print(f"autonomous build: colored-pencil {len(plan['scenes'])} scenes "
+      f"{plan['duration']:.1f}s art=gateway-image")
+'''
+
+
+def build_colored_pencil_gateway_html(beats: list[str],
+                                      out_dir: str | Path,
+                                      *, title: str = "",
+                                      image_supplier=None,
+                                      user_id: int | None = None) -> dict:
+    """Fresh colored-pencil composition with generated illustrations.
+
+    ``image_supplier(prompt, dest_path) -> Path`` supplies one
+    illustration per beat; the default is the Muse gateway image kind
+    (:func:`gateway_image_supplier`). Any supply failure raises
+    MotionDesignError — placeholder/example art is never substituted.
+    Prototype: not yet wired into the autonomous pipeline (see the
+    promotion checklist above), so colored-pencil remains excluded
+    from SCRIPT_RENDER_TEMPLATES.
+    """
+    clean = _clean_beats(beats)[:6]
+    if not clean:
+        raise MotionDesignError(
+            "Motion template 'colored-pencil': script beats were "
+            "empty — nothing to build.")
+    supplier = image_supplier or gateway_image_supplier(user_id=user_id)
+    short_title = _short_label(title or "A Small Story", 22).title()
+    slot = 4.2
+    scenes, captions, words, prompts = [], [], [], []
+    art_dir = Path(out_dir) / "colored-pencil-art"
+    art_dir.mkdir(parents=True, exist_ok=True)
+    for i, beat in enumerate(clean):
+        prompt = colored_pencil_illustration_prompt(beat, short_title)
+        prompts.append(prompt)
+        dest = art_dir / f"beat{i + 1}.png"
+        try:
+            supplied = Path(supplier(prompt, dest))
+        except MotionDesignError:
+            raise
+        except Exception as exc:
+            raise MotionDesignError(
+                f"colored-pencil art supply failed for beat {i + 1} "
+                f"({exc}); refusing to substitute placeholder art"
+            ) from exc
+        if not supplied.is_file() or supplied.stat().st_size == 0:
+            raise MotionDesignError(
+                f"colored-pencil art supply returned no file for "
+                f"beat {i + 1}; refusing to substitute placeholder art")
+        try:
+            from PIL import Image
+
+            with Image.open(supplied) as img:
+                img.verify()
+            with Image.open(supplied) as img:
+                width, height = img.size
+        except Exception as exc:
+            raise MotionDesignError(
+                f"colored-pencil art for beat {i + 1} is not a "
+                f"readable image ({exc})") from exc
+        if min(width, height) < 256:
+            raise MotionDesignError(
+                f"colored-pencil art for beat {i + 1} is too small "
+                f"({width}x{height}); refusing to upscale a thumbnail")
+        t_in = max(0.0, i * slot - (0.6 if i else 0.0))
+        scenes.append({"img": f"beat{i + 1}.png", "t_in": round(t_in, 2),
+                       "t_out": round((i + 1) * slot, 2),
+                       "source": str(supplied)})
+        # One-line captions (template law: never wrapped) from the
+        # beat's <=32-char karaoke lines, timed inside the slot.
+        units = _line_units(plan_script_phrases([beat]), cap=3)
+        for j, unit in enumerate(units):
+            start = i * slot + 0.3 + j * (slot - 0.8) / max(1, len(units))
+            a = len(words)
+            for k, word in enumerate(unit["text"].split()):
+                s = start + k * 0.32
+                words.append({"w": word, "s": round(s, 2),
+                              "e": round(s + 0.28, 2)})
+            captions.append({"a": a, "b": len(words) - 1,
+                             "text": unit["text"]})
+    duration = round(len(clean) * slot + 0.4, 2)
+    spec = {"title": short_title, "beats": clean,
+            "plan": {"scenes": scenes, "captions": captions,
+                     "words": words, "duration": duration}}
+    skills_loaded = load_template_skill_playbooks("colored-pencil")
+    work = _stage_template_work("colored-pencil", out_dir)
+    for scene in scenes:
+        shutil.copyfile(scene["source"], work / scene["img"])
+    (work / "autonomous_script.json").write_text(
+        json.dumps(spec), encoding="utf-8")
+    (work / "autonomous_build.py").write_text(
+        _COLORED_PENCIL_BUILD, encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "autonomous_build.py"],
+        cwd=str(work), capture_output=True, text=True, timeout=600,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    if proc.returncode != 0:
+        raise MotionDesignError(
+            "Motion template 'colored-pencil' gateway-art build "
+            f"failed (exit {proc.returncode}):\n{proc.stderr[-2000:]}")
+    index_html = work / "example_build" / "index.html"
+    if not index_html.is_file():
+        raise MotionDesignError(
+            "Motion template 'colored-pencil' gateway-art build "
+            f"produced no index.html (expected {index_html})")
+    return {
+        "key": "colored-pencil",
+        "index_html": str(index_html),
+        "work_dir": str(work),
+        "skills_loaded": skills_loaded,
+        "scenes": len(scenes),
+        "duration_seconds": duration,
+        "art_source": "gateway-image" if image_supplier is None
+        else "injected-supplier",
+        "prompts": prompts,
+        "stdout": proc.stdout.strip().splitlines()[-1]
+        if proc.stdout.strip() else "",
+    }
 
 
 def load_motion_words_json(path: str | Path) -> list[dict]:

@@ -46,7 +46,7 @@ from pathlib import Path
 
 from backend.captions.ass_templates import EMPHASIS_LEXICON
 from backend.captions.burn import burn_in, probe_duration
-from backend.captions.models import CaptionStyle, Segment, Transcript, Word
+from backend.captions.models import CaptionStyle, Transcript
 from backend.captions.transcribe import transcribe_file
 from backend.orchestrator.judge import score_draft
 from backend.video_pipeline.moneyprinter_config import (
@@ -344,6 +344,11 @@ def match_footage(sentences: list[str], clips: list[dict]) -> list[dict]:
             "clip_tags": best.get("tags", []),
             "match_score": best["match"]["score"],
             "match_reason": best["match"]["reason"],
+            # Visual-layer provenance rides into the edit report so a
+            # caption-only/generated-base segment can never hide.
+            "visual_source": best.get("visual_source"),
+            "visual_layer": best.get("visual_layer"),
+            "generated_base": bool(best.get("generated_base", False)),
         })
     return plan
 
@@ -425,23 +430,37 @@ def require_licensed_bgm(bgm_path: str | Path | None) -> Path | None:
 # ---------------------------------------------------------------------------
 
 def score_finished_video(transcript_text: str, *, topic: str | None = None,
-                         transcript: Transcript | None = None) -> dict:
+                         transcript: Transcript | None = None,
+                         visual_qa: dict | None = None) -> dict:
     """Run §4.2 scoring over the finished video's transcript.
 
     Hook/flow/value come from the P0 judge (hook is its own dimension);
     trend is 0 when no trend data exists — never faked. Below
     POST_RENDER_MIN_SCORE (60) the output goes to review, not publish.
+    ``visual_qa`` (``visuals.analyze_video_visuals`` on the finished
+    file) is forwarded to the judge: a caption-only/blank video
+    hard-fails there and can never be publishable here.
     """
-    judge = score_draft(transcript_text, topic=topic, transcript=transcript)
+    judge = score_draft(transcript_text, topic=topic, transcript=transcript,
+                        visual_qa=visual_qa)
     checks = judge.get("checks", {})
+    visual_ok = visual_qa is None or (
+        bool(visual_qa.get("passed"))
+        and bool(visual_qa.get("visual_layer", visual_qa.get("passed"))))
+    publishable = (judge["score"] >= POST_RENDER_MIN_SCORE
+                   and bool(judge["passed"]) and visual_ok)
     result = {
         "score": judge["score"],
-        "passed": bool(judge["passed"]) and judge["score"] >= POST_RENDER_MIN_SCORE,
+        "passed": publishable,
         "hook_score": checks.get("hook_score"),
         "judge": judge,
+        "visual_qa": visual_qa,
+        "visual_layer": (None if visual_qa is None
+                         else bool(visual_qa.get("visual_layer",
+                                                 visual_qa.get("passed")))),
         "trend_score": 0,
         "trend_note": "no trend data — scored 0, never faked",
-        "disposition": "publishable" if judge["score"] >= POST_RENDER_MIN_SCORE and judge["passed"] else "review",
+        "disposition": "publishable" if publishable else "review",
     }
     return result
 
@@ -452,45 +471,17 @@ def score_finished_video(transcript_text: str, *, topic: str | None = None,
 
 def _kokoro_speak(text: str, out_path: Path, *, voice: str,
                   base_url: str | None = None) -> Path:
-    """Kokoro TTS via the local microservice (reuses manual/video_service).
+    """Narrate ``text`` into ``out_path`` (WAV) via the unified TTS chain.
 
-    Raises a clear RuntimeError when the service is not configured or
-    unreachable — never silent audio, never a fake narration track.
+    Name/signature kept for back-compat: Kokoro when a base URL is
+    configured (explicit ``base_url`` wins over ``KOKORO_BASE_URL``),
+    else free in-process edge-tts, else a clear RuntimeError — never
+    silent audio, never a fake narration track. See
+    ``backend/video_pipeline/tts.py`` (``TTS_PROVIDER``).
     """
-    from backend.manual.video_service import _kokoro_speak as _speak
+    from backend.video_pipeline.tts import speak
 
-    # _kokoro_speak reads settings.kokoro_base_url; honour an explicit
-    # base_url for the render proof without mutating global settings.
-    if base_url:
-        import json as _json
-        import urllib.error
-        import urllib.request
-
-        payload = _json.dumps(
-            {"model": "kokoro", "input": text, "voice": voice,
-             "response_format": "wav"}
-        ).encode()
-        req = urllib.request.Request(
-            f"{base_url.rstrip('/')}/v1/audio/speech", data=payload,
-            headers={"Content-Type": "application/json"}, method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=300) as resp:
-                audio = resp.read()
-        except urllib.error.HTTPError as exc:
-            raise RuntimeError(
-                f"Kokoro TTS failed (HTTP {exc.code}): "
-                f"{exc.read()[:300].decode(errors='replace')}"
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(
-                f"Could not reach Kokoro TTS at {base_url}: {exc.reason}"
-            ) from exc
-        if not audio:
-            raise RuntimeError("Kokoro TTS returned empty audio — no video was generated.")
-        out_path.write_bytes(audio)
-        return out_path
-    return _speak(text, out_path)
+    return speak(text, out_path, voice=voice, kokoro_base_url=base_url)
 
 
 def _ffmpeg(*args: str, timeout: int = 600) -> subprocess.CompletedProcess:
@@ -534,26 +525,23 @@ def _cut_vertical(src: Path, out: Path, duration: float, *, zoom_in: bool) -> Pa
 
 
 def _word_timings_for_script(audio_path: Path, script: str) -> tuple[Transcript, str]:
-    """Real Whisper word timings for the narration; even-split fallback.
+    """Real Whisper word timings for the narration; estimated fallback.
 
-    The fallback is labelled in the report — timings are never claimed
-    as measured when they were synthesised (same rule as P0 manual video).
+    The fallback (Whisper unavailable or no words) distributes the
+    audio duration proportionally to word length and is labelled
+    ``"estimated"`` in the report — timings are never claimed as
+    measured when they were synthesised.
     """
     try:
         transcript = transcribe_file(audio_path)
         if transcript.words:
             return transcript, "whisper"
     except Exception as exc:  # noqa: BLE001 - fall back, but say so
-        log.warning("Whisper timing failed (%s); using even-split timings", exc)
+        log.warning("Whisper timing failed (%s); using estimated timings", exc)
+    from backend.video_pipeline.tts import estimated_word_timings
+
     duration = probe_duration(audio_path)
-    words = strip_prosody_tags(script).split()
-    per = duration / max(1, len(words))
-    timed = [Word(text=w, start=i * per, end=(i + 1) * per, probability=1.0)
-             for i, w in enumerate(words)]
-    segments = [Segment(id=0, start=0.0, end=duration,
-                        text=strip_prosody_tags(script), words=timed)]
-    return Transcript(language="en", duration=duration, segments=segments,
-                      words=timed, text=strip_prosody_tags(script)), "even_split"
+    return estimated_word_timings(strip_prosody_tags(script), duration), "estimated"
 
 
 def render_mpt_style_video(
@@ -631,11 +619,16 @@ def render_mpt_style_video(
         if not audio_path.is_file():
             raise RuntimeError(f"Narration audio not found: {audio_path}")
     else:
-        if not (kokoro_base_url or settings.kokoro_base_url):
+        from backend.video_pipeline.tts import tts_available
+
+        if not tts_available(kokoro_base_url):
             raise RuntimeError(
                 "MPT-style video needs a voice service: Kokoro TTS is not "
-                "configured. Start services/kokoro-tts/ on :8880 and set "
-                "KOKORO_BASE_URL, or pass narration_audio. No video was generated."
+                "configured and the free edge-tts fallback is unavailable "
+                "(TTS_PROVIDER=none, or edge-tts not installed). Set "
+                "KOKORO_BASE_URL (services/kokoro-tts/ on :8880), install "
+                "edge-tts with TTS_PROVIDER=auto, or pass narration_audio. "
+                "No video was generated."
             )
         clean_script = strip_prosody_tags(insert_prosody_tags(script))
         audio_path = _kokoro_speak(clean_script, out_dir / "narration.wav",
@@ -746,9 +739,15 @@ def render_mpt_style_video(
     # burn_in writes <output>.ass next to the output (out.with_suffix).
     ass_sidecar = final.with_suffix(".ass")
 
-    # 6. Post-render scoring (§6.7) — below threshold goes to review.
+    # 6. Visual QA + post-render scoring (§6.7) — sampled frames of the
+    # FINISHED file must carry a real visual layer; caption-only/blank
+    # hard-fails the judge and blocks publishable (goes to review).
+    from backend.video_pipeline.visuals import analyze_video_visuals
+
+    visual_qa = analyze_video_visuals(final)
     post = score_finished_video(transcript.text or strip_prosody_tags(script),
-                                topic=topic, transcript=transcript)
+                                topic=topic, transcript=transcript,
+                                visual_qa=visual_qa)
     report = {
         "job_id": job_id,
         "template": template_key,
@@ -776,8 +775,11 @@ def render_mpt_style_video(
         "bgm": {"file": str(bgm) if bgm else None,
                 "ducking": bool(bgm), "volume_base": MPT_DEFAULTS["bgm_volume"]},
         "post_render_score": post,
+        "visual_qa": visual_qa,
+        "visual_layer": bool(visual_qa.get("visual_layer")),
         "disposition": post["disposition"],
-        "publishable": post["disposition"] == "publishable",
+        "publishable": (post["disposition"] == "publishable"
+                        and bool(visual_qa.get("passed"))),
     }
     (out_dir / "edit_report.json").write_text(json.dumps(report, indent=2))
     return {
@@ -789,6 +791,8 @@ def render_mpt_style_video(
         "duration_seconds": round(total_video, 2),
         "report_path": str(out_dir / "edit_report.json"),
         "report": report,
+        "visual_qa": visual_qa,
+        "visual_layer": report["visual_layer"],
         "publishable": report["publishable"],
         "disposition": report["disposition"],
     }

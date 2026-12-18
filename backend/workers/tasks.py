@@ -19,7 +19,7 @@ from backend.models.agent import Agent
 from backend.models.page import Page
 from backend.models.user import User
 from backend.models.post import Post
-from backend.scheduler.policy import ScheduleConfig, compute_next_slots
+from backend.scheduler.policy import ScheduleConfig, compute_next_slots, resolve_auto_slots
 from backend.content_engine.engine import ContentGenerationEngine
 from backend.content_engine.generator import pick_content_category
 from backend.content_engine.models import ContentRequest, ViralPostSpec
@@ -190,6 +190,11 @@ def _normalize_schedule(agent: Agent, account_timezone: str | None = None) -> Sc
         times = cfg.get("times") if isinstance(cfg.get("times"), list) else None
         return ScheduleConfig(type="custom", timezone=tz, times=[str(x) for x in (times or [])])
     posts_per_day = int(cfg.get("posts_per_day") or agent.posting_frequency or 1)
+    if typ == "auto":
+        # Best-time auto-scheduling: slots are resolved per Page in
+        # ensure_scheduled_queue (analytics are per Page); everywhere
+        # else compute_next_slots treats it as frequency defaults.
+        return ScheduleConfig(type="auto", timezone=tz, posts_per_day=posts_per_day)
     return ScheduleConfig(type="frequency", timezone=tz, posts_per_day=posts_per_day)
 
 
@@ -225,6 +230,7 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
     renders_used = 0
     deferred_renders = 0
     motion_video_created = 0
+    schedule_basis: list[dict] = []
     render_failures = 0
     judge_held = 0
     unsupported_motion_skipped = 0
@@ -254,7 +260,7 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
             agents_q = agents_q.filter(Agent.user_id == user_id)
         agents = agents_q.order_by(Agent.id).all()
         if not agents:
-            return {'created': 0, 'skipped_no_topics': 0, 'blocked_guardrails': 0, 'generation_errors': 0, 'generation_slots_used': 0, 'deferred_slots': 0, 'renders_used': 0, 'deferred_renders': 0, 'motion_video_created': 0, 'render_failures': 0, 'judge_held': 0, 'unsupported_motion_skipped': 0}
+            return {'created': 0, 'skipped_no_topics': 0, 'blocked_guardrails': 0, 'generation_errors': 0, 'generation_slots_used': 0, 'deferred_slots': 0, 'renders_used': 0, 'deferred_renders': 0, 'motion_video_created': 0, 'render_failures': 0, 'judge_held': 0, 'unsupported_motion_skipped': 0, 'schedule_basis': []}
         engine = ContentGenerationEngine()
         media_engine = MediaGenerationEngine()
         from backend.page_selection import selected_pages
@@ -286,6 +292,17 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
             owner = db.get(User, agent.user_id)
             cfg = _normalize_schedule(agent, owner.timezone if owner else None)
             slots = compute_next_slots(cfg, now_utc=now, horizon_hours=horizon_hours)
+            # "auto" schedules resolve per Page below: best hours are a
+            # per-Page analytics fact, and the basis (best-time vs
+            # default + why) is reported back, never silently assumed.
+            page_slots: dict[int, list] = {}
+            if cfg.type == "auto":
+                for page in pages:
+                    page_slots[page.id], basis = resolve_auto_slots(
+                        cfg, db=db, user_id=agent.user_id, page_id=page.id,
+                        now_utc=now, horizon_hours=horizon_hours)
+                    schedule_basis.append({"agent_id": agent.id,
+                                           "page_id": page.id, **basis})
 
             # Work list: (page, slot) pairs filling each page's buffer.
             # Existing scheduled minutes are per page, so two Pages can
@@ -300,7 +317,7 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                     (p.scheduled_time.replace(tzinfo=timezone.utc) if p.scheduled_time.tzinfo is None else p.scheduled_time).replace(second=0, microsecond=0)
                     for p in page_future if p.scheduled_time
                 }
-                for slot in slots:
+                for slot in page_slots.get(page.id, slots):
                     if needed <= 0:
                         break
                     if slot.replace(second=0, microsecond=0) in existing_minutes:
@@ -745,6 +762,7 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
             "render_failures": render_failures,
             "judge_held": judge_held,
             "unsupported_motion_skipped": unsupported_motion_skipped,
+            "schedule_basis": schedule_basis,
         }
     finally:
         db.close()

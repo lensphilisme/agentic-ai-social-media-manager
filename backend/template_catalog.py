@@ -120,6 +120,12 @@ def picker_families() -> list[dict]:
             "name": _humanize(t["key"]),
             "description": t.get("description", ""),
             "preview_path": f"/templates/motion/{t['key']}/thumbnail",
+            # Wave 3: autonomous fresh-script status mirrors the
+            # backend SCRIPT_RENDER_TEMPLATES set (via motion_design's
+            # to_dict) so picker badges are data-driven, never a
+            # hardcoded key list in the frontend.
+            "autonomous": bool(t.get("autonomous_render")),
+            "autonomous_note": t.get("autonomous_exclusion"),
         }
         for t in list_motion_templates()
     ]

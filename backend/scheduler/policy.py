@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 @dataclass(frozen=True)
 class ScheduleConfig:
-    type: str  # "frequency" | "custom"
+    type: str  # "frequency" | "custom" | "auto" (best-time, see resolve_auto_slots)
     timezone: str = "UTC"
     posts_per_day: int | None = None
     times: list[str] | None = None  # ["09:00","13:00",...]
@@ -95,3 +95,82 @@ def compute_next_slots(
 
     return sorted(set(slots))
 
+
+
+def resolve_auto_slots(cfg: ScheduleConfig, *, db, user_id: int, page_id: int,
+                       now_utc: datetime, horizon_hours: int = 36) -> tuple[list[datetime], dict]:
+    """Slots for an "auto" schedule: the Page's own best hours when the
+    analytics sample is sufficient, else the existing default slots.
+
+    Honest by construction — the basis always says which source chose
+    the times, and insufficient data falls back to defaults with the
+    analytics reason attached (no generic "best time" advice, no fake
+    precision: slots are whole hours, the granularity of the evidence).
+
+    Best hours come from ``best_time_to_post``'s by-hour buckets for
+    this Page (hours holding at least the per-slot minimum of measured
+    posts, ranked by average engagement points), applied daily in the
+    schedule timezone. If fewer proven hours exist than posts/day, the
+    remaining daily slots are filled from the default times and the
+    basis says so.
+    """
+    from backend.analytics.queries import BEST_TIME_MIN_PER_SLOT, best_time_to_post
+
+    posts_per_day = max(1, int(cfg.posts_per_day or 1))
+    default_cfg = ScheduleConfig(type="frequency", timezone=cfg.timezone,
+                                 posts_per_day=posts_per_day)
+    defaults = compute_next_slots(default_cfg, now_utc=now_utc,
+                                  horizon_hours=horizon_hours)
+    try:
+        result = best_time_to_post(db=db, user_id=user_id, page_id=page_id,
+                                   timezone_name=cfg.timezone or "UTC")
+    except Exception:
+        result = {"sufficient": False, "reason": "Best-time analytics could not be read.",
+                  "posts_analyzed": 0, "by_hour": [], "suggestions": []}
+    if not result.get("sufficient"):
+        return defaults, {
+            "source": "default",
+            "reason": result.get("reason") or "Not enough measured posts yet.",
+            "posts_analyzed": result.get("posts_analyzed", 0),
+            "timezone": cfg.timezone or "UTC",
+            "hours": [t.hour for t in _default_times(posts_per_day)],
+        }
+    proven = sorted(
+        (row for row in result.get("by_hour", [])
+         if int(row.get("posts") or 0) >= BEST_TIME_MIN_PER_SLOT),
+        key=lambda row: (row.get("avg_engagement_points") or 0, row.get("posts") or 0),
+        reverse=True)
+    best_hours = [int(row["hour"]) for row in proven[:posts_per_day]]
+    if not best_hours:
+        # Sufficient overall but no single hour is proven (evidence is
+        # spread across weekday+hour slots) — defaults, said plainly.
+        return defaults, {
+            "source": "default",
+            "reason": ("Your measured posts prove specific weekday-and-hour "
+                       "slots, but no single hour of day yet, so default "
+                       "times are used."),
+            "posts_analyzed": result.get("posts_analyzed", 0),
+            "timezone": cfg.timezone or "UTC",
+            "hours": [t.hour for t in _default_times(posts_per_day)],
+        }
+    fill_hours = [t.hour for t in _default_times(posts_per_day)
+                  if t.hour not in best_hours]
+    chosen = best_hours + fill_hours[:posts_per_day - len(best_hours)]
+    auto_cfg = ScheduleConfig(
+        type="custom", timezone=cfg.timezone,
+        times=[f"{hour:02d}:00" for hour in chosen])
+    slots = compute_next_slots(auto_cfg, now_utc=now_utc,
+                               horizon_hours=horizon_hours)
+    top = result.get("suggestions", [{}])[0]
+    return slots, {
+        "source": "best-time",
+        "reason": None,
+        "posts_analyzed": result.get("posts_analyzed", 0),
+        "timezone": cfg.timezone or "UTC",
+        "hours": sorted(chosen),
+        "best_hours": sorted(best_hours),
+        "filled_from_default": len(chosen) - len(best_hours),
+        "strongest_slot": (
+            {"weekday_label": top.get("weekday_label"), "hour": top.get("hour"),
+             "posts": top.get("posts")} if top else None),
+    }

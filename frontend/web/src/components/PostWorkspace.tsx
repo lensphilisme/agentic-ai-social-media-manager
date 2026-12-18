@@ -5,6 +5,7 @@ import Link from "next/link";
 import { apiGetJson, apiPatchJson, apiPostJson } from "@/lib/api";
 import { assertFutureSchedule, dateRange, formatWhen, localInputToUtc, utcToLocalInput } from "@/lib/display-time";
 import { MediaPreview } from "./MediaPreview";
+import { InstagramFailedBadge, InstagramRetryButton } from "./InstagramRetryButton";
 
 type Post = {
   id: number;
@@ -20,6 +21,8 @@ type Post = {
   scheduled_time?: string | null;
   published_time?: string | null;
   error_message?: string | null;
+  instagram_status?: string | null;
+  instagram_media_id?: string | null;
 };
 type Props = {
   initialView?: View;
@@ -59,6 +62,7 @@ export function PostWorkspace({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [toast, setToast] = useState<{ message: string; ok: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [schedule, setSchedule] = useState("");
@@ -221,6 +225,12 @@ export function PostWorkspace({
     }
   }
 
+  function instagramRetryResult(message: string, ok: boolean) {
+    setToast({ message, ok });
+    window.setTimeout(() => setToast(null), 8000);
+    void refresh();
+  }
+
   async function runBulk(action: "approve" | "schedule" | "delete") {
     const ids = [...checkedIds];
     if (!ids.length || mutation.current) return;
@@ -380,7 +390,11 @@ export function PostWorkspace({
         {rows.map((post) => (
           <article className="panel min-w-0" key={post.id}>
             <div className="flex items-center justify-between gap-2">
-              <span className="status-pill">{post.post_status}{!post.approved && !immutable.has(post.post_status) ? " · approval needed" : ""}</span>
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="status-pill">{post.post_status}{!post.approved && !immutable.has(post.post_status) ? " · approval needed" : ""}</span>
+                {post.instagram_status === "failed" ? <InstagramFailedBadge /> : null}
+                {post.instagram_status === "published" ? <span className="status-pill">Instagram published</span> : null}
+              </span>
               <label className="flex min-h-11 items-center gap-2 text-sm">
                 <input type="checkbox" checked={checkedIds.has(post.id)}
                   onChange={() => toggleChecked(post.id)}
@@ -396,6 +410,12 @@ export function PostWorkspace({
               <p className="mt-1 text-xs text-muted">{formatWhen(post.published_time || post.scheduled_time, zone)}</p>
               {post.error_message ? <p className="mt-2 line-clamp-2 text-xs text-danger">{post.error_message}</p> : null}
             </button>
+            {post.instagram_status === "failed" ? (
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <InstagramRetryButton postId={post.id} onResult={instagramRetryResult} />
+                <span className="text-xs text-muted">Facebook is live; only Instagram is retried.</span>
+              </div>
+            ) : null}
           </article>
         ))}
       </div> : null}
@@ -413,6 +433,15 @@ export function PostWorkspace({
             }}>Close editor</button>
           </div>
           <p className="text-sm text-foreground/70">{context(selected)} · {formatWhen(selected.published_time || selected.scheduled_time, zone)}</p>
+          {selected.instagram_status === "failed" ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <InstagramFailedBadge />
+              <InstagramRetryButton postId={selected.id} onResult={instagramRetryResult} />
+              <span className="text-xs text-muted">Facebook is live; only the Instagram copy is retried.</span>
+            </div>
+          ) : selected.instagram_status === "published" ? (
+            <p className="text-sm text-muted">Instagram: published{selected.instagram_media_id ? ` (media ${selected.instagram_media_id})` : ""}.</p>
+          ) : null}
           <MediaPreview urls={selected.media_urls?.length ? selected.media_urls : [selected.media_url]} caption="Content preview" />
           {immutable.has(selected.post_status) ? (
             <p className="whitespace-pre-wrap break-words text-sm">{text}</p>
@@ -471,6 +500,14 @@ export function PostWorkspace({
             </>
           ) : null}
         </article>
+      ) : null}
+      {toast ? (
+        <div
+          role="status"
+          className={`fixed inset-x-4 bottom-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+1rem)] z-30 mx-auto max-w-md rounded-xl border border-stroke bg-surface p-3 text-sm shadow-lg md:bottom-6 ${toast.ok ? "text-success" : "text-danger"}`}
+        >
+          {toast.message}
+        </div>
       ) : null}
     </section>
   );

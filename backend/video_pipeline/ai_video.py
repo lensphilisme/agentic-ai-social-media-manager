@@ -400,18 +400,20 @@ class FalProvider:
 # ---------------------------------------------------------------------------
 
 class FakeProvider:
-    """In-memory/test-only engine: a short solid-colour clip via FFmpeg.
+    """In-memory/test-only engine: a short motion-art clip via FFmpeg.
 
     Same three-method contract as FalProvider (``generate_clip`` plus
     the ``name`` / endpoint / ``resolution`` attributes), but nothing
-    leaves the box: each clip is a solid-colour 1080x1920 video whose
-    colour is derived deterministically from the prompt, so repeated
-    generations of the same prompt look the same. Estimated cost is
-    always $0.00. This is what proves the background-job flow end to
-    end (enqueue -> Celery task -> chaining -> narration -> burn-in ->
-    draft Post) without a key or a paid call. It must never be mistaken
-    for a real generation — clip records carry ``provider="fake"`` and
-    ``video_url=None``.
+    leaves the box: each clip is a locally generated moving visual
+    (``backend/video_pipeline/visuals.py`` scene art + Ken Burns)
+    derived deterministically from the prompt. It used to be a solid
+    colour — exactly the caption-only defect the visual QA gate now
+    rejects — so even the fake engine must produce a real visual.
+    Estimated cost is always $0.00. This is what proves the
+    background-job flow end to end (enqueue -> Celery task -> chaining
+    -> narration -> burn-in -> draft Post) without a key or a paid
+    call. It must never be mistaken for a real generation — clip
+    records carry ``provider="fake"`` and ``video_url=None``.
     """
 
     name = "fake"
@@ -428,33 +430,89 @@ class FakeProvider:
     ) -> dict:
         if int(duration_s) not in (5, 10):
             raise ValueError("fake provider generates 5 or 10 seconds per clip")
-        # Deterministic colour from the prompt, so a chained video's
-        # clips are visibly distinct per beat but reproducible.
-        import hashlib
+        return _local_motion_clip(
+            prompt=prompt, out_path=out_path, duration_s=duration_s,
+            image_data_uri=image_data_uri, ffmpeg=self.ffmpeg,
+            request_prefix="fake",
+        )
 
-        hue = int(hashlib.sha256((prompt or "").encode()).hexdigest()[:6], 16)
-        colour = f"0x{hue:06X}"
-        path = Path(out_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        cmd = [
-            self.ffmpeg, "-y", "-f", "lavfi", "-i",
-            f"color=c={colour}:s=1080x1920:r=30:d={float(duration_s):.2f}",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-        if result.returncode != 0 or not path.exists() or path.stat().st_size == 0:
-            raise AIProviderError(
-                f"fake provider failed rendering a clip "
-                f"(ffmpeg exit {result.returncode}): {result.stderr.strip()[-500:]}"
-            )
-        return {
-            "path": str(path),
-            "video_url": None,
-            "request_id": f"fake-{uuid.uuid4().hex[:8]}",
-            "kind": "image-to-video" if image_data_uri else "text-to-video",
-            "seconds": float(duration_s),
-            "estimated_cost_usd": 0.0,
-        }
+
+def _local_motion_clip(*, prompt: str, out_path: str | Path,
+                       duration_s: float, image_data_uri: str | None,
+                       ffmpeg: str, request_prefix: str) -> dict:
+    """One silent moving visual from local scene art (visuals.py).
+
+    The scene sentence is the prompt's ``THIS CLIP:`` beat when present
+    (compose_generation_prompt), else the prompt tail; the motif and
+    palette follow the beat text. Chained clips (image_data_uri given)
+    still render fresh scene art per beat — the local engine has no
+    image-to-video model, and a frozen chained frame would fail the
+    motion/visual QA the finished video must pass.
+    """
+    from backend.video_pipeline.visuals import (
+        VisualSupplyError,
+        render_motion_clip,
+        render_scene_art,
+    )
+
+    beat = (prompt or "").rsplit("THIS CLIP:", 1)[-1].strip() or (prompt or "")
+    import hashlib
+
+    seed = int(hashlib.sha256(beat.encode()).hexdigest()[:8], 16)
+    path = Path(out_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    still = path.with_suffix(".scene.png")
+    try:
+        render_scene_art(topic=beat[:120], sentence=beat, template_key=None,
+                         scene_index=seed % 4, out_path=still)
+        render_motion_clip(still, path, duration_s=float(duration_s),
+                           variant=seed % 3, ffmpeg=ffmpeg)
+    except VisualSupplyError as exc:
+        raise AIProviderError(str(exc)) from exc
+    return {
+        "path": str(path),
+        "video_url": None,
+        "request_id": f"{request_prefix}-{uuid.uuid4().hex[:8]}",
+        "kind": "image-to-video" if image_data_uri else "text-to-video",
+        "seconds": float(duration_s),
+        "estimated_cost_usd": 0.0,
+        "visual_layer": True,
+        "visual_source": "local_motion_art",
+    }
+
+
+class LocalMotionProvider:
+    """Free local visual engine — no key, no network, $0 (visuals.py).
+
+    The honest free alternative when no AI-video key is configured:
+    per-beat scene art (template palette + topic motif) with a Ken
+    Burns move, silent, ready for narration + captions. It is NOT an
+    AI video model and never claims to be — clip records carry
+    ``visual_source="local_motion_art"``. Select it with
+    ``AI_VIDEO_PROVIDER=local-motion``; the Muse gateway image path
+    (visuals.build_visual_segments) remains the preferred free visual
+    for the moneyprinter/Studio render.
+    """
+
+    name = "local-motion"
+    t2v_endpoint = "local-motion/scene-art"
+    i2v_endpoint = "local-motion/scene-art"
+    resolution = "1080p"
+
+    def __init__(self, *, ffmpeg: str = "ffmpeg"):
+        self.ffmpeg = ffmpeg
+
+    def generate_clip(
+        self, *, prompt: str, out_path: str | Path,
+        duration_s: float = CLIP_SECONDS, image_data_uri: str | None = None,
+    ) -> dict:
+        if not 1 <= float(duration_s) <= 15:
+            raise ValueError("local-motion generates 1-15 seconds per clip")
+        return _local_motion_clip(
+            prompt=prompt, out_path=out_path, duration_s=duration_s,
+            image_data_uri=image_data_uri, ffmpeg=self.ffmpeg,
+            request_prefix="local-motion",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -468,6 +526,7 @@ class FakeProvider:
 _PROVIDER_FACTORIES: dict[str, object] = {
     "fal": FalProvider,
     "fake": FakeProvider,
+    "local-motion": LocalMotionProvider,
 }
 
 
@@ -632,6 +691,20 @@ def generate_chained_video(
         [c["path"] for c in made], out_dir / "combined.mp4",
         total_seconds=total_seconds,
     )
+    # Visual QA gate: a provider returning flat colour/black (the
+    # caption-only defect) fails here, before narration/captions are
+    # spent on it and long before anything can publish it.
+    from backend.video_pipeline.visuals import (
+        analyze_video_visuals,
+        measured_caption_only,
+    )
+
+    visual_qa = analyze_video_visuals(combined)
+    if measured_caption_only(visual_qa):
+        raise AIProviderError(
+            "Generated video has no visual layer (caption-only/blank) — "
+            "refusing to finish or publish it. "
+            + "; ".join(visual_qa["reasons"]))
     total_cost = round(sum(c["estimated_cost_usd"] for c in made), 4)
     return {
         "ok": True,
@@ -645,4 +718,6 @@ def generate_chained_video(
         "video_path": str(combined),
         "total_seconds": total_seconds,
         "estimated_cost_usd": total_cost,
+        "visual_layer": bool(visual_qa.get("passed")),
+        "visual_qa": visual_qa,
     }

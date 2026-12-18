@@ -418,7 +418,7 @@ class DefaultRendererTests(unittest.TestCase):
         with patch("backend.security.quotas.reserve_generation") as reserve:
             outcome = render_slot(
                 db=MagicMock(), agent=self._agent(), topic="t",
-                family="motion", template_key="paint-mv")
+                family="motion", template_key="raw_footage_topic_video")
         self.assertEqual(outcome.status, "render_failed")
         self.assertIn("no autonomous script renderer", outcome.error)
         reserve.assert_not_called()
@@ -461,7 +461,7 @@ class MotionScriptBuildTests(unittest.TestCase):
         self.assertNotIn("THE HAND THAT DRAWS", html)
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(MotionDesignError):
-                build_motion_script_html("paint-mv", ["Beat."], tmp)
+                build_motion_script_html("raw_footage_topic_video", ["Beat."], tmp)
 
 
 class SchedulerApprovalGateTests(unittest.TestCase):
@@ -515,7 +515,7 @@ class UnsupportedMotionSelectionTests(unittest.TestCase):
     """Gap 2: unsupported motion never enters autonomous rotation."""
 
     def test_only_unsupported_falls_back_to_normal_content(self):
-        h = _Harness(self, preferred=["paint-mv"])
+        h = _Harness(self, preferred=["raw_footage_topic_video"])
         calls = []
         result = h.run(
             renderer=lambda *a: calls.append(a) or _outcome(),
@@ -543,23 +543,23 @@ class UnsupportedMotionSelectionTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            unsupported_motion_selected(["paint-mv", "mindsetvibrations"]),
-            ["paint-mv"])
+            unsupported_motion_selected(["raw_footage_topic_video", "mindsetvibrations"]),
+            ["raw_footage_topic_video"])
         self.assertEqual(
-            selected_motion_video(["paint-mv", "mindsetvibrations",
+            selected_motion_video(["raw_footage_topic_video", "mindsetvibrations",
                                    "zack-d-style"]),
             [("motion", "mindsetvibrations"), ("video", "zack-d-style")])
         base = dict(agent_id=1, page_id=2)
         for hour in range(6):
             slot = f"2026-12-17T{hour:02d}:00:00+00:00"
             self.assertIsNone(choose_template_for_slot(
-                ["paint-mv"], slot_iso=slot, **base))
+                ["raw_footage_topic_video"], slot_iso=slot, **base))
             self.assertEqual(choose_template_for_slot(
-                ["paint-mv", "mindsetvibrations"], slot_iso=slot, **base),
+                ["raw_footage_topic_video", "mindsetvibrations"], slot_iso=slot, **base),
                 ("motion", "mindsetvibrations"))
 
     def test_mixed_selection_renders_only_supported(self):
-        h = _Harness(self, preferred=["paint-mv", "mindsetvibrations"])
+        h = _Harness(self, preferred=["raw_footage_topic_video", "mindsetvibrations"])
         seen = []
         result = h.run(
             renderer=lambda agent, topic, family, key, db:

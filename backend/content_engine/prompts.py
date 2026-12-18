@@ -176,7 +176,10 @@ def build_prompt(content_type: ContentType, spec: ViralPostSpec, style: AgentSty
     if content_type == "carousel_post":
         return (
             common
-            + "\nReturn JSON with keys: title, slides (array of 5-8 short slide texts), "
+            + "\nReturn JSON with keys: title, slides (array of 5-8 objects "
+            '{"role":"cover|body|end","heading":"<=8 words","body":"60-140 characters"}; '
+            "EVERY slide including cover and end MUST have a real body of at "
+            "least 8 words — a heading alone is not a slide), "
             "cover_image_prompt (string or null), slide_image_prompts (array, optional), caption, hashtags (array)."
         )
 

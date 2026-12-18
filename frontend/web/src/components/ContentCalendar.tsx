@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiGetJson, apiPatchJson } from "@/lib/api";
+import { InstagramRetryButton } from "./InstagramRetryButton";
 import { assertFutureSchedule, formatWhen, localInputToUtc, utcToLocalInput } from "@/lib/display-time";
 import {
   addDays, addMonths, dateLabel, dayNumber, monthDates, rangeForDates,
@@ -22,6 +23,7 @@ type CalendarItem = {
   local_date: string;
   local_time: string;
   movable: boolean;
+  instagram_status?: string | null;
   conflicts_with: number[];
   hints: string[];
 };
@@ -187,6 +189,9 @@ export function ContentCalendar({ zone }: { zone: string }) {
       {!item.approved && item.movable ? (
         <span className="mt-0.5 block text-muted">Approval needed</span>
       ) : null}
+      {item.instagram_status === "failed" ? (
+        <span className="mt-0.5 block font-semibold text-warning">Instagram failed</span>
+      ) : null}
     </button>
   );
 
@@ -336,6 +341,19 @@ export function ContentCalendar({ zone }: { zone: string }) {
           ) : (
             <p className="text-sm text-muted">This post can no longer be moved.</p>
           )}
+          {selected.instagram_status === "failed" ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="status-pill border-amber-400/50 bg-amber-400/10 text-warning">Instagram failed</span>
+              <InstagramRetryButton
+                postId={selected.id}
+                onResult={(message, ok) => {
+                  if (ok) { setNotice(message); setError(""); } else { setError(message); }
+                  void refresh();
+                }}
+              />
+              <span className="text-xs text-muted">Facebook is live; only Instagram is retried.</span>
+            </div>
+          ) : null}
         </article>
       ) : null}
     </section>

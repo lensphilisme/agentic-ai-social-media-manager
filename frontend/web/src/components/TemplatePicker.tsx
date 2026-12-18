@@ -10,6 +10,11 @@ export type PickerTemplate = {
   name: string;
   description: string;
   preview_path: string;
+  /** Motion family only: true when the template has an autonomous
+   * fresh-script builder (backend SCRIPT_RENDER_TEMPLATES). */
+  autonomous?: boolean;
+  /** Why a motion template stays Studio-only, when it does. */
+  autonomous_note?: string | null;
 };
 export type PickerFamily = { id: string; label: string; templates: PickerTemplate[] };
 
@@ -151,12 +156,15 @@ export function TemplatePicker({
     return <p className="text-sm text-muted">Loading templates…</p>;
   }
 
+  const motionTemplates = families.find((f) => f.id === "motion")?.templates ?? [];
+  const motionAuto = motionTemplates.filter((t) => t.autonomous).length;
+
   return (
     <div className="space-y-2">
       <p className="text-xs text-muted">
         {selected.length
-          ? `${selected.length} template${selected.length === 1 ? "" : "s"} selected. Picks guide autonomous posts — video picks and the mindsetvibrations motion template render and schedule on their own; other motion templates are Studio-only for now and never auto-post. Leave a family empty for defaults.`
-          : "Nothing selected — autonomous posts use default quote/carousel/story templates. Select video templates (or mindsetvibrations motion) to have them rendered and scheduled automatically."}
+          ? `${selected.length} template${selected.length === 1 ? "" : "s"} selected. Picks guide autonomous posts — video picks and motion templates badged "Auto-renders" render and schedule on their own; motion templates badged "Studio only" never auto-post. Leave a family empty for defaults.`
+          : "Nothing selected — autonomous posts use default quote/carousel/story templates. Select video templates (or motion templates badged \"Auto-renders\") to have them rendered and scheduled automatically."}
       </p>
       {shortcutRow("★ Favourites", favorites)}
       {shortcutRow("Recently used", recent)}
@@ -184,7 +192,7 @@ export function TemplatePicker({
                 {family.id === "video" ? (
                   <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">Autonomous templates — selected picks are rendered, judged and scheduled automatically (one render per tick). You can also create one by hand in Content Studio.</p>
                 ) : family.id === "motion" ? (
-                  <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">Only mindsetvibrations renders autonomously today (fresh script each post, one render per tick). The other motion templates are Studio-only for now — selecting them does not auto-post; create them by hand in Content Studio.</p>
+                  <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">{motionAuto} of {motionTemplates.length} motion templates render autonomously today (fresh script each post, one render per tick) — look for the "Auto-renders" badge. The rest are Studio only because they need assets an autonomous post cannot supply (real footage, product screenshots, or generated art) — selecting them does not auto-post; create them by hand in Content Studio.</p>
                 ) : null}
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -229,8 +237,11 @@ export function TemplatePicker({
                           <span className="min-w-0">
                             <span className="block font-medium text-foreground">{t.name}</span>
                             {family.id === "motion" ? (
-                              <span className="mt-0.5 inline-block rounded-full border border-stroke px-1.5 py-0.5 text-[10px] font-medium text-muted">
-                                {t.id === "mindsetvibrations" ? "Auto-renders" : "Studio only"}
+                              <span
+                                className="mt-0.5 inline-block rounded-full border border-stroke px-1.5 py-0.5 text-[10px] font-medium text-muted"
+                                title={t.autonomous ? "Renders autonomously from a fresh script each post" : t.autonomous_note ? `Studio only — it ${t.autonomous_note}` : "Studio only"}
+                              >
+                                {t.autonomous ? "Auto-renders" : "Studio only"}
                               </span>
                             ) : null}
                             <span className="mt-0.5 line-clamp-2 block text-muted">

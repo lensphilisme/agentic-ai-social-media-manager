@@ -37,11 +37,17 @@ caption font and colour, which is normal: the VISUAL is what differs
 between templates (framing, geometry, motion, render look, palette,
 shot rhythm). Nothing here forces a unique caption style per template.
 
-Local renders use per-sentence generated colour-base segments (labelled
-``generated_base`` in the edit report): this renderer has no 3D engine, no
+Local renders use per-sentence moving visual segments from
+``backend/video_pipeline/visuals.py``: a Muse gateway scene image
+(free, ``kind="image"``) when the gateway is the configured provider,
+else locally generated motion art (template palette + topic motif,
+Ken Burns move) — NEVER a solid-colour/caption-only segment (that was
+the 2026-12-17 What-If defect). This renderer has no 3D engine, no
 stock footage (no Pexels key), no real faces, no gameplay library. The
 templates reproduce the EDITING grammar — cut rhythm, caption style/
 position, zoom rules, colour discipline, loop ending — not the footage.
+Every finished render passes the caption-only QA gate
+(``visuals.assert_visual_layer``) or raises.
 
 Default: :data:`DEFAULT_VIDEO_TEMPLATE` (``"zack-d-style"``) — the picker's
 starting selection, shown in the UI. It is NOT applied by the backend:
@@ -1162,6 +1168,8 @@ def render_template_clip(
     narration_audio: str | Path | None = None,
     kokoro_base_url: str | None = None,
     caption_override=None,
+    db=None,
+    user_id: int | None = None,
 ) -> dict:
     """Render one real clip with a template's pipeline settings.
 
@@ -1199,9 +1207,18 @@ def render_template_clip(
             voice="af_heart", base_url=kokoro_base_url,
         )
 
-    from backend.manual.video_service import _moneyprinter_base_segments
+    # Visual layer: gateway scene image (free) -> local motion art ->
+    # honest fail. Never the old solid-colour base segments.
+    from backend.video_pipeline.visuals import (
+        assert_visual_layer,
+        build_visual_segments,
+        visual_source_summary,
+    )
 
-    media_clips = _moneyprinter_base_segments(script, out_dir)
+    media_clips = build_visual_segments(
+        script, out_dir, topic=topic, template_key=tpl.key,
+        db=db, user_id=user_id,
+    )
     result = render_mpt_style_video(
         script=script,
         topic=topic,
@@ -1217,9 +1234,18 @@ def render_template_clip(
         video_template=tpl.key,
         caption_override=caption_override,
     )
+    # QA gate: a caption-only/blank finished video raises here instead
+    # of being returned as a usable render.
+    visual_qa = assert_visual_layer(result["video_path"])
     thumb = extract_thumbnail_frame(
         result["video_path"], out_dir / "thumbnail.jpg")
-    return {**result, "video_template": tpl.key, "thumbnail_path": str(thumb)}
+    return {
+        **result,
+        "video_template": tpl.key,
+        "thumbnail_path": str(thumb),
+        "visual_qa": visual_qa,
+        **visual_source_summary(media_clips),
+    }
 
 
 __all__ = [

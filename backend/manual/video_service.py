@@ -6,22 +6,24 @@ the link is first summarised by the discovery service (caller supplies
 
 1. script — ContentGenerationEngine, ``reel_script`` (needs an LLM key;
    the engine raises a clear RuntimeError when no provider is configured);
-2. voice — Kokoro TTS microservice (OpenAI-compatible ``/v1/audio/speech``;
-   needs ``KOKORO_BASE_URL`` — unset means a clear error, never silence);
-3. edit — FFmpeg: a 9:16 colour-background video cut to the narration
-   length, with the script beats burned in as captions via the Phase 1
-   caption burn-in (``backend/captions/burn.py``).
+2. voice — unified free TTS chain (``backend/video_pipeline/tts.py``):
+   Kokoro microservice when ``KOKORO_BASE_URL`` is set, else free
+   in-process edge-tts; no provider = a clear error, never silence;
+3. edit — a real 9:16 visual layer per script sentence (Muse gateway
+   image when configured, else local motion art —
+   ``backend/video_pipeline/visuals.py``; never solid colour), cut to
+   the narration length, with the script beats burned in as captions
+   via the Phase 1 caption burn-in (``backend/captions/burn.py``).
+   The finished file must pass visual QA (``assert_visual_layer``) —
+   caption-only/blank raises and nothing is stamped or queued.
 
 No keys → a clear RuntimeError before anything is rendered. Nothing here
 ever returns a fake or placeholder video.
 """
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
-import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 
@@ -130,81 +132,16 @@ def _video_post_session(db):
 
 
 def _kokoro_speak(text: str, out_path: Path) -> Path:
-    base = (settings.kokoro_base_url or "").strip().rstrip("/")
-    if not base:
-        raise RuntimeError(
-            "AI video needs a voice service: Kokoro TTS is not configured. "
-            "Start the kokoro-tts microservice (services/kokoro-tts/) and set "
-            "KOKORO_BASE_URL, e.g. http://127.0.0.1:8880. No video was generated."
-        )
-    payload = json.dumps(
-        {
-            "model": "kokoro",
-            "input": text,
-            "voice": "af_heart",
-            "response_format": "wav",
-        }
-    ).encode()
-    req = urllib.request.Request(
-        f"{base}/v1/audio/speech",
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            audio = resp.read()
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError(
-            f"Kokoro TTS failed (HTTP {exc.code}): {exc.read()[:300].decode(errors='replace')}"
-        ) from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Could not reach Kokoro TTS at {base}: {exc.reason}") from exc
-    if not audio:
-        raise RuntimeError("Kokoro TTS returned empty audio — no video was generated.")
-    out_path.write_bytes(audio)
-    return out_path
+    """Narrate ``text`` into ``out_path`` (WAV) via the unified TTS chain.
 
-
-def _moneyprinter_base_segments(narration: str, out_dir: Path) -> list[dict]:
-    """One distinct solid-colour 9:16 segment per script sentence.
-
-    The manual Studio flow has no stock footage (no Pexels key = no
-    stock, fail loudly rather than fake it), so the MPT-style render
-    uses these generated base segments as its local media pool — each a
-    different hue, each tagged with the sentence's own search terms so
-    ``match_footage`` still runs its semantic ranking. They are labelled
-    generated base in the report, never presented as stock footage.
+    Name kept for back-compat (tests patch it): Kokoro when
+    ``KOKORO_BASE_URL`` is set, else free in-process edge-tts, else a
+    clear RuntimeError — never silence. See
+    ``backend/video_pipeline/tts.py`` (``TTS_PROVIDER``).
     """
-    from backend.video_pipeline.moneyprinter import (
-        extract_search_terms,
-        split_sentences,
-    )
+    from backend.video_pipeline.tts import speak
 
-    sentences = split_sentences(narration)
-    clips: list[dict] = []
-    for i, sentence in enumerate(sentences):
-        # HSL-ish solid colour via lavfi color (hex picked per index).
-        colours = ["0x1B2A4A", "0x14332A", "0x4A2E14", "0x3A1430",
-                   "0x1E3A14", "0x2E1440", "0x40300F", "0x0F2E3A"]
-        path = out_dir / f"mpt-base-{i + 1}.mp4"
-        cmd = [
-            "ffmpeg", "-y", "-f", "lavfi", "-i",
-            f"color=c={colours[i % len(colours)]}:s=1080x1920:r=30:d=12",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"ffmpeg failed building moneyprinter base segment {i + 1}: "
-                f"{result.stderr.strip()[-800:]}"
-            )
-        clips.append({
-            "path": str(path),
-            "tags": extract_search_terms(sentence)["terms"],
-            "generated_base": True,
-        })
-    return clips
+    return speak(text, out_path, voice="af_heart")
 
 
 def _generate_moneyprinter_video(
@@ -220,8 +157,11 @@ def _generate_moneyprinter_video(
 
     The §6.5 gate applies here and BLOCKS the render: a below-threshold
     script raises instead of rendering (the classic path only reports
-    ``publishable``). Footage is the generated per-sentence base
-    segments; no stock, no BGM unless a licensed track is configured
+    ``publishable``). Footage is the per-sentence visual layer from
+    ``build_visual_segments`` (gateway image or local motion art,
+    labelled by ``visual_source``); the finished file must pass
+    ``assert_visual_layer`` before any Post is stamped. No stock, no
+    BGM unless a licensed track is configured
     (none is configured for the manual flow — narration-only mix).
 
     P3 fix (a): when ``page_id`` is given, the rendered video is also
@@ -230,6 +170,11 @@ def _generate_moneyprinter_video(
     artefact only and no Post is created.
     """
     from backend.video_pipeline.moneyprinter import render_mpt_style_video
+    from backend.video_pipeline.visuals import (
+        assert_visual_layer,
+        build_visual_segments,
+        visual_source_summary,
+    )
 
     # P4: a video template's pipeline settings apply here — its MPT
     # overrides and hold kind, not just its caption template.
@@ -241,7 +186,12 @@ def _generate_moneyprinter_video(
         tpl = resolve_video_template(video_template)
         mpt_overrides = dict(tpl.pipeline.mpt_overrides)
         hold_kind = tpl.pipeline.hold_kind
-    media_clips = _moneyprinter_base_segments(narration, out_dir)
+    # Real visual layer per sentence (gateway image -> local motion
+    # art -> honest fail); solid-colour base segments are gone.
+    media_clips = build_visual_segments(
+        narration, out_dir, topic=topic, template_key=video_template,
+        db=db, user_id=getattr(agent, "user_id", None),
+    )
     result = render_mpt_style_video(
         script=narration, topic=topic, influencer=getattr(agent, "name", None),
         media_clips=media_clips, narration_audio=audio_path,
@@ -252,6 +202,8 @@ def _generate_moneyprinter_video(
         video_template=video_template,
         caption_override=caption_override,
     )
+    # QA gate BEFORE stamping: caption-only/blank raises, no draft Post.
+    visual_qa = assert_visual_layer(result["video_path"])
     post = None
     if page_id is not None:
         session, owns_session = _video_post_session(db)
@@ -282,7 +234,9 @@ def _generate_moneyprinter_video(
         "report_path": result["report_path"],
         "report": result["report"],
         "judge": judge,
-        "publishable": result["publishable"],
+        "visual_qa": visual_qa,
+        **visual_source_summary(media_clips),
+        "publishable": result["publishable"] and bool(visual_qa.get("passed")),
         "disposition": result["disposition"],
         "post_id": post.id if post else None,
         "template_key": template_key,
@@ -383,7 +337,16 @@ def _generate_ai_provider_video(
         "total_video_seconds": chained["total_seconds"],
         "estimated_cost_usd": chained["estimated_cost_usd"],
         "judge": judge,
-        "publishable": bool(judge["passed"]),
+        # Visual QA from the chained generation (ai_video already
+        # hard-fails a measured caption-only combined clip).
+        "visual_qa": chained.get("visual_qa"),
+        "visual_layer": chained.get(
+            "visual_layer",
+            bool((chained.get("visual_qa") or {}).get("passed"))
+            if chained.get("visual_qa") is not None else None),
+        "publishable": bool(judge["passed"]) and (
+            chained.get("visual_qa") is None
+            or bool(chained["visual_qa"].get("passed"))),
         "post_id": post.id if post else None,
         "template_key": template_key,
         "video_template": video_tpl.key,
@@ -391,25 +354,48 @@ def _generate_ai_provider_video(
     }
 
 
-def _base_video(audio_path: Path, duration: float, out_path: Path) -> Path:
-    """9:16 colour-background video, exactly the narration length, with audio."""
+def _visual_base_video(
+    *, narration: str, topic: str, video_template: str | None, db,
+    user_id: int | None, audio_path: Path, duration: float, out_dir: Path,
+) -> tuple[Path, list[dict]]:
+    """Classic path base: per-sentence visual segments + narration.
+
+    Replaces the old solid-colour base (the caption-only defect): the
+    visual layer comes from ``build_visual_segments`` (gateway image
+    -> local motion art -> honest fail), concatenated (looped if the
+    narration outlasts the segments) and trimmed to exactly the
+    narration length, with the narration as the audio stream.
+    Returns (base_path, media_clips) for the visual-source summary.
+    """
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("ffmpeg is not installed — AI video cannot be edited.")
+    from backend.video_pipeline.visuals import build_visual_segments
+
+    media_clips = build_visual_segments(
+        narration, out_dir, topic=topic, template_key=video_template,
+        db=db, user_id=user_id,
+    )
+    concat_list = out_dir / "visual-concat.txt"
+    concat_list.write_text("".join(
+        f"file '{Path(c['path']).resolve()}'\n" for c in media_clips))
+    out_path = out_dir / "base.mp4"
     cmd = [
         "ffmpeg", "-y",
-        "-f", "lavfi", "-i",
-        f"color=c=0x0B0F0E:s=1080x1920:r=30:d={duration:.2f}",
+        "-stream_loop", "-1", "-f", "concat", "-safe", "0",
+        "-i", str(concat_list),
         "-i", str(audio_path),
+        "-map", "0:v", "-map", "1:a",
+        "-t", f"{duration:.2f}",
         "-c:v", "libx264", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-shortest", str(out_path),
+        "-c:a", "aac", str(out_path),
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if result.returncode != 0:
         raise RuntimeError(
-            f"ffmpeg failed building the video base (exit {result.returncode}): "
+            f"ffmpeg failed building the visual base (exit {result.returncode}): "
             f"{result.stderr.strip()[-2000:]}"
         )
-    return out_path
+    return out_path, media_clips
 
 
 def generate_ai_video(
@@ -456,7 +442,7 @@ def generate_ai_video(
     P1 (``render_style="moneyprinter"``): the same script + voice go
     through the MPT-style path (``backend/video_pipeline/moneyprinter.py``)
     instead — §6 config defaults, semantic footage matching over
-    per-sentence colour-base segments (no stock without a key), variable
+    per-sentence visual segments (gateway image / local motion art), variable
     clip durations, ducked mix, ASS burned last, post-render scoring.
     Unlike the classic path, the §6.5 script gate BLOCKS the render here:
     a below-threshold script raises (regenerate, never render).
@@ -601,7 +587,7 @@ def generate_ai_video(
     out_dir = Path(settings.media_local_dir) / "video_generate" / job_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 2. Voice (Kokoro; missing service = clear error).
+    # 2. Voice (Kokoro -> free edge-tts chain; no provider = clear error).
     audio_path = _kokoro_speak(narration, out_dir / "narration.wav")
     duration = probe_duration(audio_path)
 
@@ -648,7 +634,11 @@ def generate_ai_video(
             video_template=video_tpl.key,
             caption_override=caption_override,
         )
-    base_path = _base_video(audio_path, duration, out_dir / "base.mp4")
+    base_path, media_clips = _visual_base_video(
+        narration=narration, topic=topic, video_template=video_tpl.key,
+        db=db, user_id=getattr(agent, "user_id", None),
+        audio_path=audio_path, duration=duration, out_dir=out_dir,
+    )
     final_path = burn_in(
         base_path, transcript, out_dir / "video.mp4",
         style=CaptionStyle(
@@ -657,6 +647,13 @@ def generate_ai_video(
             caption_override=caption_override,
         ),
     )
+    # QA gate BEFORE stamping, identical to the moneyprinter branch.
+    from backend.video_pipeline.visuals import (
+        assert_visual_layer,
+        visual_source_summary,
+    )
+
+    visual_qa = assert_visual_layer(final_path)
     post = None
     if target_page_id is not None:
         session, owns_session = _video_post_session(db)
@@ -681,7 +678,9 @@ def generate_ai_video(
         "video_path": post.media_url if post else str(final_path),
         "media_url": post.media_url if post else None,
         "judge": judge,
-        "publishable": bool(judge["passed"]),
+        "visual_qa": visual_qa,
+        **visual_source_summary(media_clips),
+        "publishable": bool(judge["passed"]) and bool(visual_qa.get("passed")),
         "post_id": post.id if post else None,
         "template_key": template_key,
         "video_template": video_tpl.key,
