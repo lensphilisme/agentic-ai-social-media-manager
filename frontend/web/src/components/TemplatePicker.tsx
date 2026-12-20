@@ -10,8 +10,8 @@ export type PickerTemplate = {
   name: string;
   description: string;
   preview_path: string;
-  /** Motion family only: true when the template can auto-render
-   * for this user today (script, gateway-art, or ready pool). */
+  /** True when the template can auto-render for this user today
+   * (script, gateway-art, ready pool, or plain render). */
   autonomous?: boolean;
   /** Supply mode: script | gateway-art | pool. */
   autonomous_mode?: string | null;
@@ -241,11 +241,11 @@ export function TemplatePicker({
                           />
                           <span className="min-w-0">
                             <span className="block font-medium text-foreground">{t.name}</span>
-                            {family.id === "motion" ? (
+                            {t.autonomous !== undefined ? (
                               <>
                               <span
                                 className="mt-0.5 inline-block rounded-full border border-stroke px-1.5 py-0.5 text-[10px] font-medium text-muted"
-                                title={t.autonomous ? (t.autonomous_mode === "pool" ? "Auto-renders from your uploaded media pool" : t.autonomous_mode === "gateway-art" ? "Auto-renders with AI-generated art per beat" : "Renders autonomously from a fresh script each post") : t.autonomous_note ? `Needs upload — it ${t.autonomous_note}` : "Needs upload"}
+                                title={t.autonomous ? (t.autonomous_note || (t.autonomous_mode === "pool" ? "Auto-renders from your uploaded media pool" : t.autonomous_mode === "gateway-art" ? "Auto-renders with AI-generated art per beat" : "Renders autonomously")) : t.autonomous_note ? `Needs upload — it ${t.autonomous_note}` : "Needs upload"}
                               >
                                 {t.autonomous ? "Auto-renders" : "Needs upload"}
                               </span>

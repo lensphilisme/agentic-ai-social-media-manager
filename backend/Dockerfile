@@ -5,6 +5,11 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+# What-If 3D code renderer (backend/video_pipeline/threejs/): vendored
+# Three.js text files + the Playwright Chromium installed below — no
+# npm install, no extra image layer. THREEJS_VISUALS=0 disables it at
+# runtime (falls back to gateway image -> local motion art).
+ENV THREEJS_VISUALS=1
 
 COPY backend/requirements.lock /app/requirements.lock
 RUN --mount=type=cache,target=/root/.cache/pip pip install -r /app/requirements.lock

@@ -111,6 +111,7 @@ def _varied_caption(agent: Agent, post: Post) -> str:
                 '{"caption": "..."}'
             ),
             user_prompt=post.content[:4000],
+            purpose="caption_rewrite",
         )
         caption = str((output or {}).get("caption") or "").strip()
         if caption and len(caption) <= 63206:

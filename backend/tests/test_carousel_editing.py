@@ -37,7 +37,9 @@ EDITED = [
 
 
 class FakeAiEngine:
-    def generate_json(self, *, agent, system_prompt, user_prompt):
+    def generate_json(self, *, agent, system_prompt, user_prompt, **kwargs):
+        # kwargs carries the skill-injection family (carousel); the
+        # real engine injects that skill into system_prompt.
         if "carousel about" in user_prompt and "slides" in user_prompt:
             return {"slides": [
                 {"role": "cover", "heading": "AI cover hook",

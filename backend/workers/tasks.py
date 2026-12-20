@@ -526,10 +526,27 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
 
                     topic_id = int(used_topic_ids[0]) if used_topic_ids else 0
 
+                    # Skill alignment: a picker template of this
+                    # family governs the copy generation.
+                    _fam = {"quote_image": "quote",
+                            "carousel_post": "carousel",
+                            "story_image": "story"}.get(llm_type)
+                    _tpl_id = None
+                    if _fam:
+                        from backend.skill_injection import (
+                            template_families_of as _fams_of,
+                        )
+
+                        for _tid in (getattr(agent, "preferred_templates",
+                                             None) or []):
+                            if _fam in _fams_of(str(_tid)):
+                                _tpl_id = str(_tid)
+                                break
                     req = ContentRequest(
                         agent_id=agent.id,
                         platform="facebook",
                         content_type=llm_type,  # type: ignore[arg-type]
+                        template_id=_tpl_id,
                         spec=ViralPostSpec(
                             topic=f"[{cat}] {topic}",
                             tone=[x for x in [agent.tone or "engaging", agent.writing_style or "", "short"] if x],

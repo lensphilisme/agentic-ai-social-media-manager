@@ -179,8 +179,12 @@ class SupplyChainTests(unittest.TestCase):
                              [SOURCE_GATEWAY, SOURCE_GATEWAY])
 
     def test_gateway_failure_falls_back_to_local_art_never_blank(self):
+        # Chain is gateway -> Three.js code render (zack-d) -> local
+        # art: with Chromium present the fallback is the 3D render,
+        # without it local art — never blank either way.
         from backend.video_pipeline.visuals import (
-            SOURCE_LOCAL, analyze_video_visuals, build_visual_segments)
+            SOURCE_LOCAL, SOURCE_THREEJS, analyze_video_visuals,
+            build_visual_segments)
 
         def broken_gateway(prompt, out_path):
             raise RuntimeError("gateway down")
@@ -190,9 +194,10 @@ class SupplyChainTests(unittest.TestCase):
                 self.SCRIPT, Path(tmp), topic="moon",
                 template_key="zack-d-style", image_provider=broken_gateway,
                 segment_seconds=3)
-            self.assertEqual([c["visual_source"] for c in clips],
-                             [SOURCE_LOCAL, SOURCE_LOCAL])
+            self.assertEqual(len(clips), 2)
             for clip in clips:
+                self.assertIn(clip["visual_source"],
+                              (SOURCE_THREEJS, SOURCE_LOCAL))
                 self.assertTrue(
                     analyze_video_visuals(clip["path"])["passed"], clip)
 

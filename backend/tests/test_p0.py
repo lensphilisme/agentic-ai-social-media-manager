@@ -61,17 +61,18 @@ def _group_keywords(groups) -> list[str | None]:
 
 
 class TestTemplates(unittest.TestCase):
-    def test_ten_templates_registered(self):
+    def test_templates_registered(self):
         templates = list_templates()
-        self.assertEqual(len(templates), 10)
         keys = {t["key"] for t in templates}
-        self.assertEqual(
-            keys,
+        self.assertTrue(
             {
                 "hormozi_classic", "hormozi_current", "hormozi_observed",
                 "finance_headline", "bold_pop", "karaoke_fill",
                 "single_word", "clean_lower", "boxed", "classic_line",
-            },
+                # Dedicated per-video-template styles (alignment audit).
+                "what_if_pop", "crayo_karaoke", "documentary_lower",
+                "documentary_title", "finance_lower", "story_serif",
+            } <= keys
         )
         for t in templates:
             self.assertIn("font_file", t)
@@ -83,7 +84,9 @@ class TestTemplates(unittest.TestCase):
             # Placement 55–70% height by default, never the bottom (except
             # the two legacy-style bottom templates).
             if t["position"] == "lower_middle":
-                self.assertGreaterEqual(t["margin_v_ratio"], 0.24)
+                # What-If/Storyteller grammar sits 15-20% up from
+                # the bottom, above the platform UI.
+                self.assertGreaterEqual(t["margin_v_ratio"], 0.15)
                 self.assertLessEqual(t["margin_v_ratio"], 0.50)
 
     def test_hormozi_variants_are_distinct(self):

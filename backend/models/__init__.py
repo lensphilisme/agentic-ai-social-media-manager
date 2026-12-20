@@ -16,6 +16,7 @@ from backend.models.media_asset import MediaAsset
 from backend.models.media_blob import MediaBlob
 from backend.models.media_pool import MediaPoolItem
 from backend.models.gateway_request import GatewayRequest
+from backend.models.ai_cache import AiCacheEntry
 from backend.models.instagram_metric import InstagramMetric
 from backend.models.niche_pacing import NichePacing
 from backend.models.notification import Notification
@@ -61,6 +62,7 @@ __all__ = [
     "MediaBlob",
     "MediaPoolItem",
     "GatewayRequest",
+    "AiCacheEntry",
     "InstagramMetric",
     "NichePacing",
     "Notification",

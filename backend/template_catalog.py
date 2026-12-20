@@ -68,6 +68,20 @@ def _humanize(key: str) -> str:
     )
 
 
+def _auto(mode: str, note: str | None = None) -> dict:
+    """Picker badge fields (every family, not just motion): whether
+    the template renders autonomously today, how, and any honest
+    caveat the badge tooltip must carry."""
+    return {
+        "autonomous": True,
+        "autonomous_mode": mode,
+        "autonomous_note": note,
+        "pool_kind": None,
+        "pool_count": None,
+        "pool_min_items": None,
+    }
+
+
 def _phase2_item(tid: str) -> dict:
     spec = TEMPLATES[tid]
     return {
@@ -75,6 +89,7 @@ def _phase2_item(tid: str) -> dict:
         "name": spec["name"],
         "description": spec.get("description", ""),
         "preview_path": f"/templates/{tid}/preview",
+        **_auto("render", "renders autonomously from the draft copy"),
     }
 
 
@@ -84,6 +99,7 @@ def _legacy_item(tid: str, label: str, description: str) -> dict:
         "name": label,
         "description": description,
         "preview_path": f"/templates/legacy/{tid}/preview",
+        **_auto("render", "renders autonomously from the draft copy"),
     }
 
 
@@ -102,7 +118,12 @@ def picker_families(pool_counts: dict | None = None) -> list[dict]:
         for tid in QUOTE_TEMPLATES
     ]
 
-    carousel = [_phase2_item(tid) for tid in CAROUSEL_IDS if tid in TEMPLATES]
+    carousel = [
+        {**_phase2_item(tid),
+         "autonomous_note": "one slide role of the autonomous carousel set "
+                            "(cover/body/end render together)"}
+        for tid in CAROUSEL_IDS if tid in TEMPLATES
+    ]
 
     video = [
         {
@@ -110,6 +131,11 @@ def picker_families(pool_counts: dict | None = None) -> list[dict]:
             "name": t.get("name") or _humanize(t["key"]),
             "description": t.get("description", ""),
             "preview_path": f"/templates/video/{t['key']}/thumbnail",
+            **_auto(
+                "script",
+                "renders autonomously: template skill script, "
+                "narration, captions and a visual layer per beat",
+            ),
         }
         for t in list_video_templates()
     ]
@@ -131,7 +157,13 @@ def picker_families(pool_counts: dict | None = None) -> list[dict]:
             "preview_path": f"/templates/motion/{t['key']}/thumbnail",
             "autonomous": bool(status["autonomous"]),
             "autonomous_mode": status["mode"],
-            "autonomous_note": status["note"],
+            # Honest badge caveat: autonomous motion renders are
+            # silent today (authored caption timing, no VO/music/SFX
+            # mux) even where the playbook grammar calls for sound.
+            "autonomous_note": status["note"] or (
+                "silent render: authored caption timing, "
+                "no voiceover or music yet"
+            ),
             "pool_kind": status["pool_kind"],
             "pool_count": status["pool_count"],
             "pool_min_items": status["pool_min_items"],

@@ -488,6 +488,10 @@ def _render_motion_template(agent, topic: str, template_key: str, db) -> RenderO
                                   agent.writing_style or "", "short"] if x],
             ),
             max_chars=600,
+            # Skill injection: the motion template's own playbooks
+            # govern this script (previously a generic reel_script
+            # with no template skill at all).
+            template_id=template_key,
         ),
     )
     out = dict(response.output or {})

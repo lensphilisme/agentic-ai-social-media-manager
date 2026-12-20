@@ -200,12 +200,14 @@ def _generate_moneyprinter_video(
     # overrides and hold kind, not just its caption template.
     mpt_overrides: dict = {}
     hold_kind = "standard"
+    bpm_category = None
     if video_template:
         from backend.video_pipeline.video_templates import resolve_video_template
 
         tpl = resolve_video_template(video_template)
         mpt_overrides = dict(tpl.pipeline.mpt_overrides)
         hold_kind = tpl.pipeline.hold_kind
+        bpm_category = tpl.pipeline.bpm_category
     # Real visual layer per sentence (gateway image -> local motion
     # art -> honest fail); solid-colour base segments are gone.
     media_clips = build_visual_segments(
@@ -213,7 +215,8 @@ def _generate_moneyprinter_video(
         db=db, user_id=getattr(agent, "user_id", None),
     )
     result = render_mpt_style_video(
-        script=narration, topic=topic, influencer=getattr(agent, "name", None),
+        script=narration, topic=topic, category=bpm_category,
+        influencer=getattr(agent, "name", None),
         media_clips=media_clips, narration_audio=audio_path,
         template_key=template_key, secondary_template_key=secondary_template_key,
         captions_mode=captions_mode,

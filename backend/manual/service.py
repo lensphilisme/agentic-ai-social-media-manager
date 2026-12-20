@@ -525,15 +525,21 @@ def screenshot_repost(
 # Carousel AI write / rewrite + publish-the-draft
 # ---------------------------------------------------------------------------
 
-def _ai_json(agent: Agent, system_prompt: str, user_prompt: str) -> dict:
-    """One provider JSON call; failures surface as a clear 502, never fake text."""
+def _ai_json(agent: Agent, system_prompt: str, user_prompt: str,
+             *, family: str = "carousel") -> dict:
+    """One provider JSON call; failures surface as a clear 502, never fake text.
+
+    Skill injection: every caller here is carousel AI, so the
+    carousel skill (backend/prompts/carousel.md) is resolved and
+    injected by the engine into whatever provider answers."""
     try:
         engine = ContentGenerationEngine()
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     try:
         return engine.generate_json(
-            agent=agent, system_prompt=system_prompt, user_prompt=user_prompt)
+            agent=agent, system_prompt=system_prompt,
+            user_prompt=user_prompt, family=family)
     except HTTPException:
         raise
     except Exception as exc:

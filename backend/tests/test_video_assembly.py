@@ -63,8 +63,7 @@ def _make_visual(path: Path, *, seconds: float = 10.0, with_audio: bool = False)
     path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         "ffmpeg", "-y", "-f", "lavfi", "-i",
-        f"gradients=s=720x1280:r=15:d={seconds:.2f}"
-        ":c0=0x1B2A4A:c1=0x00D09E:c2=0xE8A020:c3=0x3A1430:speed=0.02",
+        f"testsrc2=s=720x1280:r=15:d={seconds:.2f}",
     ]
     if with_audio:
         cmd += ["-f", "lavfi", "-i", f"sine=frequency=440:d={seconds:.2f}",
@@ -195,7 +194,7 @@ class AssemblyLogicTests(unittest.TestCase):
         self.assertEqual(result["mux_rule"], "visual_length")
         self.assertIn("trimmed", result["mux_detail"])
         self.assertAlmostEqual(result["duration_seconds"], 10.0, delta=0.3)
-        self.assertEqual(result["caption_template"], "bold_pop")
+        self.assertEqual(result["caption_template"], "what_if_pop")
         self.assertIsNone(result["secondary_caption_template"])
         streams = _probe_streams(Path(result["video_path"]))
         kinds = sorted(s["codec_type"] for s in streams)
@@ -242,9 +241,9 @@ class AssemblyLogicTests(unittest.TestCase):
 
     def test_template_caption_mapping(self):
         cases = {
-            "zack-d-style": ("bold_pop", None),
-            "story-style": ("karaoke_fill", None),
-            "finance-authority-style": ("clean_lower", "finance_headline"),
+            "zack-d-style": ("what_if_pop", None),
+            "story-style": ("story_serif", None),
+            "finance-authority-style": ("finance_lower", "finance_headline"),
         }
         for key, (caption, secondary) in cases.items():
             tpl = resolve_video_template(key)

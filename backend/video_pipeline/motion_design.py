@@ -362,11 +362,10 @@ def load_template_skill_playbooks(key: str) -> dict:
     Dedupe: a template's own list may overlap the shared pipeline (its
     signature skill is often also a pipeline stage), so the ``template``
     group carries only the template's skills NOT already in ``shared`` —
-    no playbook is ever loaded twice. (Under the current map every
-    template's own skill is also a pipeline stage, so the ``template``
-    group is empty for all eight — the render is governed by the 18 shared
-    playbooks + STUDIO.md. The group is kept so a future template with a
-    non-pipeline signature skill loads it here.)"""
+    no playbook is ever loaded twice. Templates with a signature
+    playbook outside the pipeline (paint-mv, product-video,
+    vox-explainer, raw_footage_topic_video) load it in the ``template``
+    group; the rest are governed by the 18 shared playbooks + STUDIO.md."""
     get_motion_template(key)  # unknown key raises
     studio_md = SKILLS_DIR / "STUDIO.md"
     if not studio_md.is_file():
@@ -2166,10 +2165,22 @@ COLORED_PENCIL_STYLE = (
 
 
 def colored_pencil_illustration_prompt(beat: str, title: str = "") -> str:
-    """One style-anchored illustration prompt per beat."""
+    """One style-anchored illustration prompt per beat.
+
+    Skill injection: the colored-pencil template skill (compact
+    playbook excerpts) rides in the prompt itself, so whichever AI
+    receives it -- Muse gateway image today, any image provider
+    tomorrow -- is governed by the template playbooks. The gateway
+    enqueue dedupes by marker instead of injecting twice.
+    """
+    from backend.skill_injection import inject_into_prompt
+
     topic = f" The video is titled {title!r}." if title else ""
-    return (f"{COLORED_PENCIL_STYLE}{topic} "
-            f"Draw exactly this moment: {beat}")
+    prompt, _block = inject_into_prompt(
+        f"{COLORED_PENCIL_STYLE}{topic} "
+        f"Draw exactly this moment: {beat}",
+        template_id="colored-pencil", compact=True)
+    return prompt
 
 
 def gateway_image_supplier(*, user_id: int | None = None,
@@ -2611,9 +2622,19 @@ _STORYBOARD_VERBS = ("zoom_in", "pan", "zoom_out", "hold",
 
 
 def storyboard_panel_prompt(beat: str, title: str = "") -> str:
-    """One style-anchored storyboard panel prompt per beat/shot."""
+    """One style-anchored storyboard panel prompt per beat/shot.
+
+    Skill injection: the storyboard-film template skill (compact
+    playbook excerpts) rides in the prompt itself, for any AI that
+    receives it; gateway enqueue dedupes by marker.
+    """
+    from backend.skill_injection import inject_into_prompt
+
     topic = f" The film is titled {title!r}." if title else ""
-    return f"{STORYBOARD_STYLE}{topic} Shot: {beat}"
+    prompt, _block = inject_into_prompt(
+        f"{STORYBOARD_STYLE}{topic} Shot: {beat}",
+        template_id="storyboard-film", compact=True)
+    return prompt
 
 
 def _supply_gateway_art(supplier, prompt: str, dest: Path, *,

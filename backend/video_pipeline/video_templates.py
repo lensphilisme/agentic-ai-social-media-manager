@@ -169,7 +169,7 @@ VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
             "seconds, payoff before the end."
         ),
         visual_grammar=_grammar(
-            caption_template="bold_pop",
+            caption_template="what_if_pop",
             framing=(
                 "One subject dead-centre, filling 60–90% of frame height, "
                 "tight headroom; wide shots rare. Shot progression: wide → "
@@ -179,7 +179,7 @@ VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
                 "alternating with ONE detailed interior or exterior per video."
             ),
             text_placement="Centred in the lower third, ~15–20% up from the bottom — just above the platform UI.",
-            text_size_pct=8.3,
+            text_size_pct=8.0,  # ~1/12 of frame height; caption registry ceiling
             broll_rules=(
                 "Each shot is ONE subject, dead-centre. Transformations "
                 "(freezing, shattering, melting) happen in place, in the same "
@@ -311,11 +311,12 @@ VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
             "comments. Short sentences — captions carry 2–4 words per beat."
         ),
         pipeline=PipelineSettings(
-            caption_template="bold_pop",
+            caption_template="what_if_pop",
             mpt_overrides={
                 "max_clip_duration": 4,
                 "video_transition_mode": None,
-                "bgm_volume": 0.2,
+                # Grammar: quiet score ducked under the voice.
+                "bgm_volume": 0.12,
             },
             pacing_niche="what-if",
             bpm_category="upbeat",
@@ -332,7 +333,7 @@ VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
             "overlaid on top, one text style throughout."
         ),
         visual_grammar=_grammar(
-            caption_template="karaoke_fill",
+            caption_template="crayo_karaoke",
             framing=(
                 "Vertical 9:16. One continuous first-person forward run "
                 "fills the whole frame, full-bleed — blocky parkour "
@@ -435,7 +436,7 @@ VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
             "End on a payoff line that delivers what the hook promised."
         ),
         pipeline=PipelineSettings(
-            caption_template="karaoke_fill",
+            caption_template="crayo_karaoke",
             mpt_overrides={
                 "max_clip_duration": 5,
                 "video_transition_mode": None,
@@ -456,7 +457,7 @@ VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
             "instead of cuts, big graphic type."
         ),
         visual_grammar=_grammar(
-            caption_template="clean_lower",
+            caption_template="documentary_lower",
             framing=(
                 "One idea per frame, centred — a single focal object "
                 "(planet, packet, brain, fridge, figure) at 35–70% of frame "
@@ -572,11 +573,16 @@ VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
             "punch beats."
         ),
         pipeline=PipelineSettings(
-            caption_template="clean_lower",
+            caption_template="documentary_lower",
+            # Graphic title system (grammar title_size_pct=8.0):
+            # number/title groups burn as documentary_title pills.
+            secondary_caption_template="documentary_title",
             mpt_overrides={
-                "max_clip_duration": 5,
+                # Establishing hold ceiling; scale shifts, not cuts.
+                "max_clip_duration": 6,
                 "video_transition_mode": None,
-                "bgm_volume": 0.2,
+                # Grammar: music near-silent or absent.
+                "bgm_volume": 0.05,
             },
             pacing_niche="documentary",
             bpm_category="calm",
@@ -686,7 +692,8 @@ VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
             mpt_overrides={
                 "max_clip_duration": 3,
                 "video_transition_mode": None,
-                "bgm_volume": 0.2,
+                # Grammar: no music bed competing with the voice.
+                "bgm_volume": 0.0,
             },
             pacing_niche="motivation",
             bpm_category="motivation",
@@ -703,7 +710,7 @@ VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
             "archival footage, held long enough to read."
         ),
         visual_grammar=_grammar(
-            caption_template="clean_lower",
+            caption_template="finance_lower",
             framing=(
                 "Full-bleed stills and archival footage fill the frame — a "
                 "cut-out portrait or product inside a headline card, or "
@@ -791,15 +798,18 @@ VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
             "one sentence."
         ),
         pipeline=PipelineSettings(
-            caption_template="clean_lower",
+            caption_template="finance_lower",
             # P5: the second half of the watched two-system burn — number
             # groups render as finance_headline cards, the rest stay on
-            # the clean_lower caption track (see burn.py).
+            # the finance_lower caption track (see burn.py).
             secondary_caption_template="finance_headline",
             mpt_overrides={
-                "max_clip_duration": 5,
+                # Grammar cuts every 3-6 s (chart holds may run
+                # longer on interview footage in the source system).
+                "max_clip_duration": 6,
                 "video_transition_mode": None,
-                "bgm_volume": 0.2,
+                # Grammar: music 18-20 dB under the voice (~0.10-0.13).
+                "bgm_volume": 0.11,
             },
             pacing_niche="finance",
             bpm_category="finance",
@@ -816,7 +826,7 @@ VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
             "holds, calm narration."
         ),
         visual_grammar=_grammar(
-            caption_template="karaoke_fill",
+            caption_template="story_serif",
             framing=(
                 "The host fills the frame — medium close-up, "
                 "head-and-shoulders, centred — against a plain wall or a "
@@ -914,11 +924,14 @@ VIDEO_TEMPLATES: dict[str, VideoTemplate] = {
             "that reframes everything before it."
         ),
         pipeline=PipelineSettings(
-            caption_template="karaoke_fill",
+            caption_template="story_serif",
             mpt_overrides={
-                "max_clip_duration": 5,
+                # Long holds: emotional-hold ceiling (source stills
+                # hold 10-15 s; segment clamp is the local limit).
+                "max_clip_duration": 8,
                 "video_transition_mode": None,
-                "bgm_volume": 0.2,
+                # Grammar: no music, no sound effects.
+                "bgm_volume": 0.0,
             },
             pacing_niche="history",
             bpm_category="story",
@@ -1226,6 +1239,7 @@ def render_template_clip(
         media_clips=media_clips,
         narration_audio=audio_path,
         template_key=tpl.pipeline.caption_template,
+        secondary_template_key=tpl.pipeline.secondary_caption_template,
         captions_mode=tpl.pipeline.captions_mode,
         out_dir=out_dir,
         job_id=job_id,

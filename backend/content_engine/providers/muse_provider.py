@@ -20,14 +20,23 @@ class MuseGatewayProvider(LLMProvider):
 
     name = "muse"
 
-    def generate_json(self, *, system_prompt: str, user_prompt: str, user_id: int | None = None) -> dict[str, Any]:
+    def generate_json(self, *, system_prompt: str, user_prompt: str, user_id: int | None = None, cache_purpose: str | None = None, template_key: str | None = None, skill_hash: str | None = None) -> dict[str, Any]:
         db = SessionLocal()
         try:
             row = gateway.enqueue(
                 db,
                 kind="text",
                 prompt={"system_prompt": system_prompt, "user_prompt": user_prompt},
-                params={"response_format": "json"},
+                # Cacheable purposes (script/scene-spec/...) let the
+                # gateway dedupe recent identical work and seed the
+                # generation cache on respond; no purpose = creative
+                # call, never replayed after completion.
+                params={
+                    "response_format": "json",
+                    **({"purpose": cache_purpose} if cache_purpose else {}),
+                    **({"template_key": template_key} if template_key else {}),
+                    **({"skill_hash": skill_hash} if skill_hash else {}),
+                },
                 # Text rows carry their owner: per-user queue cap and
                 # strict status ownership apply to generation too.
                 user_id=user_id,

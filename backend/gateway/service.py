@@ -35,6 +35,7 @@ from sqlalchemy import func, or_, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from backend import ai_cache
 from backend.models.gateway_request import GatewayRequest
 from config.settings import settings
 
@@ -273,6 +274,140 @@ def validate_batch_params(kind: str, params: dict[str, Any] | None) -> None:
             )
 
 
+def _dedupe_lookup(db: Session, *, kind: str, dedupe_hash: str,
+                   user_id: int | None,
+                   params: dict[str, Any]) -> GatewayRequest | None:
+    """Existing identical request to reuse instead of enqueueing.
+
+    - Active (pending/processing, unexpired) identical request: always
+      reused — a concurrent duplicate (double-click, retry, two
+      workers on the same beat) is the same intent, and answering it
+      twice burns tokens for nothing.
+    - Recently *done* request: reused only for image/video (visual
+      asset reuse) or text explicitly marked with a cacheable
+      purpose (script/scene-spec/...). Creative text with no purpose
+      is never replayed after completion — a deliberate regenerate
+      must produce fresh copy.
+    Owner must match exactly (NULL system bucket included): one
+    account never receives another account's request or media.
+    """
+    base = db.query(GatewayRequest).filter(
+        GatewayRequest.kind == kind,
+        GatewayRequest.dedupe_hash == dedupe_hash,
+    )
+    base = base.filter(
+        GatewayRequest.user_id.is_(None) if user_id is None
+        else GatewayRequest.user_id == user_id)
+    active = (
+        base.filter(GatewayRequest.status.in_(ACTIVE))
+        .filter(_not_expired(_now()))
+        .order_by(GatewayRequest.created_at.desc())
+        .first()
+    )
+    if active is not None:
+        return active
+    recent_s = ai_cache.gateway_recent_s()
+    if recent_s <= 0:
+        return None
+    if kind == "text" and not ai_cache.is_cacheable(
+            (params or {}).get("purpose"), params):
+        return None
+    since = _now() - timedelta(seconds=recent_s)
+    done = (
+        base.filter(GatewayRequest.status == "done")
+        .filter(GatewayRequest.completed_at.isnot(None))
+        .filter(GatewayRequest.completed_at >= since)
+        .order_by(GatewayRequest.completed_at.desc())
+        .first()
+    )
+    if done is None:
+        return None
+    if kind == "text" and not (done.response_text or "").strip():
+        return None
+    if kind in {"image", "video"} and not (done.media_url or "").strip():
+        return None
+    return done
+
+
+
+def _inject_skill(kind: str, prompt: dict[str, Any],
+                  params: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Skill injection at the gateway choke point (2026-12-20).
+
+    Every row Muse claims must carry its skill: a template named in
+    params (``template_id``/``template``/``template_key``, or a
+    ``purpose`` that is a template id such as colored-pencil) gets
+    that template's skill, unknown templates are refused, and a
+    generic image/video/text row gets its family skill. Rows that
+    already carry the marker (engine -> Muse provider) pass through
+    unchanged. Params are stamped with skill id/hash/version so the
+    claimed row is traceable to the exact skill text.
+    """
+    from backend.skill_injection import (
+        SKILL_FAMILIES, SKILL_PURPOSES, SkillInjectionError,
+        inject_skill, resolve_skill, template_family_of)
+
+    prompt = dict(prompt or {})
+    params = dict(params or {})
+    candidate = None
+    for key in ("template_id", "template", "template_key"):
+        value = params.get(key)
+        if value:
+            candidate = str(value)
+            break
+    if candidate is None:
+        purpose = str(params.get("purpose") or "")
+        if purpose and template_family_of(purpose):
+            candidate = purpose
+    # Image/video models read the prompt itself; text models read
+    # the system prompt. Inject where the receiving AI actually looks.
+    order = ("prompt", "system_prompt") if kind in {"image", "video"} \
+        else ("system_prompt", "prompt")
+    target_key = None
+    for key in order:
+        if isinstance(prompt.get(key), str):
+            target_key = key
+            break
+    if candidate is not None and target_key is None:
+        raise GatewayValidationError(
+            f"gateway request for template {candidate!r} has no "
+            "prompt text to inject its skill into")
+    if target_key is None:
+        return prompt, params
+    try:
+        if candidate is not None:
+            block = resolve_skill(
+                template_id=candidate, compact=kind in {"image", "video"})
+        elif str(params.get("family") or "") in SKILL_FAMILIES:
+            block = resolve_skill(
+                family=str(params["family"]),
+                compact=kind in {"image", "video"})
+        elif str(params.get("purpose") or "") in SKILL_PURPOSES:
+            # A purpose that names a skill (carousel, quote, judge)
+            # governs; cache/label purposes (video_scene_visual,
+            # hashtag_suggestions) fall through to the kind skill.
+            block = resolve_skill(
+                purpose=str(params["purpose"]),
+                compact=kind in {"image", "video"})
+        elif kind == "image":
+            block = resolve_skill(family="image", compact=True)
+        elif kind == "video":
+            block = resolve_skill(family="video", compact=True)
+        else:
+            block = resolve_skill(purpose="general")
+    except SkillInjectionError as exc:
+        raise GatewayValidationError(str(exc)) from exc
+    prompt[target_key] = inject_skill(prompt[target_key], block)
+    # Stamp the skill that actually governs this row (overwrite any
+    # stale caller stamp so traceability cannot lie).
+    params["skill_id"] = block.skill_id
+    params["skill_hash"] = block.sha256
+    params["skill_version"] = block.version
+    if block.template_id:
+        params.setdefault("template_key", block.template_id)
+    return prompt, params
+
+
 def enqueue(
     db: Session,
     *,
@@ -284,6 +419,9 @@ def enqueue(
 ) -> GatewayRequest:
     if kind not in KINDS:
         raise GatewayValidationError(f"unknown gateway request kind: {kind}")
+    # Skill first: the injected prompt is what Muse receives, so the
+    # size cap and dedupe hash below must see the governed text.
+    prompt, params = _inject_skill(kind, prompt, params or {})
     prompt_chars = sum(len(str(v)) for v in prompt.values())
     if prompt_chars > settings.muse_gateway_max_prompt_chars:
         raise GatewayValidationError(
@@ -293,11 +431,37 @@ def enqueue(
     params = validate_params(params)
     validate_batch_params(kind, params)
     sweep_expired(db)
+    dedupe_hash = ai_cache.gateway_dedupe_hash(
+        kind=kind, prompt=prompt, params=params)
+    dedupe_opt_out = params.get("dedupe") is False or bool(params.get("no_cache"))
     # Serialize the count-then-insert cap check on Postgres with a
     # transaction-scoped advisory lock; on SQLite the write itself
     # serializes (best-effort cap under a same-instant race).
     if db.bind is not None and db.bind.dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": 727003})
+    # Dedupe before the caps: reusing an identical request spends no
+    # queue slot and must not be rejected by a full queue. The lookup
+    # runs under the same advisory lock as count-then-insert, so two
+    # concurrent identical enqueues cannot both miss on Postgres.
+    if ai_cache.enabled() and not dedupe_opt_out:
+        existing = _dedupe_lookup(
+            db, kind=kind, dedupe_hash=dedupe_hash,
+            user_id=user_id, params=params)
+        if existing is not None:
+            db.rollback()  # release lock/transaction; nothing written
+            existing = db.get(GatewayRequest, existing.id)
+            if existing is not None:
+                # Transient marker so callers that pre-reserved quota
+                # (media route) can refund it.
+                existing._ai_cache_deduped = True  # type: ignore[attr-defined]
+                ai_cache._count("gateway_dedupe_hits")
+                ai_cache.record_saving(
+                    prompt_chars=prompt_chars,
+                    kind=f"gateway:{kind}:{existing.status}")
+                logger.info(
+                    "gateway request deduped kind=%s id=%s status=%s",
+                    kind, existing.id, existing.status)
+                return existing
     active_q = db.query(GatewayRequest).filter(GatewayRequest.status.in_(ACTIVE))
     active = active_q.count()
     if active >= settings.muse_gateway_max_pending:
@@ -331,6 +495,7 @@ def enqueue(
         user_id=user_id,
         prompt_json=prompt,
         params_json=params,
+        dedupe_hash=dedupe_hash,
         expires_at=_now() + timedelta(seconds=ttl),
     )
     db.add(row)
@@ -571,7 +736,51 @@ def respond(
     )
     if row is not None:
         logger.info("gateway request done kind=%s id=%s", row.kind, row.id)
+        _populate_ai_cache(db, row)
     return row
+
+
+def _populate_ai_cache(db: Session, row: GatewayRequest) -> None:
+    """Best-effort: a completed gateway answer seeds the caches, so
+    the next identical script/visual is served without a model call
+    even after the gateway row ages out of the dedupe window."""
+    try:
+        prompt = row.prompt_json or {}
+        params = row.params_json or {}
+        if row.kind in {"image", "video"} and (row.media_url or "").strip():
+            visual_prompt = str(prompt.get("prompt") or "")
+            # The stored prompt carries the injected skill block;
+            # the visual cache keys on the caller's raw beat prompt
+            # (see ai_cache.visual_key), so strip the suffix.
+            if "[[SKILL:" in visual_prompt:
+                visual_prompt = visual_prompt.rsplit(
+                    "\n\n[[SKILL:", 1)[0].rstrip()
+            if visual_prompt:
+                ai_cache.put_visual(
+                    db, prompt=visual_prompt, media_url=row.media_url,
+                    params=params, user_id=row.user_id)
+        elif row.kind == "text" and ai_cache.is_cacheable(
+                params.get("purpose"), params):
+            try:
+                parsed = json.loads(row.response_text or "")
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                ai_cache.put_generation(
+                    db,
+                    system_prompt=str(prompt.get("system_prompt") or ""),
+                    user_prompt=str(prompt.get("user_prompt") or ""),
+                    purpose=str(params.get("purpose")),
+                    result=parsed,
+                    template_key=params.get("template_key"),
+                    skill_hash_value=params.get("skill_hash"),
+                    params=params, user_id=row.user_id)
+    except Exception:  # noqa: BLE001 - caching never fails a respond
+        logger.debug("gateway ai_cache populate failed", exc_info=True)
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def fail(db: Session, *, request_id: str, error: str) -> GatewayRequest | None:
@@ -764,6 +973,7 @@ def hook_health(db: Session, *, now: datetime | None = None,
             "last_answered_at": last_answered.isoformat() if last_answered else None,
             "last_activity_at": last_activity.isoformat() if last_activity else None,
             "stale_after_s": stale_after_s,
+            "ai_cache": ai_cache.metrics_snapshot(db),
         })
     return health
 

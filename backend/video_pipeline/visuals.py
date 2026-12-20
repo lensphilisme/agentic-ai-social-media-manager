@@ -17,14 +17,21 @@ a. **Muse gateway image** (free) — when a DB session is supplied and
    ``AI_PROVIDER=muse`` (the gateway is the configured provider), one
    ``kind="image"`` gateway request per scene; the returned still gets
    a slow Ken Burns move so it is a moving visual, not a frozen card.
-b. **Locally generated motion art** — deterministic PIL scene art
+b. **Three.js code render** (``threejs/``, zack-d-style / 3D templates
+   only) — the skill's fixed core rendered for real: same stylised
+   man/woman in white tees + jeans, flat teal studio alternating with
+   one location, subject 60-90% of frame, scale trick, in-place
+   transformation, hard cuts. Vendored Three.js in the Chromium prod
+   already ships; no key, no network, $0. ``THREEJS_VISUALS=0``
+   disables it. Any failure falls through to (c), never blank.
+c. **Locally generated motion art** — deterministic PIL scene art
    (template palette + topic motif: planet, waves, bars, sunrise,
    evidence card, blocks, spotlight…) rendered per sentence and moved
    with ffmpeg zoompan (slow push-in / drift). No key, no network, $0.
    The focal subject sits in the upper-middle of the frame and the
    lower third is kept calm/dark so burned captions stay readable and
    never cover the focal point.
-c. **Honest fail** — if even local generation cannot run (no ffmpeg /
+d. **Honest fail** — if even local generation cannot run (no ffmpeg /
    Pillow), :class:`VisualSupplyError` is raised. A solid-colour or
    black segment is never substituted silently.
 
@@ -63,6 +70,7 @@ CANVAS_W, CANVAS_H = ((720, 1280) if os.environ.get("RENDER")
 
 #: Visual sources, in supply-chain priority order.
 SOURCE_GATEWAY = "muse_gateway_image"
+SOURCE_THREEJS = "threejs_code_render"
 SOURCE_LOCAL = "local_motion_art"
 
 
@@ -562,50 +570,82 @@ def render_motion_clip(image_path: str | Path, out_path: str | Path, *,
 
 def gateway_image_prompt(*, topic: str, sentence: str,
                          template_key: str | None) -> str:
-    """Prompt for one silent, text-free scene still via the gateway."""
+    """Prompt for one silent, text-free scene still via the gateway.
+
+    Skill-bypass fix (user correction, 2026-12-20): this used to send
+    ``prompt_block.split("\\nSCRIPT:")[0][:1100]`` — 1,100 of the
+    What-If block's 5,323 chars, silently dropping FRAMING (60-90%),
+    CAMERA, LOOK, COLOUR, RHYTHM (hard cuts), SCALE TRICK and TEXT —
+    and ``except: visual = ""`` dropped the skill entirely on any
+    lookup error. The gateway now receives the template's FULL
+    prompt_block verbatim plus this beat; an unknown template raises
+    instead of generating ungoverned.
+    """
     visual = ""
     if template_key:
-        try:
-            from backend.video_pipeline.video_templates import get_video_template
+        from backend.video_pipeline.video_templates import get_video_template
 
-            block = get_video_template(template_key).prompt_block
-            visual = block.split("\nSCRIPT:", 1)[0].strip()[:1100]
-        except Exception:  # noqa: BLE001 - prompt enrichment is optional
-            visual = ""
+        block = get_video_template(template_key).prompt_block
+        try:
+            # Skill/prompt cache keyed by template + skill-hash, so a
+            # prompt_block edit invalidates it automatically. The
+            # cached value is the FULL block — never a truncation.
+            from backend import ai_cache
+
+            visual = ai_cache.get_skill_prompt(
+                template_key=template_key, skill_text=block,
+                builder=lambda: block)
+        except Exception:  # noqa: BLE001 - cache is optional, skill is not
+            visual = block
     return (
         "Generate one vertical 9:16 still image (no text, no captions, no "
         "words, no letters, no watermark) as the visual for this scene of "
-        f"a short video about {topic or 'the topic'}. Scene: {sentence} "
+        f"a short video about {topic or 'the topic'}. "
+        f"THIS BEAT: {sentence} "
         "One clear focal subject in the upper-middle of the frame, calm "
         "darker lower third (captions are added separately). "
-        + visual
+        "Follow this template skill exactly:\n" + visual
     ).strip()
-
 
 def fetch_gateway_scene_image(db, *, user_id: int | None, prompt: str,
                               out_path: str | Path,
-                              timeout_s: float | None = None) -> Path | None:
+                              timeout_s: float | None = None,
+                              template_key: str | None = None) -> Path | None:
     """One ``kind="image"`` Muse gateway request -> local image file.
 
-    Returns None (caller falls back to local art) on any gateway
-    failure/timeout — the gateway is the preferred free source, never
-    a single point of failure that blanks the video.
+    ``template_key`` is stamped into the gateway params: without it
+    the gateway's skill injection cannot resolve this template's
+    skill and substitutes a generic image-family skill (a silent
+    skill bypass). Returns None on any gateway failure/timeout —
+    the caller then tries the Three.js code render, with local
+    motion art only as the last fallback.
     """
+    params = {"aspect_ratio": "9:16", "purpose": "video_scene_visual"}
+    if template_key:
+        params["template_key"] = template_key
+    from_cache = False
     try:
+        from backend import ai_cache
         from backend.gateway import service as gateway
 
-        row = gateway.enqueue(
-            db, kind="image",
-            prompt={"prompt": prompt},
-            params={"aspect_ratio": "9:16", "purpose": "video_scene_visual"},
-            user_id=user_id,
-        )
-        done = gateway.wait_for_result(db, request_id=row.id,
-                                       timeout_s=timeout_s)
-        media_url = (done.media_url or "").strip()
+        # Visual asset cache: identical beat prompt -> reuse the
+        # existing media blob instead of a new gateway image call.
+        media_url = ai_cache.get_visual(
+            db, prompt=prompt, params=params, user_id=user_id) or ""
+        from_cache = bool(media_url)
         if not media_url:
-            logger.warning("gateway image request %s returned no media", row.id)
-            return None
+            row = gateway.enqueue(
+                db, kind="image",
+                prompt={"prompt": prompt},
+                params=params,
+                user_id=user_id,
+            )
+            done = gateway.wait_for_result(db, request_id=row.id,
+                                           timeout_s=timeout_s)
+            media_url = (done.media_url or "").strip()
+            if not media_url:
+                logger.warning("gateway image request %s returned no media", row.id)
+                return None
         out = Path(out_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         if media_url.startswith("/media-files/"):
@@ -614,6 +654,9 @@ def fetch_gateway_scene_image(db, *, user_id: int | None, prompt: str,
             got = get_media_storage().get_bytes(
                 key=media_url[len("/media-files/"):])
             if not got:
+                if from_cache:
+                    ai_cache.invalidate_visual(
+                        db, prompt=prompt, params=params, user_id=user_id)
                 return None
             out.write_bytes(got[0])
         elif media_url.startswith(("https://", "http://")):
@@ -621,7 +664,8 @@ def fetch_gateway_scene_image(db, *, user_id: int | None, prompt: str,
             with urllib.request.urlopen(req, timeout=120) as resp:
                 data = resp.read(25 * 1024 * 1024 + 1)
             if len(data) > 25 * 1024 * 1024:
-                logger.warning("gateway image too large; using local art")
+                logger.warning("gateway image too large; falling back to "
+                           "threejs/local-motion")
                 return None
             out.write_bytes(data)
         else:
@@ -639,22 +683,76 @@ def fetch_gateway_scene_image(db, *, user_id: int | None, prompt: str,
             im = im.convert("RGB")
             im.thumbnail((CANVAS_W * 3 // 2, CANVAS_H * 3 // 2))
             im.save(out, "JPEG", quality=88)
+        if not from_cache:
+            ai_cache.put_visual(db, prompt=prompt, media_url=media_url,
+                                params=params, user_id=user_id)
         return out
-    except Exception as exc:  # noqa: BLE001 - fall back to local art, logged
-        logger.warning("gateway scene image unavailable (%s); "
-                       "using local motion art", exc)
+    except Exception as exc:  # noqa: BLE001 - logged, caller falls back
+        logger.warning("gateway scene image unavailable (%s); falling "
+                       "back to threejs code render, then local motion "
+                       "art as last resort", exc)
         return None
 
 
-def _gateway_enabled(db) -> bool:
+def _gateway_skip_reason(db) -> str | None:
+    """Why the gateway image path will not run, or None if it will.
+
+    Previously this was a silent boolean: no DB session (or
+    AI_PROVIDER != muse) meant the skill-governed gateway path was
+    skipped and local motion art was chosen with no trace — the
+    Sofia What-If bypass. Callers must log the reason.
+    """
     if db is None:
-        return False
+        return "no DB session supplied for the gateway"
     try:
         from config.settings import settings
 
-        return (settings.ai_provider or "").strip().lower() == "muse"
-    except Exception:  # noqa: BLE001
-        return False
+        provider = (settings.ai_provider or "").strip().lower()
+    except Exception as exc:  # noqa: BLE001
+        return f"settings unavailable ({exc})"
+    if provider != "muse":
+        return f"AI_PROVIDER={provider or '(unset)'} != muse"
+    return None
+
+
+def _gateway_enabled(db) -> bool:
+    return _gateway_skip_reason(db) is None
+
+
+def _threejs_segments(scenes: list[str], indices: list[int], out_dir: Path,
+                      *, topic: str, template_key: str | None,
+                      segment_seconds: float,
+                      ai_specs: list[dict | None] | None,
+                      specs_by_index: dict[int, dict] | None = None) -> dict[int, dict]:
+    """Three.js segments for the given scene indices ({} on any failure).
+
+    Shot length is capped at the skill's 3-4 s hard-cut rhythm; the
+    assembly stream-loops a segment if a beat runs longer.
+    """
+    try:
+        from backend.video_pipeline.threejs import (
+            THREEJS_TEMPLATES, build_scene_spec, render_segments,
+            threejs_enabled,
+        )
+
+        if template_key not in THREEJS_TEMPLATES or not threejs_enabled():
+            return {}
+        duration = min(4.0, max(2.5, float(segment_seconds)))
+        specs = [
+            (specs_by_index or {}).get(i) or build_scene_spec(
+                topic=topic, beat=scenes[i], template_key=template_key,
+                scene_index=i, duration_s=duration,
+                ai_spec=(ai_specs[i] if ai_specs and i < len(ai_specs) else None))
+            for i in indices
+        ]
+        rendered = render_segments(specs, out_dir, canvas_w=CANVAS_W,
+                                   canvas_h=CANVAS_H)
+        return {i: {**result, "scene_spec": spec}
+                for i, spec, result in zip(indices, specs, rendered)
+                if result is not None}
+    except Exception as exc:  # noqa: BLE001 - fall through to local art
+        logger.warning("threejs visuals failed (%s); using local motion art", exc)
+        return {}
 
 
 def build_visual_segments(script: str, out_dir: str | Path, *,
@@ -664,14 +762,31 @@ def build_visual_segments(script: str, out_dir: str | Path, *,
                           use_gateway: bool | None = None,
                           gateway_timeout_s: float | None = None,
                           image_provider=None,
+                          use_threejs: bool | None = None,
+                          ai_specs: list[dict | None] | None = None,
+                          route: str = "auto",
+                          complexity_scores: list[float | None] | None = None,
                           segment_seconds: float = 8.0) -> list[dict]:
     """One moving visual segment per script sentence (media-pool clips).
 
     Drop-in replacement for the old solid-colour base segments: each
     clip dict carries ``path`` + ``tags`` for ``match_footage`` plus
-    ``visual_layer=True``, ``visual_source`` (gateway vs local art)
-    and ``generated_base=False`` — these are real visuals, labelled
+    ``visual_layer=True``, ``visual_source`` and
+    ``generated_base=False`` — these are real visuals, labelled
     honestly, never presented as stock/AI footage they are not.
+
+    Per-beat router (``threejs/router.py``, zack-d-style): simple /
+    geometric / studio beats -> Three.js code render (cheap, $0, no
+    tokens); complicated / organic / photoreal beats -> gateway
+    image with the FULL skill prompt. ``complexity_scores`` carries
+    optional AI/judge scores per scene; every decision is logged
+    with reason + cost/token estimate and attached to the clip as
+    ``route_decision``. ``route`` forces "gateway" / "threejs" /
+    "local" for all scenes. Fallback chain after the routed choice:
+    the other skill path -> local motion art (LAST, logged reason)
+    -> honest fail. ``ai_specs`` optionally carries
+    one AI-proposed scene spec per sentence for the 3D renderer
+    (allowlist-sanitized in ``threejs/spec.py``).
 
     ``image_provider(prompt, out_path) -> Path | None`` is injectable
     for tests; by default the Muse gateway is used when ``db`` is
@@ -683,48 +798,160 @@ def build_visual_segments(script: str, out_dir: str | Path, *,
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     topic = (topic or "").strip()
-    gateway_on = _gateway_enabled(db) if use_gateway is None else bool(use_gateway)
-    clips: list[dict] = []
-    for i, sentence in enumerate(scenes):
-        still: Path | None = None
-        source = SOURCE_LOCAL
-        if image_provider is not None or gateway_on:
-            prompt = gateway_image_prompt(topic=topic, sentence=sentence,
-                                          template_key=template_key)
+    # Explicit chain decision, always logged for 3D templates: the
+    # skill path (gateway with full prompt_block, else Three.js code
+    # render) must never be bypassed silently into local motion art.
+    if use_gateway is None:
+        gateway_reason = _gateway_skip_reason(db)
+        gateway_on = gateway_reason is None
+    elif use_gateway:
+        gateway_on, gateway_reason = True, None
+    else:
+        gateway_on, gateway_reason = False, "use_gateway=False by caller"
+    if image_provider is not None:
+        gateway_on, gateway_reason = True, None
+    if not gateway_on:
+        log = logger.warning if template_key == "zack-d-style" else logger.info
+        log("visual supply template=%s: gateway image NOT attempted (%s); "
+            "trying threejs code render next, local motion art only as "
+            "last fallback", template_key, gateway_reason)
+
+    # Router: decide per beat BEFORE spending gateway quota.
+    route = (route or "auto").strip().lower()
+    decisions: dict[int, dict] = {}
+    specs_by_index: dict[int, dict] = {}
+    gateway_indices = list(range(len(scenes)))
+    if image_provider is not None and route == "auto":
+        # An explicitly injected image provider is a caller decision
+        # for the gateway path — the router does not second-guess it.
+        route = "gateway"
+    if template_key == "zack-d-style" and route in ("auto", "threejs"):
+        try:
+            from backend.video_pipeline.threejs import (
+                build_scene_spec, route_beat)
+
+            duration = min(4.0, max(2.5, float(segment_seconds)))
+            for i, sentence in enumerate(scenes):
+                spec = build_scene_spec(
+                    topic=topic, beat=sentence, template_key=template_key,
+                    scene_index=i, duration_s=duration,
+                    ai_spec=(ai_specs[i] if ai_specs and i < len(ai_specs)
+                             else None))
+                specs_by_index[i] = spec
+                if route == "threejs":
+                    decisions[i] = {"route": "threejs", "complexity": None,
+                                    "reason": "route forced to threejs by caller",
+                                    "cost_estimate": {"chosen_usd": 0.0,
+                                                      "chosen_tokens_est": 0}}
+                else:
+                    decisions[i] = route_beat(
+                        topic=topic, beat=sentence, spec=spec,
+                        ai_complexity=(complexity_scores[i]
+                                       if complexity_scores
+                                       and i < len(complexity_scores)
+                                       else None),
+                        duration_s=duration)
+            gateway_indices = [i for i in range(len(scenes))
+                               if decisions[i]["route"] == "gateway"]
+        except Exception as exc:  # noqa: BLE001 - router must not blank video
+            logger.warning("visual router failed (%s); gateway-first chain", exc)
+            decisions, specs_by_index = {}, {}
+            gateway_indices = list(range(len(scenes)))
+    elif route == "local":
+        gateway_indices = []
+        logger.warning("visual supply template=%s: route forced to local "
+                       "by caller (skill paths skipped explicitly)",
+                       template_key)
+
+    # (a) Gateway stills for gateway-routed scenes — full prompt_block.
+    gateway_stills: list[Path | None] = [None] * len(scenes)
+    gateway_failures: dict[int, str] = {}
+    if gateway_on:
+        for i in gateway_indices:
+            sentence = scenes[i]
+            try:
+                prompt = gateway_image_prompt(topic=topic, sentence=sentence,
+                                              template_key=template_key)
+            except Exception as exc:  # noqa: BLE001 - skill load failed
+                gateway_failures[i] = f"skill prompt failed: {exc}"
+                logger.warning("visual supply scene %s: %s; gateway "
+                               "skipped, trying threejs", i, gateway_failures[i])
+                continue
             candidate = out_dir / f"visual-scene-{i + 1}-gateway.png"
+            still = None
             if image_provider is not None:
                 try:
                     still = image_provider(prompt, candidate)
                 except Exception as exc:  # noqa: BLE001
+                    gateway_failures[i] = f"image provider failed: {exc}"
                     logger.warning("scene image provider failed (%s); "
-                                   "using local motion art", exc)
-                    still = None
+                                   "falling back", exc)
             else:
                 still = fetch_gateway_scene_image(
                     db, user_id=user_id, prompt=prompt, out_path=candidate,
-                    timeout_s=gateway_timeout_s)
+                    timeout_s=gateway_timeout_s, template_key=template_key)
+                if still is None:
+                    gateway_failures[i] = "gateway returned no image"
             if still is not None and Path(still).is_file():
-                source = SOURCE_GATEWAY
-            else:
-                still = None
-        if still is None:
-            still = render_scene_art(
-                topic=topic, sentence=sentence, template_key=template_key,
-                scene_index=i, out_path=out_dir / f"visual-scene-{i + 1}.png")
-            source = SOURCE_LOCAL
-        clip_path = render_motion_clip(
-            still, out_dir / f"visual-seg-{i + 1}.mp4",
-            duration_s=segment_seconds, variant=i)
-        clips.append({
-            "path": str(clip_path),
+                gateway_stills[i] = Path(still)
+            elif i not in gateway_failures:
+                gateway_failures[i] = "gateway returned no usable image"
+
+    # (b) Three.js code render for the scenes the gateway did not
+    # supply — one Chromium session for the whole batch.
+    threejs: dict[int, dict] = {}
+    if use_threejs is not False and route != "local":
+        missing = [i for i, still in enumerate(gateway_stills) if still is None]
+        if missing:
+            threejs = _threejs_segments(
+                scenes, missing, out_dir, topic=topic,
+                template_key=template_key, segment_seconds=segment_seconds,
+                ai_specs=ai_specs, specs_by_index=specs_by_index)
+
+    clips: list[dict] = []
+    for i, sentence in enumerate(scenes):
+        base = {
             "tags": _tags(sentence),
             "generated_base": False,
             "visual_layer": True,
-            "visual_source": source,
             "scene_index": i,
             "sentence": sentence,
-            "still_path": str(still),
-        })
+            "route_decision": decisions.get(i),
+        }
+        if gateway_stills[i] is not None:
+            clip_path = render_motion_clip(
+                gateway_stills[i], out_dir / f"visual-seg-{i + 1}.mp4",
+                duration_s=segment_seconds, variant=i)
+            clips.append({**base, "path": str(clip_path),
+                          "visual_source": SOURCE_GATEWAY,
+                          "still_path": str(gateway_stills[i])})
+        elif i in threejs:
+            result = threejs[i]
+            clips.append({**base, "path": result["path"],
+                          "visual_source": SOURCE_THREEJS,
+                          "still_path": result.get("still_path"),
+                          "scene_spec": result.get("scene_spec"),
+                          "cache_hit": bool(result.get("cache_hit"))})
+        else:
+            # (c) Local motion art — LAST fallback only, with the
+            # explicit reason the skill paths did not supply this
+            # scene. Never blank, never caption-only, never silent.
+            reason = (
+                f"gateway: {gateway_failures.get(i, gateway_reason or 'not attempted')}; "
+                f"threejs: {'disabled by caller' if use_threejs is False else 'disabled via THREEJS_VISUALS=0' if os.environ.get('THREEJS_VISUALS', '1').strip().lower() in ('0', 'false', 'no', 'off') else 'unavailable/failed or non-3D template'}")
+            logger.warning(
+                "visual supply scene %s template=%s: local-motion LAST "
+                "fallback (%s)", i, template_key, reason)
+            still = render_scene_art(
+                topic=topic, sentence=sentence, template_key=template_key,
+                scene_index=i, out_path=out_dir / f"visual-scene-{i + 1}.png")
+            clip_path = render_motion_clip(
+                still, out_dir / f"visual-seg-{i + 1}.mp4",
+                duration_s=segment_seconds, variant=i)
+            clips.append({**base, "path": str(clip_path),
+                          "visual_source": SOURCE_LOCAL,
+                          "fallback_reason": reason,
+                          "still_path": str(still)})
     return clips
 
 
@@ -735,6 +962,7 @@ def visual_source_summary(clips: list[dict]) -> dict:
         "visual_layer": bool(clips) and all(c.get("visual_layer") for c in clips),
         "visual_sources": sources,
         "gateway_scenes": sources.count(SOURCE_GATEWAY),
+        "threejs_scenes": sources.count(SOURCE_THREEJS),
         "local_scenes": sources.count(SOURCE_LOCAL),
     }
 
@@ -909,7 +1137,7 @@ def assert_visual_layer(video_path: str | Path) -> dict:
 
 __all__ = [
     "CANVAS_W", "CANVAS_H",
-    "SOURCE_GATEWAY", "SOURCE_LOCAL",
+    "SOURCE_GATEWAY", "SOURCE_THREEJS", "SOURCE_LOCAL",
     "VisualSupplyError", "CaptionOnlyVideoError",
     "motif_for", "split_scenes",
     "render_scene_art", "render_motion_clip",

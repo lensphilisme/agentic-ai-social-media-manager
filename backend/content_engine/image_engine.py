@@ -17,7 +17,15 @@ class GeneratedImage:
 class ImageGenerationEngine:
     """Compatibility entry point backed by the shared image provider."""
 
-    def generate(self, *, prompt: str, size: str = "1024x1024") -> GeneratedImage:
+    def generate(self, *, prompt: str, size: str = "1024x1024",
+                 template_id: str | None = None) -> GeneratedImage:
+        # Skill injection: template skill when named (unknown ids
+        # raise), else the image family skill, compact for image AI.
+        from backend.skill_injection import inject_into_prompt
+
+        prompt, _block = inject_into_prompt(
+            prompt, template_id=template_id,
+            family=None if template_id else "image", compact=True)
         if not settings.openai_api_key:
             raise RuntimeError("Image generation not configured. Set OPENAI_API_KEY.")
         provider = OpenAIImagesProvider(api_key=settings.openai_api_key, model=settings.openai_image_model)

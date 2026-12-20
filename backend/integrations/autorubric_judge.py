@@ -70,14 +70,16 @@ def score_draft_with_autorubric(text: str, *, topic: str | None = None, model: s
     from autorubric.graders import CriterionGrader
 
     criteria = [Criterion(name=name, weight=10.0, requirement=req) for name, req in CRITERIA]
-    rubric = Rubric(
-        criteria,
-        guidelines=(
-            "You are judging a social-media draft for an autonomous influencer. "
-            f"Topic: {topic or 'general'}. Score each criterion honestly; "
-            "a post that fails the hook or repeats itself must not pass."
-        ),
-    )
+    # Skill injection: the judge rubric skill governs the LLM judge,
+    # same registry every generation path resolves through.
+    from backend.skill_injection import inject_into_prompt
+
+    guidelines, _block = inject_into_prompt(
+        "You are judging a social-media draft for an autonomous influencer. "
+        f"Topic: {topic or 'general'}. Score each criterion honestly; "
+        "a post that fails the hook or repeats itself must not pass.",
+        purpose="judge")
+    rubric = Rubric(criteria, guidelines=guidelines)
     grader = CriterionGrader(judge_model_config=LLMConfig(model=model_name))
     report = asyncio.run(rubric.grade(text, grader))
     # AutoRubric's score is float | None: None means grading FAILED (or every

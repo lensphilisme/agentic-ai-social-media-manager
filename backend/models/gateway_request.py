@@ -39,6 +39,10 @@ class GatewayRequest(Base):
     response_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     media_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # sha256 of canonical (kind, prompt, params) for enqueue dedupe
+    # (backend.ai_cache.gateway_dedupe_hash); NULL on pre-cache rows.
+    dedupe_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
     )

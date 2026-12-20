@@ -176,7 +176,8 @@ class AIVideoPromptTests(unittest.TestCase):
         and the pipeline transition changed from ZoomIn to hard cuts."""
         tpl = get_video_template("zack-d-style")
         grammar = tpl.visual_grammar
-        self.assertAlmostEqual(grammar.text_size_pct, 8.3, places=1)
+        # ~1/12 of frame height, capped at the caption registry ceiling.
+        self.assertAlmostEqual(grammar.text_size_pct, 8.0, places=1)
         self.assertIn("Hard cuts only", grammar.transitions)
         # The observed rule is "no fades/wipes" — the words appear as a
         # negation, so assert the negation, not the absence of the word.
@@ -599,19 +600,14 @@ class TemplateDefinitionTests(unittest.TestCase):
     that is normal and fine. The VISUAL is what must differ. Nothing
     forces a unique caption style per template."""
 
-    def test_caption_styles_are_shared_by_design(self):
-        """Fewer distinct caption templates than templates — sharing is
-        the design, not a collision to fix."""
+    def test_caption_styles_match_each_grammar(self):
+        """Skill alignment audit 2026-12-20: shared caption styles
+        contradicted declared grammar (size, accent colour, word
+        count), so each template now burns its own caption style.
+        Sharing remains allowed in principle; it just must not
+        contradict the grammar it claims to implement."""
         captions = [t.pipeline.caption_template for t in VIDEO_TEMPLATES.values()]
-        self.assertLess(len(set(captions)), len(captions))
-        self.assertEqual(len(set(captions)), 4)  # bold_pop, karaoke_fill, clean_lower, hormozi_observed
-        # karaoke_fill and clean_lower are each shared by two templates;
-        # bold_pop is What-If only since the Visual Comedy template was
-        # removed (2026-12-01) — sharing is still the design, the counts
-        # just moved.
-        for shared in ("karaoke_fill", "clean_lower"):
-            self.assertGreaterEqual(captions.count(shared), 2)
-        self.assertEqual(captions.count("bold_pop"), 1)
+        self.assertEqual(len(set(captions)), len(captions))
 
     def test_visuals_differ_between_every_template(self):
         """Framing, palette, cut rhythm and zoom rules are distinct for

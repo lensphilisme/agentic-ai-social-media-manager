@@ -37,11 +37,11 @@ class FallbackProvider(LLMProvider):
     def __init__(self, providers: list[LLMProvider]) -> None:
         self._providers = providers
 
-    def generate_json(self, *, system_prompt: str, user_prompt: str, user_id: int | None = None) -> dict[str, Any]:
+    def generate_json(self, *, system_prompt: str, user_prompt: str, user_id: int | None = None, cache_purpose: str | None = None, template_key: str | None = None, skill_hash: str | None = None) -> dict[str, Any]:
         last: Exception | None = None
         for p in self._providers:
             try:
-                return call_generate_json(p, system_prompt=system_prompt, user_prompt=user_prompt, user_id=user_id)
+                return call_generate_json(p, system_prompt=system_prompt, user_prompt=user_prompt, user_id=user_id, cache_purpose=cache_purpose, template_key=template_key, skill_hash=skill_hash)
             except (RuntimeError, requests.Timeout, requests.ConnectionError) as e:
                 last = e
                 if isinstance(e, (requests.Timeout, requests.ConnectionError)) or _should_fallback(e):

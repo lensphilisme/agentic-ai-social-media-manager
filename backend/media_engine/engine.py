@@ -143,6 +143,25 @@ class MediaGenerationEngine:
         w, h = _parse_size(req.size)
 
         provider = req.provider
+        if provider in {"openai", "gemini", "imagen", "stability",
+                        "stable_diffusion"}:
+            # Skill injection: a supplied image_prompt reaches an
+            # image AI only with its skill. A known template id on
+            # the request governs; otherwise the image family skill.
+            # (build_image_prompt already injects; marker dedupes.
+            # Local render providers get no prompt text at all.)
+            from backend.skill_injection import (
+                inject_into_prompt, template_family_of)
+
+            tpl = (getattr(req, "template", None) or "").strip() or None
+            # A named template must resolve its own skill (unknown
+            # ids fail closed); only an unnamed request gets the
+            # generic image skill.
+            prompt, _block = inject_into_prompt(
+                prompt,
+                template_id=tpl,
+                family=None if tpl else "image",
+                compact=True)
         num = int(getattr(req, "number_of_images", 1) or 1)
         if num < 1 or num > 4:
             raise RuntimeError("number_of_images must be between 1 and 4")
@@ -293,6 +312,12 @@ class MediaGenerationEngine:
                                 bg_prompt = f"cinematic moody background photo, theme: {str(req.text or '').strip()}"
                             if bg_prompt:
                                 bg_prompt = bg_prompt + ". No text, no letters, no watermark."
+                                # Skill injection: quote background art
+                                # is governed by the quote skill.
+                                from backend.skill_injection import inject_into_prompt as _inject
+
+                                bg_prompt, _bg_block = _inject(
+                                    bg_prompt, template_id=tpl, compact=True)
 
                                 bg_bytes = None
                                 if self._stability:

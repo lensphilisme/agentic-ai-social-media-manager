@@ -177,8 +177,11 @@ class GatewayTests(unittest.TestCase):
 
         with patch.object(settings, "muse_gateway_max_pending", 1):
             self._enqueue()
+            # Distinct prompt: an identical one now dedupes onto the
+            # pending row instead of consuming a second queue slot.
             with self.assertRaises(service.GatewayError):
-                self._enqueue()
+                self._enqueue(prompt={"system_prompt": "s2",
+                                      "user_prompt": "u2"})
 
     def test_provider_waits_and_returns_json(self) -> None:
         from backend.content_engine.providers.muse_provider import MuseGatewayProvider

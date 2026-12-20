@@ -6,6 +6,7 @@ from typing import Any
 import requests
 
 from config.settings import settings
+from backend import ai_cache
 from backend.content_engine.providers.base import LLMProvider
 
 
@@ -65,6 +66,11 @@ class OpenAIProvider(LLMProvider):
                 ],
                 "text": {"format": {"type": "json_object"}},
             }
+            # Route identical system prompts to the same prompt-cache
+            # shard (hash only, never prompt text).
+            cache_key = ai_cache.openai_prompt_cache_key(system_prompt)
+            if cache_key:
+                payload["prompt_cache_key"] = cache_key
 
             resp = requests.post(url, headers=headers, json=payload, timeout=60)
             try:

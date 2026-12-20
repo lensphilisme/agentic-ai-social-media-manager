@@ -307,6 +307,12 @@ def request_media(body: MediaBody, request: Request) -> dict:
 
             refund_generation(owner_id, "image")
             raise _gateway_http(exc) from exc
+        if getattr(row, "_ai_cache_deduped", False):
+            # Identical request already pending/done: no new work was
+            # queued, so the pre-reserved quota goes back.
+            from backend.security.quotas import refund_generation
+
+            refund_generation(owner_id, "image")
         return {"request": gateway.status_payload(row)}
     finally:
         db.close()

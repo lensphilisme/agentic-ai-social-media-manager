@@ -87,7 +87,10 @@ class WhatIfLocalRenderTests(unittest.TestCase):
             for seg in result["report"]["segments"]:
                 self.assertTrue(seg["visual_layer"])
                 self.assertFalse(seg["generated_base"])
-                self.assertEqual(seg["visual_source"], "local_motion_art")
+                # Gateway absent -> Three.js code render (Chromium
+                # present) or local motion art fallback — never blank.
+                self.assertIn(seg["visual_source"],
+                              ("threejs_code_render", "local_motion_art"))
             self.assertTrue(Path(result["ass_path"]).is_file())
 
 

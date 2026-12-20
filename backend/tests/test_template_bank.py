@@ -334,7 +334,10 @@ class InfluencerStyleTests(unittest.TestCase):
         self.assertEqual(pick_template(form="quote_image", preferred_templates=["stat_card"]), "stat_card")
         self.assertEqual(pick_template(form="quote_image", preferred_templates=["question_card"]), "question_card")
         self.assertEqual(pick_template(form="story", preferred_templates=["story_headline"]), "story_headline")
-        self.assertEqual(pick_template(form="quote_image", preferred_templates=["carousel_cover"]), "carousel_cover")
+        # Carousel slides are the carousel family, never a standalone
+        # quote image (skill alignment audit 2026-12-20).
+        self.assertEqual(pick_template(form="carousel", preferred_templates=["carousel_cover"]), "carousel_cover")
+        self.assertEqual(pick_template(form="quote_image", preferred_templates=["carousel_cover"]), "quote")
         # Unknown preference still falls back to the per-form default.
         self.assertEqual(pick_template(form="quote_image", preferred_templates=["nope"]), "quote")
 

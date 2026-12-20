@@ -47,8 +47,8 @@ DEFAULT_TEMPLATE: dict[str, str] = {
     "text": "",
 }
 
-# Which template ids belong to which form (see phase2_templates.TEMPLATES).
-# Carousel slides are feed (quote_image) slides; story_headline is a story.
+# Which template ids belong to which form (see phase2_templates.TEMPLATES
+# + template_catalog legacy ids). Carousel slides are their own form.
 TEMPLATE_FORMS: dict[str, str] = {
     "quote": "quote_image",
     "x_post": "quote_image",
@@ -66,12 +66,30 @@ TEMPLATE_FORMS: dict[str, str] = {
     "stat_card": "quote_image",
     "question_card": "quote_image",
     "question_binary": "quote_image",
-    "carousel_cover": "quote_image",
-    "carousel_body": "quote_image",
-    "carousel_end": "quote_image",
+    # Carousel slides are the carousel family (picker catalog), NOT
+    # standalone quote images: selecting a slide template must never
+    # hijack the feed quote render. adapt_carousel builds the set.
+    "carousel_cover": "carousel",
+    "carousel_body": "carousel",
+    "carousel_end": "carousel",
     "mono_type": "quote_image",
     "story_9_16": "story",
     "story_headline": "story",
+    # Legacy picker ids (template_catalog): same forms as their
+    # phase2 counterparts, so a legacy selection is honoured by the
+    # adapt step instead of silently falling back to the default.
+    "quote_1_black_serif_big": "quote_image",
+    "quote_2_white_minimal_left": "quote_image",
+    "quote_3_photo_bold_center": "quote_image",
+    "quote_4_photo_bottom_center": "quote_image",
+    "quote_5_paper_angle": "quote_image",
+    "quote_6_sunset_serif": "quote_image",
+    "quote_7_handdrawn": "quote_image",
+    "quote_8_black_center": "quote_image",
+    "quote_9_white_center": "quote_image",
+    "twitter_light": "quote_image",
+    "twitter_dark": "quote_image",
+    "text_only": "story",
 }
 
 

@@ -82,6 +82,9 @@ class OrchestratorState(TypedDict, total=False):
     # argument to run_cycle_v2 overrides both (it is written here by
     # run_cycle_v2, never by callers directly).
     niche: str | None
+    # Template whose skill governed the draft copy (picker selection),
+    # so adapt renders the same template the copy was written for.
+    draft_template_id: str | None
     # P3 fix (b): the payoff threshold the judge actually used for this
     # run (resolved from the run niche / agent niche / 5.0s default),
     # and the word timings the payoff check ran on, when supplied.
@@ -177,6 +180,21 @@ def draft_node(state: OrchestratorState) -> OrchestratorState:
         agent = db.get(Agent, state["agent_id"])
         if not agent:
             return _errors(state, f"draft: agent {state['agent_id']} not found")
+        # Skill alignment: the picker-selected quote/carousel/story
+        # template governs the draft copy, not just the render.
+        # Video/motion templates have their own script paths.
+        draft_template_id = None
+        try:
+            from backend.skill_injection import template_families_of
+
+            for tid in (getattr(agent, "preferred_templates", None) or []):
+                fams = template_families_of(str(tid))
+                if fams and fams[0] in ("quote", "carousel", "story"):
+                    draft_template_id = str(tid)
+                    break
+        except Exception:
+            draft_template_id = None
+        state["draft_template_id"] = draft_template_id
         try:
             engine = ContentGenerationEngine()
             response = engine.generate(
@@ -184,6 +202,7 @@ def draft_node(state: OrchestratorState) -> OrchestratorState:
                 req=ContentRequest(
                     agent_id=agent.id,
                     spec=ViralPostSpec(topic=state.get("topic") or "general"),
+                    template_id=draft_template_id,
                 ),
             )
             text = _draft_text_from_output(response.output or {})
@@ -748,6 +767,12 @@ def adapt_node(state: OrchestratorState) -> OrchestratorState:
         from backend.orchestrator.adapt import TEMPLATE_FORMS
 
         wants_quote = any(TEMPLATE_FORMS.get(str(t).split(":")[-1]) == "quote_image" for t in preferred)
+        # Render the template whose skill governed the draft copy.
+        _draft_tpl = state.get("draft_template_id")
+        if _draft_tpl:
+            for _spec in specs:
+                if TEMPLATE_FORMS.get(str(_draft_tpl).split(":")[-1]) == _spec.form:
+                    _spec.template_id = str(_draft_tpl)
         groups: dict[tuple[int, int | None], list] = {}
         for spec in specs:
             groups.setdefault((spec.page_id, spec.series_part), []).append(spec)
@@ -764,13 +789,39 @@ def adapt_node(state: OrchestratorState) -> OrchestratorState:
                     base_template, user_style_kwargs = resolve_render_style(
                         db, user_id=agent.user_id,
                         template_id=primary.template_id or "quote")
-                    result = render_template(
-                        base_template,
-                        text=primary.text,
-                        display_name=agent.name,
-                        handle=(getattr(agent, "persona", None) or {}).get("username") or f"@{agent.name}",
-                        **{**style_kwargs, **user_style_kwargs},
+                    from backend.media_engine.providers.phase2_templates import (
+                        TEMPLATES as _PHASE2,
                     )
+
+                    if base_template in _PHASE2:
+                        result = render_template(
+                            base_template,
+                            text=primary.text,
+                            display_name=agent.name,
+                            handle=(getattr(agent, "persona", None) or {}).get("username") or f"@{agent.name}",
+                            **{**style_kwargs, **user_style_kwargs},
+                        )
+                    elif base_template in ("twitter_light", "twitter_dark", "text_only"):
+                        from backend.media_engine.providers.renderer import (
+                            PillowRenderer,
+                        )
+
+                        result = PillowRenderer().render_twitter_style(
+                            text=primary.text, title=None,
+                            display_name=agent.name,
+                            handle=(getattr(agent, "persona", None) or {}).get("username") or f"@{agent.name}",
+                            template=base_template, size=(1080, 1080),
+                        )
+                    else:
+                        # Legacy quote renderer ids (quote_1_* .. quote_9_*).
+                        from backend.media_engine.providers.renderer import (
+                            PillowRenderer,
+                        )
+
+                        result = PillowRenderer().render_quote_image(
+                            text=primary.text, attribution=None,
+                            size=(1080, 1080), template=base_template,
+                        )
                     media_path = f"{run_dir}/{primary.platform}-{primary.page_id}-{primary.form}.png"
                     with open(media_path, "wb") as fh:
                         fh.write(result.png_bytes)

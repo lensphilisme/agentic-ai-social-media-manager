@@ -725,7 +725,10 @@ def render_mpt_style_video(
     # 4. Sound — ducked BGM under narration, -14 LUFS (§4.5/§6.6).
     # No BGM (the common case): loudnorm rides the concat mux itself,
     # saving a whole extra ffmpeg pass over the file.
-    bgm = require_licensed_bgm(bgm_path)
+    bgm_volume = float(overrides.get("bgm_volume", MPT_DEFAULTS["bgm_volume"]))
+    # A template whose grammar says no music (bgm_volume=0) gets no
+    # bed even when a licensed track is configured.
+    bgm = require_licensed_bgm(bgm_path) if bgm_volume > 0 else None
     combined = out_dir / "combined.mp4"
     if bgm is None:
         _ffmpeg("-f", "concat", "-safe", "0", "-i", str(concat_list),
@@ -747,7 +750,7 @@ def render_mpt_style_video(
         # amix narration + ducked bgm, then loudnorm to -14 LUFS, all
         # inside one filter_complex (ffmpeg rejects -af alongside it).
         fc = (
-            f"[2:a]{ducked_music_prefilter()}[music];"
+            f"[2:a]{ducked_music_prefilter(bgm_volume=bgm_volume)}[music];"
             f"[music][1:a]{ducking_filter()}[bgm];"
             f"[1:a][bgm]amix=inputs=2:duration=first:normalize=0[mix];"
             f"[mix]loudnorm=I=-14:TP=-1.5:LRA=11[aout]"
@@ -827,7 +830,7 @@ def render_mpt_style_video(
         "segments": [{k: v for k, v in s.items() if k != "segment_path"} | {"segment": s["segment_path"]}
                      for s in segments],
         "bgm": {"file": str(bgm) if bgm else None,
-                "ducking": bool(bgm), "volume_base": MPT_DEFAULTS["bgm_volume"]},
+                "ducking": bool(bgm), "volume_base": bgm_volume},
         "post_render_score": post,
         "caption_readability": caption_readability,
         "visual_qa": visual_qa,

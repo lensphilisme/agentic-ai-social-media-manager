@@ -33,12 +33,14 @@ class GatewayResilienceTests(unittest.TestCase):
         self.db = self.Session()
         self.addCleanup(self.db.close)
 
-    def _enqueue(self, user_id=None, kind="text", params=None, age_s=0):
+    def _enqueue(self, user_id=None, kind="text", params=None, age_s=0,
+                 prompt=None):
         from backend.gateway import service
         from backend.models.gateway_request import GatewayRequest
 
         row = service.enqueue(
-            self.db, kind=kind, prompt={"p": "secret-prompt-text"},
+            self.db, kind=kind,
+            prompt=prompt or {"p": "secret-prompt-text"},
             params=params or {}, user_id=user_id,
         )
         if age_s:
@@ -72,9 +74,12 @@ class GatewayResilienceTests(unittest.TestCase):
     def test_claim_does_not_starve_other_users(self) -> None:
         from backend.gateway import service
 
-        flood = [self._enqueue(user_id=1, age_s=100 - i) for i in range(5)]
-        other = self._enqueue(user_id=2, age_s=10)
-        system = self._enqueue(user_id=None, age_s=5)
+        # Distinct prompts: identical work now dedupes at enqueue
+        # (ai_cache), so a fairness flood must be distinct requests.
+        flood = [self._enqueue(user_id=1, age_s=100 - i,
+                               prompt={"p": f"flood-{i}"}) for i in range(5)]
+        other = self._enqueue(user_id=2, age_s=10, prompt={"p": "other"})
+        system = self._enqueue(user_id=None, age_s=5, prompt={"p": "sys"})
         claimed = service.claim(self.db, limit=3)
         self.assertEqual(
             [r.id for r in claimed], [flood[0].id, other.id, system.id]
@@ -86,9 +91,10 @@ class GatewayResilienceTests(unittest.TestCase):
     def test_claim_accounts_for_in_flight_work(self) -> None:
         from backend.gateway import service
 
-        busy = [self._enqueue(user_id=1, age_s=100 - i) for i in range(3)]
+        busy = [self._enqueue(user_id=1, age_s=100 - i,
+                              prompt={"p": f"busy-{i}"}) for i in range(3)]
         service.claim(self.db, limit=2)  # user 1 now has 2 processing
-        fresh = self._enqueue(user_id=2, age_s=1)
+        fresh = self._enqueue(user_id=2, age_s=1, prompt={"p": "fresh"})
         claimed = service.claim(self.db, limit=1)
         self.assertEqual([r.id for r in claimed], [fresh.id])
         self.assertNotEqual(claimed[0].id, busy[2].id)
@@ -166,8 +172,9 @@ class GatewayResilienceTests(unittest.TestCase):
 
         with patch.object(settings, "muse_gateway_max_pending_per_user", 1):
             self._enqueue(user_id=9)
+            # Distinct prompt: identical work dedupes, it does not queue.
             with self.assertRaises(service.GatewayQueueFull) as ctx:
-                self._enqueue(user_id=9)
+                self._enqueue(user_id=9, prompt={"p": "different-work"})
         message = str(ctx.exception)
         self.assertIn("try again", message.lower())
         self.assertNotIn("gateway", message.lower())

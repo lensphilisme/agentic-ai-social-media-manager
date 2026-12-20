@@ -375,13 +375,16 @@ class UserFacingCopyTests(unittest.TestCase):
         """The rename touched display copy only: keys, prompt blocks,
         pipeline settings, caption mappings and thumbnails still intact."""
         self.assertEqual(set(VIDEO_TEMPLATES), EXPECTED_KEYS)
+        # Dedicated caption styles per template grammar (skill
+        # alignment audit 2026-12-20): shared styles contradicted
+        # declared size/accent/word-count grammar.
         expected_captions = {
-            "zack-d-style": "bold_pop",
-            "crayo-style": "karaoke_fill",
-            "documentary-style": "clean_lower",
+            "zack-d-style": "what_if_pop",
+            "crayo-style": "crayo_karaoke",
+            "documentary-style": "documentary_lower",
             "motivation-style": "hormozi_observed",  # P5: watched default (lowercase, yellow for money/quote)
-            "finance-authority-style": "clean_lower",
-            "story-style": "karaoke_fill",
+            "finance-authority-style": "finance_lower",
+            "story-style": "story_serif",
         }
         for key, tpl in VIDEO_TEMPLATES.items():
             with self.subTest(template=key):
@@ -520,10 +523,10 @@ class VideoFlowTests(unittest.TestCase):
         result = self._render(video_template="crayo-style")
         self.assertTrue(Path(result["video_path"]).is_file())
         self.assertEqual(result["video_template"], "crayo-style")
-        self.assertEqual(result["template_key"], "karaoke_fill")
+        self.assertEqual(result["template_key"], "crayo_karaoke")
         self.assertEqual(result["render_style"], "moneyprinter")
         self.assertEqual(result["report"]["video_template"], "crayo-style")
-        self.assertEqual(result["report"]["template"], "karaoke_fill")
+        self.assertEqual(result["report"]["template"], "crayo_karaoke")
 
     def test_no_choice_raises_no_silent_default(self):
         # No video_template means no render: the choice is required, and

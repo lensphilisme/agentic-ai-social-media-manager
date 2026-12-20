@@ -218,7 +218,11 @@ def _ai_suggestions(agent: Agent, caption: str, platform: str,
         "a viewer would type to find this post."
     )
     output = ContentGenerationEngine(user_id=agent.user_id).generate_json(
-        agent=agent, system_prompt=system, user_prompt=user)
+        agent=agent, system_prompt=system, user_prompt=user,
+        # Same caption+niche+platform -> same suggestions; cacheable.
+        cache_purpose="hashtag_suggestions",
+        # Skill injection: hashtag/SEO guidance governs the call.
+        purpose="hashtags")
     return output if isinstance(output, dict) else {}
 
 

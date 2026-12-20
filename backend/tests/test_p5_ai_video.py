@@ -435,14 +435,14 @@ class MotivationBurnTests(unittest.TestCase):
         observed = TEMPLATES["hormozi_observed"]
         self.assertFalse(observed.all_caps)  # watched: lowercase, not all-caps
         self.assertEqual(observed.accent, "#FFEB00")  # yellow reserved for money/quote
-        self.assertEqual(observed.accent_mode, "keyword")  # numbers/money first
+        self.assertEqual(observed.accent_mode, "money_only")  # yellow only for money/numbers
 
 
 class FinanceBurnTests(unittest.TestCase):
     def test_finance_template_registers_secondary(self):
         tpl = get_video_template("finance-authority-style")
         self.assertEqual(tpl.pipeline.secondary_caption_template, "finance_headline")
-        self.assertEqual(tpl.pipeline.caption_template, "clean_lower")
+        self.assertEqual(tpl.pipeline.caption_template, "finance_lower")
 
     def test_two_system_burn_number_groups_get_headline_cards(self):
         words = [

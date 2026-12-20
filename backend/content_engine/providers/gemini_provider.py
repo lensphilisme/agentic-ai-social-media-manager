@@ -5,6 +5,8 @@ from typing import Any
 
 import requests
 
+from backend import ai_cache
+
 
 class GeminiProvider:
     """
@@ -35,6 +37,16 @@ class GeminiProvider:
                 "temperature": 1.0,
             },
         }
+
+        # Gemini 2.5+ caches repeated prefixes implicitly; an
+        # explicit cached-content resource is used only when an
+        # operator configured one (GEMINI_CACHED_CONTENT).
+        cached_content = ai_cache.gemini_cached_content()
+        if cached_content:
+            payload["cachedContent"] = cached_content
+            # The cached resource must carry the system instruction;
+            # Gemini rejects system_instruction alongside cachedContent.
+            payload.pop("system_instruction", None)
 
         resp = requests.post(url, headers=headers, json=payload, timeout=90)
         try:

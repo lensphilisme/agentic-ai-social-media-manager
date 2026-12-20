@@ -163,6 +163,7 @@ def run_migrations() -> None:
         from backend.models.user import User  # noqa: F401
         from backend.models.media_asset import MediaAsset  # noqa: F401
         from backend.models.gateway_request import GatewayRequest  # noqa: F401
+        from backend.models.ai_cache import AiCacheEntry  # noqa: F401
         from backend.models.page_metric import PageMetric  # noqa: F401
         from backend.models.instagram_metric import InstagramMetric  # noqa: F401
         from backend.models.topic_source import TopicSource  # noqa: F401
@@ -214,6 +215,8 @@ def run_migrations() -> None:
             _sqlite_add_column_if_missing(conn, "topic_sources", "consecutive_failures", "INTEGER NOT NULL DEFAULT 0")
             _sqlite_add_column_if_missing(conn, "topic_sources", "next_retry_at", "TIMESTAMP")
             _sqlite_add_column_if_missing(conn, "jobs", "dispatched_at", "TIMESTAMP")
+            _sqlite_add_column_if_missing(conn, "gateway_requests", "dedupe_hash", "VARCHAR(64)")
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_gateway_requests_dedupe_hash ON gateway_requests(dedupe_hash)"))
 
             # pages: Instagram account linked via Facebook Login discovery
             _sqlite_add_column_if_missing(conn, "pages", "instagram_id", "VARCHAR(128)")
@@ -726,6 +729,28 @@ def run_migrations() -> None:
         """,
         "CREATE INDEX IF NOT EXISTS idx_media_blobs_owner ON media_blobs(owner_user_id);",
         "CREATE INDEX IF NOT EXISTS idx_media_blobs_sha256 ON media_blobs(sha256);",
+        # AI cache (token saving): generation/visual result cache +
+        # gateway enqueue dedupe hash. Mirrors backend/models/ai_cache.py.
+        """
+        CREATE TABLE IF NOT EXISTS ai_cache_entries (
+          id SERIAL PRIMARY KEY,
+          cache_key VARCHAR(64) NOT NULL UNIQUE,
+          namespace VARCHAR(32) NOT NULL DEFAULT 'generation',
+          value_json JSONB,
+          media_url TEXT,
+          skill_hash VARCHAR(64),
+          prompt_chars INTEGER NOT NULL DEFAULT 0,
+          hit_count INTEGER NOT NULL DEFAULT 0,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          expires_at TIMESTAMPTZ,
+          last_hit_at TIMESTAMPTZ
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_ai_cache_namespace ON ai_cache_entries(namespace);",
+        "CREATE INDEX IF NOT EXISTS idx_ai_cache_expires ON ai_cache_entries(expires_at);",
+        "CREATE INDEX IF NOT EXISTS ix_ai_cache_entries_cache_key ON ai_cache_entries(cache_key);",
+        "ALTER TABLE gateway_requests ADD COLUMN IF NOT EXISTS dedupe_hash VARCHAR(64);",
+        "CREATE INDEX IF NOT EXISTS ix_gateway_requests_dedupe_hash ON gateway_requests(dedupe_hash);",
         # Wave 4 media pools: user's own product/footage uploads for
         # pool-fed motion templates (bytes in media_blobs/storage).
         """

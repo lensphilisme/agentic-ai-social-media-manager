@@ -767,7 +767,16 @@ def score_draft(
     passed = score >= PASS_THRESHOLD and not hard_fail
     if passed and not reasons:
         reasons.append("Draft passed all rubric checks.")
-    return {"score": score, "passed": passed, "reasons": reasons, "checks": checks}
+    # Skill stamp: this deterministic judge implements the judge
+    # rubric skill; record its id/hash/version on every verdict so
+    # a score can be traced to the rubric that produced it. (No AI
+    # is called here; the optional LLM judge receives the skill
+    # text itself -- see integrations/autorubric_judge.py.)
+    from backend.skill_injection import resolve_skill
+
+    return {"score": score, "passed": passed, "reasons": reasons,
+            "checks": checks,
+            "skill": resolve_skill(purpose="judge").metadata()}
 
 
 # ---------------------------------------------------------------------------

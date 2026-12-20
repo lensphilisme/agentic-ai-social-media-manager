@@ -101,7 +101,7 @@ class TestProposal2LeftoverDefaults(unittest.TestCase):
 
 class TestNoneSentinelResolvesToTemplateCaption(unittest.TestCase):
     """generate_ai_video with no template_key uses the template's own
-    pipeline caption (crayo-style -> karaoke_fill); an explicit value
+    pipeline caption (crayo-style -> crayo_karaoke); an explicit value
     still wins."""
 
     def setUp(self):
@@ -162,8 +162,8 @@ class TestNoneSentinelResolvesToTemplateCaption(unittest.TestCase):
 
     def test_no_template_key_uses_template_caption(self):
         result, seen = self._call()
-        self.assertEqual(result["template_key"], "karaoke_fill")
-        self.assertEqual(seen["template_key"], "karaoke_fill")
+        self.assertEqual(result["template_key"], "crayo_karaoke")
+        self.assertEqual(seen["template_key"], "crayo_karaoke")
 
     def test_explicit_template_key_still_wins(self):
         result, seen = self._call(template_key="hormozi_classic")

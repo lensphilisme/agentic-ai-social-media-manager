@@ -55,6 +55,11 @@ def generate_ai_image(*, kind: str, prompt: str, size: str = "1024x1024") -> byt
         )
     if not (prompt or "").strip():
         raise ValueError("AI image generation requires a prompt")
+    # Skill injection: the image skill governs every AI image call,
+    # whichever provider (OpenAI/Gemini) answers.
+    from backend.skill_injection import inject_into_prompt
+
+    prompt, _block = inject_into_prompt(prompt, family="image", compact=True)
     provider = _provider()
     # OpenAI's provider takes size="1024x1024"; Gemini's takes a tuple.
     if provider.__class__.__name__ == "OpenAIImagesProvider":

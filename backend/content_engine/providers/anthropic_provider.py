@@ -5,6 +5,7 @@ from typing import Any
 
 import requests
 
+from backend import ai_cache
 from backend.content_engine.providers.base import LLMProvider
 
 
@@ -31,7 +32,10 @@ class AnthropicProvider(LLMProvider):
         payload = {
             "model": self._model,
             "max_tokens": 900,
-            "system": system_prompt,
+            # Long skill/template system prompts get an ephemeral
+            # cache_control breakpoint (prompt-cache read pricing);
+            # short prompts pass through as a plain string.
+            "system": ai_cache.anthropic_system(system_prompt),
             "messages": [{"role": "user", "content": user_prompt}],
             # Best-effort JSON steering; Claude can still sometimes wrap with text.
             "temperature": 0.6,

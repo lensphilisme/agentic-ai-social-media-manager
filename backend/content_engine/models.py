@@ -47,6 +47,14 @@ class ContentRequest(StrictBaseModel):
     # template's prompt block is composed into the system prompt and the
     # render uses its pipeline. Unknown keys raise ValueError.
     video_template: str | None = None
+    # Skill injection (2026-12-20): any template id (video, motion,
+    # quote, carousel, story, series) whose skill must govern this
+    # generation. The engine resolves it through
+    # backend.skill_injection and injects the skill block into the
+    # system prompt for every provider; unknown ids raise before any
+    # provider call or quota spend. ``video_template`` is the older
+    # spelling for deep video templates and still works.
+    template_id: str | None = None
 
 
 class TextPost(StrictBaseModel):
@@ -103,3 +111,6 @@ class ContentResponse(StrictBaseModel):
     topic: str
     provider: str
     output: dict[str, Any]
+    # Skill that governed this generation (id/family/hash/version),
+    # stamped by the engine so a draft can be traced to its skill.
+    skill: dict[str, Any] | None = None

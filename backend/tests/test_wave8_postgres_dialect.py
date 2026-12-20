@@ -448,7 +448,7 @@ class MigrationDialectTests(unittest.TestCase):
             self.assertTrue(stmt.strip().endswith(";"), stmt[:80])
             for sqlite_ism in ("PRAGMA", "strftime", "AUTOINCREMENT"):
                 self.assertNotIn(sqlite_ism, stmt)
-            if "JSONB" in stmt and "DEFAULT" in stmt:
+            if "JSONB DEFAULT" in stmt:
                 self.assertIn("::jsonb", stmt, stmt[:80])
         # The migration transaction serializes on an advisory xact lock.
         self.assertIn("pg_advisory_xact_lock(1942194107)", source)

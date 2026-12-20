@@ -102,7 +102,7 @@ class CaptionTemplate(BaseModel):
     size_ratio: float
     primary: str = "#FFFFFF"
     accent: str | None = None
-    accent_mode: str = "none"  # none | active_word | keyword | karaoke_fill | speaker
+    accent_mode: str = "none"  # none | active_word | keyword | money_only | karaoke_fill | speaker
     outline: str = "#000000"
     outline_width: float = 4.0
     shadow: float = 0.0
@@ -180,9 +180,11 @@ TEMPLATES: dict[str, CaptionTemplate] = {
         size_ratio=0.052,
         primary="#FFFFFF",
         accent="#FFEB00",
-        accent_mode="keyword",
+        # Yellow is reserved for money figures / numbers ONLY
+        # (motivation grammar); ordinary emphasis is weight, not colour.
+        accent_mode="money_only",
         outline_width=5.0,
-        shadow=0.0,
+        shadow=3.0,
         all_caps=False,
         position="lower_middle",
         margin_v_ratio=0.35,
@@ -333,6 +335,75 @@ TEMPLATES: dict[str, CaptionTemplate] = {
         animation="none",
     ),
 }
+
+# Dedicated caption styles for the deep video templates (skill
+# alignment audit 2026-12-20): each template's visual grammar declares
+# its caption size/colour/words, so the burn must not borrow a shared
+# style whose accent or size contradicts that grammar.
+TEMPLATES.update({
+    "what_if_pop": CaptionTemplate(
+        # What-If: 2-4 words, bold white, thick outline, ~8% of frame
+        # height (grammar ~1/12, capped at the registry ceiling),
+        # 15-20% up from the bottom, no coloured keyword.
+        key="what_if_pop", label="What-If Pop",
+        font_file="Anton-Regular.ttf", font_name="Anton",
+        size_ratio=0.08, primary="#FFFFFF", accent=None,
+        accent_mode="none", outline_width=6.0, all_caps=False,
+        position="lower_middle", margin_v_ratio=0.18, max_words=4,
+        animation="scale", scale_percent=110,
+    ),
+    "crayo_karaoke": CaptionTemplate(
+        # Faceless Short: word-by-word reveal, never more than 3-4
+        # words on screen, white/yellow highlight (never green).
+        key="crayo_karaoke", label="Faceless Karaoke",
+        font_file="Anton-Regular.ttf", font_name="Anton",
+        size_ratio=0.058, primary="#FFFFFF", accent="#FFE500",
+        accent_mode="karaoke_fill", outline_width=4.0, all_caps=True,
+        position="lower_middle", margin_v_ratio=0.24, max_words=4,
+        animation="karaoke",
+    ),
+    "documentary_lower": CaptionTemplate(
+        # Science Documentary auto-caption track: small white BOLD
+        # bottom-centre captions under the graphic title system.
+        key="documentary_lower", label="Documentary Lower",
+        font_file="Inter[opsz,wght].ttf", font_name="Inter",
+        size_ratio=0.034, primary="#FFFFFF", accent=None,
+        accent_mode="none", outline_width=2.0, shadow=1.0, bold=True,
+        all_caps=False, position="bottom", margin_v_ratio=0.10,
+        max_words=8, animation="none",
+    ),
+    "documentary_title": CaptionTemplate(
+        # Documentary graphic title (secondary, number/title groups):
+        # huge bold type in a coloured pill at centre, 8% of height.
+        key="documentary_title", label="Documentary Title",
+        font_file="ArchivoBlack-Regular.ttf", font_name="Archivo Black",
+        size_ratio=0.08, primary="#FFFFFF", accent="#FFD93D",
+        accent_mode="keyword", outline_width=0.0, all_caps=True,
+        position="center", margin_v_ratio=0.10, max_words=4,
+        max_chars=32, animation="none", boxed=True,
+        box_colour="#0B0F0E", box_alpha=170,
+    ),
+    "finance_lower": CaptionTemplate(
+        # Finance caption track: white bold outlined, ONE green
+        # highlight word per caption.
+        key="finance_lower", label="Finance Lower",
+        font_file="Inter[opsz,wght].ttf", font_name="Inter",
+        size_ratio=0.034, primary="#FFFFFF", accent="#31E981",
+        accent_mode="keyword", outline_width=3.0, shadow=1.0,
+        bold=True, all_caps=False, position="bottom",
+        margin_v_ratio=0.10, max_words=4, animation="none",
+    ),
+    "story_serif": CaptionTemplate(
+        # Storyteller: bold condensed serif, white with the key word
+        # in ORANGE, thick outline, 2-4 words per beat.
+        key="story_serif", label="Story Serif",
+        font_file="SourceSerif4[opsz,wght].ttf", font_name="Source Serif 4",
+        size_ratio=0.058, primary="#FFFFFF", accent="#FF7A00",
+        accent_mode="keyword", outline_width=4.0, bold=True,
+        all_caps=False, position="lower_middle", margin_v_ratio=0.18,
+        max_words=4, animation="none",
+    ),
+})
 
 DEFAULT_TEMPLATE = "hormozi_observed"
 
@@ -712,8 +783,10 @@ def build_ass(
             if group_tpl.key not in override_keys:
                 override_keys.append(group_tpl.key)
         keyword_index, rule = (None, None)
-        if group_tpl.accent_mode == "keyword":
+        if group_tpl.accent_mode in ("keyword", "money_only"):
             keyword_index, rule = pick_keyword(group.words, previous_keyword=previous_keyword)
+            if group_tpl.accent_mode == "money_only" and rule != "number":
+                keyword_index, rule = None, None
             if keyword_index is not None:
                 previous_keyword = group.words[keyword_index].text.strip()
                 highlights.append(

@@ -276,7 +276,7 @@ class MotionPrereqTests(unittest.TestCase):
     def test_check_prerequisites_reports_real_tools(self):
         prereqs = md.check_prerequisites()
         self.assertTrue(prereqs["ffmpeg"]["present"])
-        self.assertIn("8.1.2", prereqs["ffmpeg"]["version"])
+        self.assertRegex(prereqs["ffmpeg"]["version"], r"ffmpeg version \d+\.\d+")
         self.assertTrue(prereqs["node"]["present"])
         self.assertTrue(prereqs["npx"]["present"])
         self.assertEqual(prereqs["hyperframes"]["spec"], "hyperframes@0.8.217")

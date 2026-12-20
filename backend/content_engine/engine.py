@@ -54,27 +54,122 @@ class ContentGenerationEngine:
     def provider_name(self) -> str:
         return self._provider_for().name
 
-    def generate_json(self, *, agent: Agent, system_prompt: str, user_prompt: str) -> dict:
+    def generate_json(self, *, agent: Agent, system_prompt: str, user_prompt: str,
+                      cache_purpose: str | None = None,
+                      template_key: str | None = None,
+                      skill_text: str | None = None,
+                      cache_params: dict | None = None,
+                      template_id: str | None = None,
+                      family: str | None = None,
+                      purpose: str | None = None) -> dict:
         """Raw provider JSON call (carousel AI write/rewrite) with the same
         quota accounting as generate(). Works with any configured provider,
-        including the live Muse gateway."""
+        including the live Muse gateway.
+
+        ``cache_purpose`` opts into the generation result cache
+        (backend.ai_cache) for deterministic calls only (script,
+        scene-spec, visual prompt, hashtag suggestions...). Default
+        None = never cached; personalized purposes are refused by
+        ai_cache even when passed. A cache hit spends no quota and
+        makes no provider/gateway call. ``skill_text``'s hash is
+        part of the key, so a skill edit invalidates old results.
+
+        Skill injection: the caller's template/family/purpose skill
+        (``template_key`` counts as the template id) is resolved and
+        injected into the system prompt here, at the one choke point
+        every provider sits behind, before the cache lookup so the
+        cache key carries the skill too. A caller that names nothing
+        gets the general voice skill: there is no raw, ungoverned
+        path to a provider. Unknown template ids raise before quota,
+        cache, or any provider call.
+        """
+        from backend import ai_cache
+        from backend.skill_injection import inject_skill, resolve_skill
+
+        block = resolve_skill(
+            template_id=template_id or template_key, family=family,
+            purpose=purpose or "general")
+        system_prompt = inject_skill(system_prompt, block)
+        template_key = template_key or block.template_id
+        # Prefer the block's own sha256 (what the gateway stamps into
+        # params) so engine- and gateway-seeded cache entries share
+        # one key; a caller-supplied skill_text hashes itself.
+        skill_digest = (ai_cache.skill_hash(skill_text) if skill_text
+                        else block.sha256)
+        skill_text = skill_text or block.text
+
+        cacheable = ai_cache.is_cacheable(cache_purpose, cache_params)
+        if cacheable:
+            db = SessionLocal()
+            try:
+                hit = ai_cache.get_generation(
+                    db, system_prompt=system_prompt, user_prompt=user_prompt,
+                    purpose=cache_purpose, template_key=template_key,
+                    skill_hash_value=skill_digest, params=cache_params,
+                    user_id=agent.user_id)
+            finally:
+                db.close()
+            if hit is not None:
+                return hit
         provider = self._provider_for(agent)
         from backend.security.quotas import reserve_generation, generation_slot
         with generation_slot(agent.user_id):
             reserve_generation(agent.user_id, 'text')
             output = call_generate_json(
                 provider, system_prompt=system_prompt,
-                user_prompt=user_prompt, user_id=agent.user_id)
-        return output if isinstance(output, dict) else {"value": output}
+                user_prompt=user_prompt, user_id=agent.user_id,
+                cache_purpose=cache_purpose if cacheable else None,
+                template_key=template_key, skill_hash=skill_digest,
+                skill_block=block)
+        result = output if isinstance(output, dict) else {"value": output}
+        if cacheable:
+            db = SessionLocal()
+            try:
+                ai_cache.put_generation(
+                    db, system_prompt=system_prompt, user_prompt=user_prompt,
+                    purpose=cache_purpose, result=result,
+                    template_key=template_key, skill_hash_value=skill_digest,
+                    params=cache_params, user_id=agent.user_id)
+            finally:
+                db.close()
+        return result
+
+    @staticmethod
+    def _skill_for(req: ContentRequest):
+        """The skill governing this request (fail closed, pre-quota).
+
+        ``template_id`` (any family) wins; ``video_template`` is its
+        older deep-video spelling. Both set and disagreeing is a
+        caller bug and raises instead of picking one silently.
+        """
+        from backend.skill_injection import (
+            SkillInjectionError, resolve_skill)
+
+        template_id = getattr(req, "template_id", None)
+        video_template = getattr(req, "video_template", None)
+        if template_id and video_template and template_id != video_template:
+            raise SkillInjectionError(
+                f"template_id {template_id!r} and video_template "
+                f"{video_template!r} disagree; refusing to guess "
+                "which template skill governs this generation.")
+        return resolve_skill(
+            template_id=template_id or video_template,
+            content_type=req.content_type)
 
     def generate(self, *, agent: Agent, req: ContentRequest) -> ContentResponse:
+        # Skill first: unknown template / missing playbook fails
+        # before provider config, quota, or any AI call.
+        block = self._skill_for(req)
         self._provider_for(agent)  # fail on bad AI config before spending quota
         from backend.security.quotas import reserve_generation, generation_slot
         with generation_slot(agent.user_id):
             reserve_generation(agent.user_id, 'text')
-            return self._generate(agent=agent, req=req)
+            return self._generate(agent=agent, req=req, skill_block=block)
 
-    def _generate(self, *, agent: Agent, req: ContentRequest) -> ContentResponse:
+    def _generate(self, *, agent: Agent, req: ContentRequest,
+                  skill_block=None) -> ContentResponse:
+        if skill_block is None:
+            skill_block = self._skill_for(req)
         style = AgentStyle(
             name=agent.name,
             description=agent.description,
@@ -112,8 +207,13 @@ class ContentGenerationEngine:
             persona=persona if isinstance(persona, dict) else {},
             agent_name=agent.name,
             agent_style_text=_agent_style_block(style),
-            video_template=getattr(req, "video_template", None),
+            # No video_template here: the skill block injected below
+            # carries the template prompt_block (plus delivery rules)
+            # exactly once, for every family, with its marker/hash.
         )
+        from backend.skill_injection import inject_skill
+
+        system_prompt = inject_skill(system_prompt, skill_block)
 
         # Lightweight "memory" to reduce repetition and keep voice consistent.
         # Best-effort only: failures here should never block content generation.
@@ -160,7 +260,12 @@ class ContentGenerationEngine:
         except Exception:
             pass
         provider = self._provider_for(agent)
-        output: dict[str, Any] = call_generate_json(provider, system_prompt=system_prompt, user_prompt=user_prompt, user_id=agent.user_id)
+        output: dict[str, Any] = call_generate_json(
+            provider, system_prompt=system_prompt,
+            user_prompt=user_prompt, user_id=agent.user_id,
+            template_key=skill_block.template_id,
+            skill_hash=skill_block.sha256,
+            skill_block=skill_block)
 
         # Normalize: ensure hashtags is a list of strings when present.
         if isinstance(output, dict) and "hashtags" in output and isinstance(output["hashtags"], str):
@@ -173,4 +278,5 @@ class ContentGenerationEngine:
             topic=req.spec.topic,
             provider=provider.name,
             output=output,
+            skill=skill_block.metadata(),
         )
