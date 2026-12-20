@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer
+from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.models.base import Base
@@ -10,6 +10,7 @@ from backend.models.base import Base
 
 class Analytics(Base):
     __tablename__ = "analytics"
+    __table_args__ = (Index("idx_analytics_post_timestamp", "post_id", "timestamp"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     post_id: Mapped[int] = mapped_column(ForeignKey("posts.id"), index=True, nullable=False)

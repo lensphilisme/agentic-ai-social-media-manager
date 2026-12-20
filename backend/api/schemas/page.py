@@ -2,10 +2,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 
 
-class PageConnectRequest(BaseModel):
+class PageConnectRequest(StrictBaseModel):
     user_id: int = Field(..., description="Signed-in account ID")
     platform: str = Field("facebook", description="Platform name, e.g. facebook")
     page_id: str = Field(pattern=r'^\d{1,32}$')
@@ -13,7 +14,7 @@ class PageConnectRequest(BaseModel):
     page_name: str | None = Field(default=None, max_length=255)
 
 
-class PageResponse(BaseModel):
+class PageResponse(StrictBaseModel):
     id: int
     user_id: int
     platform: str
@@ -24,70 +25,71 @@ class PageResponse(BaseModel):
     # Set when Facebook last rejected this Page's access token; null means
     # no known problem. Lets the Pages screen show health + reconnect.
     credential_issue_at: datetime | None = None
+    caption_language: str | None = None
 
 
-class FacebookDiscoverRequest(BaseModel):
+class FacebookDiscoverRequest(StrictBaseModel):
     user_access_token: str = Field(min_length=1, max_length=8192, description="Facebook user access token (not stored)")
 
 
-class FacebookDiscoveredPage(BaseModel):
+class FacebookDiscoveredPage(StrictBaseModel):
     page_id: str
     page_name: str | None = None
 
 
-class FacebookDiscoverResponse(BaseModel):
+class FacebookDiscoverResponse(StrictBaseModel):
     pages: list[FacebookDiscoveredPage]
 
 
-class FacebookDiscoveredGroup(BaseModel):
+class FacebookDiscoveredGroup(StrictBaseModel):
     group_id: str
     group_name: str | None = None
     privacy: str | None = None
     administrator: bool | None = None
 
 
-class FacebookDiscoverGroupsResponse(BaseModel):
+class FacebookDiscoverGroupsResponse(StrictBaseModel):
     groups: list[FacebookDiscoveredGroup]
 
 
-class FacebookConnectFromUserTokenRequest(BaseModel):
+class FacebookConnectFromUserTokenRequest(StrictBaseModel):
     user_id: int = Field(..., description="Signed-in account ID")
     user_access_token: str = Field(min_length=1, max_length=8192, description="Facebook user access token (not stored)")
     page_ids: list[str] | None = Field(None, max_length=2000, description="If omitted, connect all discovered pages")
 
 
-class FacebookConnectGroupsFromUserTokenRequest(BaseModel):
+class FacebookConnectGroupsFromUserTokenRequest(StrictBaseModel):
     user_id: int = Field(..., description="Owner user id (MVP: no auth yet)")
     user_access_token: str = Field(..., description="Facebook user access token (not stored)")
-    group_ids: list[str] | None = Field(None, description="If omitted, connect all discovered groups")
+    group_ids: list[str] | None = Field(None, max_length=500, description="If omitted, connect all discovered groups")
 
 
-class BulkConnectResponse(BaseModel):
+class BulkConnectResponse(StrictBaseModel):
     pages: list[PageResponse]
 
 
 # Facebook Login OAuth (see backend/integrations/facebook/oauth.py). Page
 # tokens never appear in any of these payloads: discovery returns an opaque
 # handle and the connect call trades it for the selected Pages.
-class FacebookOAuthStatusResponse(BaseModel):
+class FacebookOAuthStatusResponse(StrictBaseModel):
     configured: bool
 
 
-class FacebookOAuthStartRequest(BaseModel):
+class FacebookOAuthStartRequest(StrictBaseModel):
     user_id: int = Field(..., description="Signed-in account ID")
 
 
-class FacebookOAuthStartResponse(BaseModel):
+class FacebookOAuthStartResponse(StrictBaseModel):
     authorization_url: str
 
 
-class FacebookOAuthCompleteRequest(BaseModel):
+class FacebookOAuthCompleteRequest(StrictBaseModel):
     user_id: int = Field(..., description="Signed-in account ID")
     code: str = Field(min_length=1, max_length=4096)
     state: str = Field(min_length=1, max_length=4096)
 
 
-class FacebookOAuthDiscoveredPage(BaseModel):
+class FacebookOAuthDiscoveredPage(StrictBaseModel):
     page_id: str
     page_name: str | None = None
     instagram_id: str | None = None
@@ -95,14 +97,19 @@ class FacebookOAuthDiscoveredPage(BaseModel):
     already_connected: bool = False
 
 
-class FacebookOAuthCompleteResponse(BaseModel):
+class FacebookOAuthCompleteResponse(StrictBaseModel):
     handle: str
     pages: list[FacebookOAuthDiscoveredPage]
 
 
-class FacebookOAuthConnectRequest(BaseModel):
+class FacebookOAuthConnectRequest(StrictBaseModel):
     user_id: int = Field(..., description="Signed-in account ID")
     handle: str = Field(min_length=1, max_length=512)
     page_ids: list[str] | None = Field(
         None, max_length=2000, description="If omitted/null, connect all discovered pages"
     )
+
+
+class PageLanguageRequest(StrictBaseModel):
+    # null clears the override (inherit the agent language)
+    caption_language: str | None = None

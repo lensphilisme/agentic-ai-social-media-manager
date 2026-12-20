@@ -91,11 +91,16 @@ class ColoredPencilGatewayPrototypeTests(unittest.TestCase):
                     BEATS[:1], tmp, image_supplier=boom)
             self.assertIn("refusing to substitute", str(ctx.exception))
 
-    def test_still_excluded_from_autonomous_set(self):
-        # Prototype only: promotion needs live gateway proof + user_id
-        # wiring, so the picker must keep badging it manual.
-        self.assertIn("colored-pencil", md.SCRIPT_EXCLUDED_TEMPLATES)
-        self.assertNotIn("colored-pencil", md.SCRIPT_RENDER_TEMPLATES)
+    def test_promoted_to_gateway_art_autonomous_set(self):
+        # Wave 4: user_id wired through the autonomous path, fixture
+        # proof render frame-checked — colored-pencil auto-renders
+        # via gateway art (not the script set, not excluded).
+        self.assertNotIn("colored-pencil", md.SCRIPT_EXCLUDED_TEMPLATES)
+        self.assertIn("colored-pencil", md.GATEWAY_ART_TEMPLATES)
+        self.assertIn("colored-pencil", md.AUTONOMOUS_TEMPLATES)
+        status = md.autonomous_status("colored-pencil")
+        self.assertTrue(status["autonomous"])
+        self.assertEqual(status["mode"], "gateway-art")
 
 
 if __name__ == "__main__":

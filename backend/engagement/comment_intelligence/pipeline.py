@@ -261,7 +261,7 @@ def reply_to_pending_comments(*, db: Session, agent: Agent, page: Page, post: Po
     if page.platform != "facebook" or not post.platform_post_id:
         return 0
 
-    if not agent.auto_reply_enabled:
+    if not agent.auto_reply_enabled and not getattr(agent, "dm_automation_enabled", False):
         return 0
     rules = rules_for_agent(agent)
     # Wave 3B: rules are OFF by default. When off (or a rule blocks a
@@ -322,6 +322,31 @@ def reply_to_pending_comments(*, db: Session, agent: Agent, page: Page, post: Po
             c.sentiment = 'criticism'
             c.category = 'criticism'
             c.reply_status = 'review'
+            continue
+
+        # Comment-to-DM keyword automation (default OFF, capability-gated;
+        # see backend/engagement/dm_automation.py). A matched keyword is
+        # handled here and never also gets a generic auto-reply.
+        if getattr(agent, "dm_automation_enabled", False):
+            try:
+                from backend.engagement.dm_automation import attempt_dm_for_comment
+
+                dm = attempt_dm_for_comment(db, agent=agent, page=page, comment=c,
+                                            post_id=post.id)
+            except Exception:
+                logger.exception("DM automation attempt failed for comment %s", c.id)
+                dm = None
+            if dm is not None:
+                if dm["status"] == "sent":
+                    c.reply_status = "replied"
+                    c.replied_at = _utcnow()
+                elif c.reply_status == "pending":
+                    # Blocked/failed: park for human review with the reason
+                    # in the audit log — never pretend a DM went out.
+                    c.reply_status = "review"
+                db.commit()
+                continue
+        if not agent.auto_reply_enabled:
             continue
 
         # Baseline safe reply

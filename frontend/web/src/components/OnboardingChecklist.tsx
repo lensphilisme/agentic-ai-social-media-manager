@@ -47,7 +47,10 @@ export function OnboardingChecklist() {
 
   if (!data) {
     return error ? (
-      <section aria-label="Getting started" className="panel text-sm text-danger" role="alert">{error}</section>
+      <section aria-label="Getting started" className="panel flex flex-wrap items-center justify-between gap-3 text-sm" role="alert">
+        <span className="text-danger">Your setup checklist could not be loaded. {error}</span>
+        <button type="button" className="action min-h-11" onClick={() => window.location.reload()}>Try again</button>
+      </section>
     ) : null;
   }
   if (data.dismissed) return null;
@@ -81,7 +84,7 @@ export function OnboardingChecklist() {
         <div className="h-full rounded-full bg-emerald-400/70 transition-all" style={{ width: `${pct}%` }} />
       </div>
       {error ? <p role="alert" className="mt-3 text-sm text-danger">{error}</p> : null}
-      <ol className="mt-4 grid grid-cols-1 gap-2 min-[480px]:grid-cols-2 sm:gap-3 lg:grid-cols-5">
+      <ol className="mt-4 grid grid-cols-1 gap-2 min-[480px]:grid-cols-2 sm:gap-3 lg:grid-cols-3">
         {data.steps.map((step, index) => (
           <li
             key={step.key}

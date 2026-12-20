@@ -3,15 +3,15 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 
-from backend.validation import as_utc, validate_http_url
+from backend.validation import StrictBaseModel, as_utc, validate_http_url
 
 # 0=low 1=normal 2=high 3=urgent; higher sorts first in priority order.
 Priority = Literal[0, 1, 2, 3]
 
 
-class EngagementTaskCreateRequest(BaseModel):
+class EngagementTaskCreateRequest(StrictBaseModel):
     user_id: int = Field(..., description="Owner user id (rewritten from the session)")
     agent_id: int
     platform: str = "facebook"
@@ -25,7 +25,7 @@ class EngagementTaskCreateRequest(BaseModel):
     _scheduled = field_validator('scheduled_at')(as_utc)
 
 
-class EngagementTaskResponse(BaseModel):
+class EngagementTaskResponse(StrictBaseModel):
     id: int
     user_id: int
     agent_id: int
@@ -47,7 +47,7 @@ class EngagementTaskResponse(BaseModel):
     created_at: datetime
 
 
-class EngagementTaskApproveRequest(BaseModel):
+class EngagementTaskApproveRequest(StrictBaseModel):
     approved_text: str | None = Field(default=None, max_length=5000)
     scheduled_at: datetime | None = None
     priority: Priority | None = None
@@ -55,11 +55,11 @@ class EngagementTaskApproveRequest(BaseModel):
     _scheduled = field_validator('scheduled_at')(as_utc)
 
 
-class EngagementTaskCompleteRequest(BaseModel):
+class EngagementTaskCompleteRequest(StrictBaseModel):
     status: str = Field("done", description="done|skipped")
 
 
-class EngagementTaskUpdateRequest(BaseModel):
+class EngagementTaskUpdateRequest(StrictBaseModel):
     priority: Priority | None = None
     approved_text: str | None = Field(default=None, max_length=5000)
     scheduled_at: datetime | None = None
@@ -68,45 +68,45 @@ class EngagementTaskUpdateRequest(BaseModel):
     _scheduled = field_validator('scheduled_at')(as_utc)
 
 
-class EngagementTaskFailRequest(BaseModel):
+class EngagementTaskFailRequest(StrictBaseModel):
     error: str = Field(min_length=1, max_length=1000)
     retry_in_minutes: int | None = Field(default=None, ge=1, le=7 * 24 * 60)
 
 
-class EngagementTaskRetryRequest(BaseModel):
+class EngagementTaskRetryRequest(StrictBaseModel):
     scheduled_at: datetime | None = None
 
     _scheduled = field_validator('scheduled_at')(as_utc)
 
 
-class EngagementBulkActionRequest(BaseModel):
+class EngagementBulkActionRequest(StrictBaseModel):
     task_ids: list[int] = Field(min_length=1, max_length=100)
     action: Literal['approve', 'done', 'skipped', 'retry', 'priority']
     priority: Priority | None = None
 
 
-class EngagementBulkResult(BaseModel):
+class EngagementBulkResult(StrictBaseModel):
     task_id: int
     ok: bool
     detail: str
 
 
-class EngagementBulkActionResponse(BaseModel):
+class EngagementBulkActionResponse(StrictBaseModel):
     results: list[EngagementBulkResult]
     changed: int = 0
     failed: int = 0
 
 
-class EngagementSuggestTextRequest(BaseModel):
+class EngagementSuggestTextRequest(StrictBaseModel):
     regenerate: bool = False
 
 
-class EngagementBulkScheduleRequest(BaseModel):
+class EngagementBulkScheduleRequest(StrictBaseModel):
     user_id: int = Field(..., description="Owner user id (rewritten from the session)")
     agent_id: int
     platform: str = "facebook"
     action_type: str = Field("follow", description="follow|like|comment|share|group_post")
-    target_urls: list[str] = Field(..., max_length=500, description="List of target URLs to schedule")
+    target_urls: list[str] = Field(..., max_length=100, description="List of target URLs to schedule (max 100 per batch)")
     start_at: datetime | None = None
     interval_minutes: int = Field(60, ge=10, le=24 * 60, description="Spacing between actions")
     priority: Priority = 1

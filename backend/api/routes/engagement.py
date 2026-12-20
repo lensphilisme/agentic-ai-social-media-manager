@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone, timedelta
 
 from backend.security.auth import require_user
+from backend.security.roles import effective_owner_id
 from backend.validation import unwrap_query_default
 from fastapi import Request, APIRouter, Depends, HTTPException, Query
 from sqlalchemy import case
@@ -84,7 +85,7 @@ def _owned_agent(db: Session, agent_id: int, user_id: int) -> Agent:
 
 @router.post("/tick")
 def tick(request: Request) -> dict:
-    job = engagement_tick.delay(user_id=require_user(request).id)
+    job = engagement_tick.delay(user_id=effective_owner_id(request))
     return {"ok": True, "job_id": job.id}
 
 
@@ -123,7 +124,7 @@ def bulk_schedule(payload: EngagementBulkScheduleRequest, db: Session = Depends(
     interval = int(payload.interval_minutes or 60)
 
     created = 0
-    for i, u in enumerate(urls[:500]):
+    for i, u in enumerate(urls[:100]):  # batch cap (schema max_length=100)
         t = EngagementTask(
             user_id=user_id,
             agent_id=payload.agent_id,
@@ -383,7 +384,14 @@ def suggest_text(task_id: int, payload: EngagementSuggestTextRequest, db: Sessio
         spec=spec,
         max_chars=280,
     )
-    res = engine.generate(agent=agent, req=req)
+    try:
+        res = engine.generate(agent=agent, req=req)
+    except RuntimeError as exc:
+        # No AI provider configured: clean 400, not a bare 500
+        # (same mapping as /content/generate).
+        from backend.errors import safe_error_message
+        raise HTTPException(status_code=400, detail=safe_error_message(
+            exc, "That request could not be completed. Check the details and try again.")) from exc
     out = res.output or {}
     text = str(out.get("comment") or "").strip()
     if not text:

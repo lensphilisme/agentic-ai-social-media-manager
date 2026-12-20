@@ -54,7 +54,7 @@ export function LineChart(props: { points: Point[]; height?: number }) {
       </div>
 
       <div className="mt-4 overflow-hidden rounded-xl border border-stroke bg-inset">
-        <svg viewBox={`0 0 ${w} ${h}`} className="h-[220px] w-full">
+        <svg viewBox={`0 0 ${w} ${h}`} className="h-[220px] w-full" role="img" aria-label={`Follower growth line chart, ${pts.length} points from ${pts[0].x} (${pts[0].y.toLocaleString()}) to ${last.x} (${last.y.toLocaleString()}), range ${minY.toLocaleString()} to ${maxY.toLocaleString()}`}>
           <defs>
             <linearGradient id="line" x1="0" x2="0" y1="0" y2="1">
               <stop offset="0%" style={{ stopColor: "var(--chart-line)" }} stopOpacity="0.9" />

@@ -46,7 +46,7 @@ def reframe_vertical(
         "-ss", str(start), "-to", str(end),
         "-i", str(src),
         "-vf", vf,
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23", "-movflags", "+faststart",
         "-c:a", "aac", "-b:a", "128k",
         str(out),
     ]

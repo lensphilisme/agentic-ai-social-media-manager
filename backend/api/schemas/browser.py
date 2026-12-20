@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 
 
-class BrowserCaptureRequest(BaseModel):
+class BrowserCaptureRequest(StrictBaseModel):
     agent_id: int = Field(..., description="Agent requesting the capture (used for storage scoping)")
     url: str
     full_page: bool = True
@@ -12,7 +13,7 @@ class BrowserCaptureRequest(BaseModel):
     viewport_height: int = Field(default=720, ge=240, le=2560)
 
 
-class BrowserCaptureResponse(BaseModel):
+class BrowserCaptureResponse(StrictBaseModel):
     agent_id: int
     url: str
     media_url: str

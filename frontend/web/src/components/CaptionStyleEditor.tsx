@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { apiDeleteJson, apiGetJson, apiPostJson, getSessionUser } from "@/lib/api";
 import {
   GRADIENT_DIRECTIONS,
@@ -231,6 +231,37 @@ export function CaptionStyleEditor({
   const [fonts, setFonts] = useState<CaptionFont[]>([]);
   const [fontsError, setFontsError] = useState("");
   const [fontOpen, setFontOpen] = useState(false);
+  const fontTriggerRef = useRef<HTMLButtonElement>(null);
+  const fontListRef = useRef<HTMLDivElement>(null);
+  // Popup-listbox keyboard contract: opening moves focus to the selected
+  // option, arrows/Home/End move, Esc closes and returns focus to the
+  // trigger, picking returns focus to the trigger too.
+  const closeFontList = (refocus = true) => {
+    setFontOpen(false);
+    if (refocus) fontTriggerRef.current?.focus();
+  };
+  const onFontListKeyDown = (event: KeyboardEvent) => {
+    const options = Array.from(
+      fontListRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [],
+    );
+    const index = options.indexOf(document.activeElement as HTMLButtonElement);
+    let next: number | null = null;
+    if (event.key === "Escape") { event.preventDefault(); closeFontList(); return; }
+    if (event.key === "ArrowDown") next = Math.min(index + 1, options.length - 1);
+    else if (event.key === "ArrowUp") next = Math.max(index - 1, 0);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = options.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    options[next]?.focus();
+  };
+  useEffect(() => {
+    if (!fontOpen) return;
+    const selected = fontListRef.current?.querySelector<HTMLButtonElement>(
+      '[role="option"][aria-selected="true"]',
+    );
+    (selected ?? fontListRef.current?.querySelector<HTMLButtonElement>('[role="option"]'))?.focus();
+  }, [fontOpen]);
   const [newFontName, setNewFontName] = useState("");
   const [addFontBusy, setAddFontBusy] = useState(false);
   const [addFontMessage, setAddFontMessage] = useState("");
@@ -579,7 +610,7 @@ export function CaptionStyleEditor({
           <p className="text-xs text-muted">Real caption text, rendered in the style being edited.</p>
         </section>
 
-        <section className={`min-w-0 space-y-5 ${disabled ? "opacity-60" : ""}`} aria-disabled={disabled || undefined}>
+        <section className={`min-w-0 space-y-5 ${disabled ? "opacity-60" : ""}`}>
           {disabled ? (
             <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-warning">
               Preview only — these controls are locked. Select an influencer above to edit and
@@ -588,12 +619,19 @@ export function CaptionStyleEditor({
           ) : null}
           <div className="space-y-2">
             <span className="text-sm font-medium text-foreground/80">Font</span>
-            <div className="relative">
+            <div className="relative" onBlur={(e) => {
+                // Tabbing out of the listbox closes it (APG popup
+                // listbox); focus itself is left where Tab put it.
+                if (fontOpen && !e.currentTarget.contains(e.relatedTarget as Node)) setFontOpen(false);
+              }}>
               <button
+                ref={fontTriggerRef}
                 type="button"
                 className="field flex min-h-11 w-full items-center justify-between gap-2 text-left"
+                aria-label={`Font: ${draft.fontFamily ?? `AI default — ${defaultStyle.font}`}`}
                 aria-expanded={fontOpen}
                 aria-haspopup="listbox"
+                aria-controls={fontOpen ? "caption-font-listbox" : undefined}
                 disabled={disabled}
                 onClick={() => setFontOpen((o) => !o)}
               >
@@ -612,21 +650,25 @@ export function CaptionStyleEditor({
                     aria-hidden="true"
                     tabIndex={-1}
                     className="fixed inset-0 z-[5] cursor-default"
-                    onClick={() => setFontOpen(false)}
+                    onClick={() => closeFontList(false)}
                   />
                   <div
+                    ref={fontListRef}
+                    id="caption-font-listbox"
                     role="listbox"
                     aria-label="Caption fonts"
+                    onKeyDown={onFontListKeyDown}
                     className="absolute z-10 mt-1 max-h-64 w-full overflow-y-auto rounded-xl border border-stroke-2 bg-popover p-1 shadow-xl"
                   >
                   <button
                     type="button"
                     role="option"
+                    tabIndex={-1}
                     aria-selected={draft.fontFamily === null}
                     className="block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-surface-2"
                     onClick={() => {
                       set("fontFamily", null);
-                      setFontOpen(false);
+                      closeFontList();
                     }}
                   >
                     <span style={{ fontFamily: `'${defaultStyle.font}', sans-serif` }}>
@@ -638,13 +680,14 @@ export function CaptionStyleEditor({
                       key={f.family}
                       type="button"
                       role="option"
+                      tabIndex={-1}
                       aria-selected={draft.fontFamily === f.family}
                       className={`block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-surface-2 ${
                         draft.fontFamily === f.family ? "bg-emerald-400/10 text-success" : ""
                       }`}
                       onClick={() => {
                         set("fontFamily", f.family);
-                        setFontOpen(false);
+                        closeFontList();
                       }}
                     >
                       <span style={{ fontFamily: `'${f.family}', sans-serif` }}>{f.family}</span>

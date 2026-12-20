@@ -97,10 +97,10 @@ class QuotaTests(Wave2CBase):
         payload = AiVideoJobRequest(agent_id=20, prompt="hi", video_template="x")
         with patch("backend.video_pipeline.ai_video.list_providers", return_value={"fal": object}), \
              patch("backend.video_pipeline.ai_video.get_provider", return_value=object()), \
-             patch("backend.workers.ai_video_tasks.ai_video_task") as task:
+             patch("backend.api.routes.manual._dispatch_ai_video_job") as task:
             out = manual_ai_video_enqueue(payload, req(self.user), db=self.db)
             self.assertTrue(out["ok"])
-            task.delay.assert_called_once()
+            task.assert_called_once()
             usage = self.db.query(GenerationUsage).filter_by(user_id=2, kind="image").one()
             self.assertEqual(usage.count, 1)
             # Fill concurrency (default cap 2): one pending from above + one more.

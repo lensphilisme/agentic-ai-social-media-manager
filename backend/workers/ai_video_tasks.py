@@ -57,19 +57,55 @@ def run_ai_video_job(job_id: int) -> dict:
                 raise ValueError(f"Agent {job.agent_id} not found for AiVideoJob {job_id}")
             job.progress = 50
             db.commit()
-            result = generate_ai_video(
-                agent=agent,
-                prompt=request.get("prompt") or job.prompt,
-                source_text=request.get("source_text"),
-                template_key=request.get("template_key"),
-                captions_mode=request.get("captions_mode", job.captions_mode),
-                render_style="ai",
-                page_id=request.get("page_id"),
-                ab_test_id=request.get("ab_test_id"),
-                db=db,
-                video_template=request.get("video_template") or job.video_template,
-                provider_name=job.provider,
-            )
+            # Heartbeat: a live render touches updated_at every 30s so
+            # stale-job recovery (10 min silence = dead) never kills a
+            # legit long render, and a crashed/OOM-killed one is
+            # detected at poll/enqueue instead of blocking forever.
+            import threading as _threading
+            _stop = _threading.Event()
+            def _heartbeat():
+                from backend.db.session import SessionLocal as _SL
+                from backend.models.ai_video_job import AiVideoJob as _Job
+                from datetime import datetime as _dt, timezone as _tz
+                while not _stop.wait(30):
+                    try:
+                        with _SL() as _db:
+                            _db.query(_Job).filter(
+                                _Job.id == job_id,
+                                _Job.status == "running",
+                            ).update({_Job.updated_at: _dt.now(_tz.utc)},
+                                     synchronize_session=False)
+                            _db.commit()
+                    except Exception:
+                        pass
+            # SQLite (dev/tests) shares one connection across sessions;
+            # a heartbeat thread racing it corrupts/closes the DB.
+            # Postgres (production) gets the heartbeat.
+            from config.settings import settings as _cfg
+            _hb = None
+            if not str(_cfg.database_url or "").startswith("sqlite"):
+                _hb = _threading.Thread(
+                    target=_heartbeat, daemon=True,
+                    name=f"ai-video-heartbeat-{job_id}")
+                _hb.start()
+            try:
+                result = generate_ai_video(
+                    agent=agent,
+                    prompt=request.get("prompt") or job.prompt,
+                    source_text=request.get("source_text"),
+                    template_key=request.get("template_key"),
+                    captions_mode=request.get("captions_mode", job.captions_mode),
+                    render_style="ai",
+                    page_id=request.get("page_id"),
+                    ab_test_id=request.get("ab_test_id"),
+                    db=db,
+                    video_template=request.get("video_template") or job.video_template,
+                    provider_name=job.provider,
+                )
+            finally:
+                _stop.set()
+                if _hb is not None:
+                    _hb.join(timeout=2)
             job.status = "done"
             job.progress = 100
             # Durable /media-files/ path when the render was stamped

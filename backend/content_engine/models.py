@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
+from backend.validation import StrictBaseModel
 
 
 Platform = Literal["facebook"]
@@ -21,7 +22,7 @@ ContentType = Literal[
 ]
 
 
-class ViralPostSpec(BaseModel):
+class ViralPostSpec(StrictBaseModel):
     """
     The spec you provided (hook + insight + CTA) generalized into a reusable schema.
     """
@@ -34,7 +35,7 @@ class ViralPostSpec(BaseModel):
     include_question: bool = True
 
 
-class ContentRequest(BaseModel):
+class ContentRequest(StrictBaseModel):
     agent_id: int
     platform: Platform = "facebook"
     content_type: ContentType = "text_post"
@@ -48,7 +49,7 @@ class ContentRequest(BaseModel):
     video_template: str | None = None
 
 
-class TextPost(BaseModel):
+class TextPost(StrictBaseModel):
     hook: str
     insight: str
     call_to_action: str
@@ -56,12 +57,12 @@ class TextPost(BaseModel):
     hashtags: list[str] = Field(default_factory=list)
 
 
-class Caption(BaseModel):
+class Caption(StrictBaseModel):
     caption: str
     hashtags: list[str] = Field(default_factory=list)
 
 
-class MemePost(BaseModel):
+class MemePost(StrictBaseModel):
     top_text: str
     bottom_text: str
     image_prompt: str
@@ -69,7 +70,7 @@ class MemePost(BaseModel):
     hashtags: list[str] = Field(default_factory=list)
 
 
-class QuoteImage(BaseModel):
+class QuoteImage(StrictBaseModel):
     quote: str
     attribution: str | None = None
     image_prompt: str
@@ -77,7 +78,7 @@ class QuoteImage(BaseModel):
     hashtags: list[str] = Field(default_factory=list)
 
 
-class CarouselPost(BaseModel):
+class CarouselPost(StrictBaseModel):
     title: str
     slides: list[str]
     cover_image_prompt: str | None = None
@@ -86,7 +87,7 @@ class CarouselPost(BaseModel):
     hashtags: list[str] = Field(default_factory=list)
 
 
-class ReelScript(BaseModel):
+class ReelScript(StrictBaseModel):
     hook: str
     beats: list[str]
     call_to_action: str
@@ -95,7 +96,7 @@ class ReelScript(BaseModel):
     hashtags: list[str] = Field(default_factory=list)
 
 
-class ContentResponse(BaseModel):
+class ContentResponse(StrictBaseModel):
     agent_id: int
     platform: Platform
     content_type: ContentType

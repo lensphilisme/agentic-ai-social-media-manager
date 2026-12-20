@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { apiPatchJson, apiPostJson } from "@/lib/api";
 import { CaptionStylesPanel } from "@/components/CaptionStylesPanel";
 import { TabScroller } from "@/components/TabScroller";
+import { useRovingTabs } from "@/components/useRovingTabs";
 import { TemplatePicker, useTemplateCatalog } from "@/components/TemplatePicker";
 
 type Page = { id: number; platform: string; page_name?: string; page_id: string };
@@ -32,20 +33,29 @@ export function EditorTabBar({
   active,
   onChange,
   label,
+  idPrefix,
 }: {
   tabs: readonly { id: string; label: string }[];
   active: string;
   onChange: (id: string) => void;
   label: string;
+  /** Unique per tab bar on the page; panels use `${idPrefix}-panel-${id}`. */
+  idPrefix: string;
 }) {
+  const roving = useRovingTabs(tabs.length, (i) => onChange(tabs[i].id));
   return (
     <TabScroller label={label}>
-      {tabs.map((t) => (
+      {tabs.map((t, index) => (
         <button
           key={t.id}
+          ref={roving.tabRef(index)}
+          id={`${idPrefix}-tab-${t.id}`}
           type="button"
           role="tab"
           aria-selected={t.id === active}
+          aria-controls={`${idPrefix}-panel-${t.id}`}
+          tabIndex={t.id === active ? 0 : -1}
+          onKeyDown={(e) => roving.onKeyDown(e, index)}
           onClick={() => onChange(t.id)}
           className={`min-h-11 shrink-0 rounded-full border px-4 py-2 text-sm font-medium ${
             t.id === active
@@ -85,10 +95,10 @@ export function InfluencerDetailTabs({
   const [active, setActive] = useState("settings");
   return (
     <div className="space-y-5">
-      <EditorTabBar tabs={DETAIL_TABS} active={active} onChange={setActive} label="Influencer sections" />
-      <div className={active === "settings" ? "" : "hidden"}>{settings}</div>
-      <div className={active === "runs" ? "" : "hidden"}>{runs}</div>
-      <div className={active === "assets" ? "" : "hidden"}>{assets}</div>
+      <EditorTabBar tabs={DETAIL_TABS} active={active} onChange={setActive} label="Influencer sections" idPrefix="influencer-detail" />
+      <div id="influencer-detail-panel-settings" role="tabpanel" aria-labelledby="influencer-detail-tab-settings" className={active === "settings" ? "" : "hidden"}>{settings}</div>
+      <div id="influencer-detail-panel-runs" role="tabpanel" aria-labelledby="influencer-detail-tab-runs" className={active === "runs" ? "" : "hidden"}>{runs}</div>
+      <div id="influencer-detail-panel-assets" role="tabpanel" aria-labelledby="influencer-detail-tab-assets" className={active === "assets" ? "" : "hidden"}>{assets}</div>
     </div>
   );
 }
@@ -262,10 +272,11 @@ export function InfluencerEditor({
         active={activeTab}
         onChange={(id) => setActiveTab(id as SubTabId)}
         label="Influencer settings"
+        idPrefix="influencer-settings"
       />
       {/* All sections stay mounted (hidden when inactive) so switching
           sub-tabs never discards unsaved edits; each keeps its own save. */}
-      <section className={`panel space-y-4 ${activeTab === "identity" ? "" : "hidden"}`}>
+      <section id="influencer-settings-panel-identity" role="tabpanel" aria-labelledby="influencer-settings-tab-identity" className={`panel space-y-4 ${activeTab === "identity" ? "" : "hidden"}`}>
         <h2 className="font-semibold">Identity</h2>
         <p className="text-sm text-muted">Who this influencer is. Changes apply to new posts; posts already published stay as they are.</p>
         <div className="grid gap-4 sm:grid-cols-2">
@@ -276,10 +287,11 @@ export function InfluencerEditor({
               value={name}
               maxLength={255}
               aria-invalid={nameError ? true : undefined}
+              aria-describedby={nameError ? "influencer-name-error" : undefined}
               onChange={(e) => { setName(e.target.value); if (nameError) setNameError(""); }}
               placeholder="Anna"
             />
-            {nameError ? <span role="alert" className="mt-1 block text-sm text-danger">{nameError}</span> : null}
+            {nameError ? <span id="influencer-name-error" role="alert" className="mt-1 block text-sm text-danger">{nameError}</span> : null}
           </label>
           <label className="block text-sm">
             Handle
@@ -318,7 +330,7 @@ export function InfluencerEditor({
           {identityDirty ? <span role="status" className="text-sm font-medium text-warning">Unsaved changes</span> : null}
         </div>
       </section>
-      <section className={`panel space-y-4 ${activeTab === "pages" ? "" : "hidden"}`}>
+      <section id="influencer-settings-panel-pages" role="tabpanel" aria-labelledby="influencer-settings-tab-pages" className={`panel space-y-4 ${activeTab === "pages" ? "" : "hidden"}`}>
         <h2 className="font-semibold">Pages it feeds</h2>
         <div className="grid gap-2 sm:grid-cols-2">
           {pages.map((p) => (
@@ -352,7 +364,7 @@ export function InfluencerEditor({
           {busy === "Instagram cross-post" ? "Saving…" : "Save Instagram setting"}
         </button>
       </section>
-      <section className={`panel space-y-4 ${activeTab === "templates" ? "" : "hidden"}`}>
+      <section id="influencer-settings-panel-templates" role="tabpanel" aria-labelledby="influencer-settings-tab-templates" className={`panel space-y-4 ${activeTab === "templates" ? "" : "hidden"}`}>
         <h2 className="font-semibold">Preferred templates</h2>
         <p className="text-sm text-muted">
           Pick the templates this influencer may use — quote/image, carousel, video, motion and
@@ -372,7 +384,7 @@ export function InfluencerEditor({
           {busy === "Templates" ? "Saving…" : "Save templates"}
         </button>
       </section>
-      <section className={`panel space-y-4 ${activeTab === "captions" ? "" : "hidden"}`}>
+      <section id="influencer-settings-panel-captions" role="tabpanel" aria-labelledby="influencer-settings-tab-captions" className={`panel space-y-4 ${activeTab === "captions" ? "" : "hidden"}`}>
         <h2 className="font-semibold">Caption styles</h2>
         <p className="text-sm text-muted">
           The AI picks each video template&apos;s caption font, colours and stroke by default. Change
@@ -380,7 +392,7 @@ export function InfluencerEditor({
         </p>
         <CaptionStylesPanel influencerId={influencerId} />
       </section>
-      <section className={`panel space-y-4 ${activeTab === "schedule" ? "" : "hidden"}`}>
+      <section id="influencer-settings-panel-schedule" role="tabpanel" aria-labelledby="influencer-settings-tab-schedule" className={`panel space-y-4 ${activeTab === "schedule" ? "" : "hidden"}`}>
         <h2 className="font-semibold">Schedule &amp; topics</h2>
         <label className="block text-sm">
           Posts per day
@@ -399,15 +411,15 @@ export function InfluencerEditor({
             disabled={busy !== ""}
             onClick={() => void run("Ingest", () => apiPostJson(`/influencers/${influencerId}/ingest`, {}))}
           >
-            {busy === "Ingest" ? "Ingesting…" : "Ingest RSS topics now"}
+            {busy === "Ingest" ? "Fetching…" : "Fetch topics from feeds now"}
           </button>
         </div>
       </section>
-      <section className={`panel space-y-4 ${activeTab === "screenshot" ? "" : "hidden"}`}>
+      <section id="influencer-settings-panel-screenshot" role="tabpanel" aria-labelledby="influencer-settings-tab-screenshot" className={`panel space-y-4 ${activeTab === "screenshot" ? "" : "hidden"}`}>
         <h2 className="font-semibold">Screenshot post</h2>
         <p className="text-sm text-muted">
           Snapshot a post or a comment from a public URL and repost it with your own caption. The
-          caption is judge-scored first — a failing caption is held and nothing is captured. The
+          caption passes a quality check first — a failing caption is held and nothing is captured. The
           snapshot goes only to channels that accept image posts or stories.
         </p>
         <label className="block text-sm">

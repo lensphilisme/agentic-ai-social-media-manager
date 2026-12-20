@@ -6,6 +6,7 @@ import { SectionTabs } from "@/components/SectionTabs";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { AiSettingsPanel } from "@/components/AiSettingsPanel";
 import { BackupPanel } from "@/components/BackupPanel";
+import { ApiKeysPanel } from "@/components/ApiKeysPanel";
 import { apiDeleteJson, apiGetJson, apiPatchJson, apiPostJson, clearSessionCache } from "@/lib/api";
 
 type Settings = {
@@ -30,15 +31,9 @@ async function loadAccount() {
 }
 
 function displayError(error: unknown) {
-  if (!(error instanceof Error)) return "The request failed. Try again.";
-  const start = error.message.indexOf("{");
-  if (start >= 0) {
-    try {
-      const body: { detail?: unknown } = JSON.parse(error.message.slice(start));
-      if (typeof body.detail === "string") return body.detail;
-    } catch { /* Fall back to a short error. */ }
-  }
-  return "The request failed. Check your inputs and try again.";
+  // Api helpers throw plain language; show it instead of a generic line.
+  if (error instanceof Error && error.message.trim()) return error.message;
+  return "That could not be completed. Check your inputs and try again.";
 }
 
 function dateLabel(value: string, timeZone: string) {
@@ -181,6 +176,7 @@ export default function AccountPage() {
          action below is unchanged. */
       <SectionTabs
         keepMounted
+        urlTabParam="tab"
         defaultTab="profile"
         tabs={[
           {
@@ -218,10 +214,19 @@ export default function AccountPage() {
           },
           {
             id: "ai",
-            label: "AI provider",
+            label: "AI writing",
             content: (
         <div className="grid items-start gap-4 lg:grid-cols-2">
           <AiSettingsPanel />
+        </div>
+            ),
+          },
+          {
+            id: "api-keys",
+            label: "API keys",
+            content: (
+        <div className="grid items-start gap-4 lg:grid-cols-2">
+          <ApiKeysPanel />
         </div>
             ),
           },
@@ -275,7 +280,7 @@ export default function AccountPage() {
       </section>
       <section className={card} aria-labelledby="security-heading">
         <h2 id="security-heading" className="text-lg font-semibold">Recent security activity</h2>
-        {data.events.length ? <ul className="divide-y divide-stroke">{data.events.slice(0, 12).map(event => <li key={event.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm"><span className="capitalize">{event.event_type.replaceAll("_", " ")}</span><time className="text-muted" dateTime={event.created_at}>{dateLabel(event.created_at, data.settings.timezone)}</time></li>)}</ul> : <p className="text-sm text-muted">No security events yet.</p>}
+        {data.events.length ? <ul className="divide-y divide-stroke">{data.events.slice(0, 12).map(event => <li key={event.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm"><span className="capitalize">{event.event_type.replaceAll("_", " ")}</span><time className="text-muted" dateTime={event.created_at}>{dateLabel(event.created_at, data.settings.timezone)}</time></li>)}</ul> : <p className="text-sm text-muted">No security events yet. Sign-ins and account changes will be listed here.</p>}
       </section>
         </div>
             ),

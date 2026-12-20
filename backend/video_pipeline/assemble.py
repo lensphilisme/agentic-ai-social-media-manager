@@ -118,7 +118,7 @@ def _mux_narration_over_visual(
     ]
     # Try a video stream copy first (no quality loss); fall back to a
     # re-encode when the visual's codec cannot live in an MP4 container.
-    for video_args in (["-c:v", "copy"], ["-c:v", "libx264", "-pix_fmt", "yuv420p"]):
+    for video_args in (["-c:v", "copy"], ["-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]):
         result = subprocess.run(
             base_cmd + video_args + [str(out_path)],
             capture_output=True, text=True, timeout=600,
@@ -239,15 +239,34 @@ def assemble_finished_video(
     )
 
     # 4. Burn-in — the template's own caption style (+ secondary system).
-    final_path = burn_in(
-        with_audio, transcript, out / "video.mp4",
-        style=CaptionStyle(
-            template_key=video_tpl.pipeline.caption_template,
-            secondary_template_key=video_tpl.pipeline.secondary_caption_template,
-            captions_mode=captions_mode,
-            caption_override=caption_override,
-        ),
+    # Wave 6: burn_in gates caption readability (egregious refuses,
+    # warn recorded in the .caption_style.json sidecar); the same cues
+    # go to the judge below so its readability check actually runs.
+    caption_style = CaptionStyle(
+        template_key=video_tpl.pipeline.caption_template,
+        secondary_template_key=video_tpl.pipeline.secondary_caption_template,
+        captions_mode=captions_mode,
+        caption_override=caption_override,
     )
+    final_path = burn_in(
+        with_audio, transcript, out / "video.mp4", style=caption_style)
+    caption_readability = None
+    caption_cues = None
+    caption_fg, caption_bg = "#FFFFFF", "#000000"
+    if captions_mode != "none":
+        from backend.captions.burn import (
+            _transcript_words, caption_cues_for_words)
+        _tpl = caption_style.resolve_template()
+        caption_cues = caption_cues_for_words(
+            _transcript_words(transcript), _tpl)
+        caption_fg = _tpl.primary
+        caption_bg = _tpl.box_colour if _tpl.boxed else _tpl.outline
+    _sidecar = final_path.with_suffix(".caption_style.json")
+    if _sidecar.exists():
+        import json as _json
+        caption_readability = _json.loads(
+            _sidecar.read_text(encoding="utf-8")).get(
+                "caption_readability")
     ass_path = final_path.with_suffix(".ass")
     style_path = final_path.with_suffix(".caption_style.json")
 
@@ -270,6 +289,9 @@ def assemble_finished_video(
                 transcript=transcript,
                 captions_mode=captions_mode,
                 visual_qa=visual_qa,
+                caption_cues=caption_cues,
+                caption_fg=caption_fg,
+                caption_bg=caption_bg,
             )
         except Exception as exc:  # record-only: never fail the render
             judge_error = f"{type(exc).__name__}: {exc}"
@@ -299,6 +321,7 @@ def assemble_finished_video(
         "mux_detail": mux_detail,
         "judge": judge,
         "judge_error": judge_error,
+        "caption_readability": caption_readability,
         "visual_qa": visual_qa,
         "visual_layer": bool(visual_qa.get("visual_layer")),
         "source_visual_qa": source_visual_qa,

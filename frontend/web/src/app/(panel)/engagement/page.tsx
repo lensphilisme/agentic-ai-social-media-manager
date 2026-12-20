@@ -54,17 +54,49 @@ export default async function EngagementPage({ searchParams }: { searchParams: P
       .map((l) => l.trim())
       .filter(Boolean);
     if (!targetUrls.length) redirect("/engagement?tab=bulk&error=" + encodeURIComponent("Enter at least one target URL."));
-    try { await apiPostJson("/engagement/tasks/bulk-schedule", {
-      user_id: userId,
-      agent_id: agentId,
-      platform: "facebook",
-      action_type: "follow",
-      target_urls: targetUrls,
-      interval_minutes: intervalMinutes,
-      priority: [0, 1, 2, 3].includes(priority) ? priority : 1,
-    }); } catch (e) { redirect("/engagement?tab=bulk&error=" + encodeURIComponent(e instanceof Error ? e.message : "Could not schedule those tasks.")); }
-    revalidatePath("/engagement");
-    redirect("/engagement?tab=queue&notice=" + encodeURIComponent(`Scheduled ${targetUrls.length} task(s).`));
+    // The backend caps target_urls at 100 per request, so send sequential
+    // batches of at most 100 and aggregate the created count. Later
+    // batches start where the earlier ones left off (first batch's
+    // start_at + offset * interval) so the spacing stays continuous
+    // across the whole list instead of restarting at "now" per batch.
+    const BATCH_SIZE = 100;
+    let created = 0;
+    let firstStartMs: number | null = null;
+    let failure = "";
+    for (let offset = 0; offset < targetUrls.length; offset += BATCH_SIZE) {
+      const batch = targetUrls.slice(offset, offset + BATCH_SIZE);
+      try {
+        const out = await apiPostJson<{ created?: number; start_at?: string }>("/engagement/tasks/bulk-schedule", {
+          user_id: userId,
+          agent_id: agentId,
+          platform: "facebook",
+          action_type: "follow",
+          target_urls: batch,
+          interval_minutes: intervalMinutes,
+          priority: [0, 1, 2, 3].includes(priority) ? priority : 1,
+          ...(firstStartMs !== null && Number.isFinite(intervalMinutes)
+            ? { start_at: new Date(firstStartMs + offset * intervalMinutes * 60_000).toISOString() }
+            : {}),
+        });
+        created += typeof out?.created === "number" ? out.created : batch.length;
+        if (firstStartMs === null && out?.start_at) {
+          const parsed = Date.parse(out.start_at);
+          if (!Number.isNaN(parsed)) firstStartMs = parsed;
+        }
+      } catch (e) {
+        failure = e instanceof Error ? e.message : "Could not schedule those tasks.";
+        break;
+      }
+    }
+    if (created > 0) revalidatePath("/engagement");
+    if (failure || created < targetUrls.length) {
+      const remaining = targetUrls.length - created;
+      const message = `Scheduled ${created} of ${targetUrls.length} task(s). ` +
+        `The remaining ${remaining} were not confirmed as scheduled${failure ? `: ${failure}` : "."} ` +
+        "Check the queue, then resubmit only the URL(s) that are missing so nothing is scheduled twice.";
+      redirect(`/engagement?tab=${created > 0 ? "queue" : "bulk"}&error=` + encodeURIComponent(message));
+    }
+    redirect("/engagement?tab=queue&notice=" + encodeURIComponent(`Scheduled ${created} task(s).`));
   }
 
   // One walkthrough per tab. Queue is a client component (priority

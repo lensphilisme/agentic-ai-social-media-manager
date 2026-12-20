@@ -4,6 +4,7 @@ import path from "node:path";
 import React from "react";
 import satori from "satori";
 import sharp from "sharp";
+import { gatewayHeaders } from "@/lib/gateway";
 
 /**
  * Template renderer — Satori (MPL-2.0) + Sharp.
@@ -639,11 +640,61 @@ const ELEMENTS: Record<string, (body: Record<string, unknown>, template: string)
 };
 
 export async function POST(request: NextRequest) {
+  // Authenticated render service, not a public image host: satori+sharp
+  // is real CPU per call, so require the signed-in session (verified
+  // against the backend, same gateway signing as the API proxy) and
+  // reject cross-site posts before doing any work.
+  const origin = request.headers.get("origin");
+  let sameHost = !origin;
+  if (origin) {
+    try {
+      const source = new URL(origin);
+      sameHost = ["http:", "https:"].includes(source.protocol)
+        && source.host === request.headers.get("host")?.toLowerCase();
+    } catch { sameHost = false; }
+  }
+  if (request.headers.get("sec-fetch-site") === "cross-site" || !sameHost) {
+    return NextResponse.json({ error: "Origin is not allowed" }, { status: 403 });
+  }
+  const cookie = request.headers.get("cookie") || "";
+  const authorization = request.headers.get("authorization") || "";
+  if (!cookie.includes("agentic_session=") && !authorization.startsWith("Bearer ")) {
+    return NextResponse.json({ error: "Sign in required" }, { status: 401 });
+  }
+  const publicBase = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+  const base = process.env.API_BASE_URL
+    || (/^https?:\/\//.test(publicBase) ? publicBase : "http://localhost:8000");
+  try {
+    const me = await fetch(`${base.replace(/\/$/, "")}/auth/me`, {
+      headers: { cookie, authorization, ...gatewayHeaders("GET", "/auth/me") },
+      cache: "no-store",
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!me.ok) {
+      return NextResponse.json({ error: "Sign in required" }, { status: 401 });
+    }
+  } catch {
+    return NextResponse.json({ error: "Could not verify the session" }, { status: 503 });
+  }
+  const length = Number(request.headers.get("content-length") || 0);
+  if (length > 64 * 1024) {
+    return NextResponse.json({ error: "Payload too large" }, { status: 413 });
+  }
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+  // Auxiliary fields (body/subtext/display_name/...) reach the element
+  // tree too: cap every string so one field cannot force a huge render.
+  for (const value of Object.values(body)) {
+    if (typeof value === "string" && value.length > 2000) {
+      return NextResponse.json({ error: "A field exceeds 2000 characters" }, { status: 400 });
+    }
   }
   const rawTemplate = String(body.template ?? "");
   const template = ALIASES[rawTemplate] ?? rawTemplate;

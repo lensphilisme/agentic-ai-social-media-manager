@@ -52,7 +52,7 @@ def publish_comment_reply(*, db: Session, agent: Agent, page: Page, post: Post, 
     if not claimed:
         db.rollback()
         return False
-    attempt = AgentActionLog(agent_id=agent.id, action_type="reply_attempt", target_id=comment.comment_id)
+    attempt = AgentActionLog(agent_id=agent.id, action_type="reply_attempt", target_id=comment.comment_id, detail={"actor": f"agent:{agent.id}"})
     db.add(attempt)
     durable = ReplyAttempt(user_id=agent.user_id, comment_id=comment.id)
     db.add(durable)

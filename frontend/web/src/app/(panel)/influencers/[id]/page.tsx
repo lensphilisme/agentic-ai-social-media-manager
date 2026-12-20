@@ -85,12 +85,12 @@ export default async function InfluencerDetailPage({ params }: { params: Promise
           <section className="panel space-y-4">
             <h2 className="font-semibold">Recent runs</h2>
             {!runs.items.length ? (
-              <p className="text-sm text-muted">No orchestrator runs yet. Run a cycle from the Agents page or the API.</p>
+              <p className="text-sm text-muted">No automatic runs yet. Once this influencer is active, each run — what it drafted, checked, and posted — will be listed here.</p>
             ) : (
               <ul className="space-y-2 text-sm">
                 {runs.items.map((r) => (
                   <li key={r.id} className="flex flex-wrap justify-between gap-2">
-                    <span className="break-all">{r.thread_id}</span>
+                    <span>Automatic run</span>
                     <span>
                       {r.status}
                       {r.judge_score !== null && r.judge_score !== undefined ? ` · judge ${r.judge_score}` : ""}
@@ -103,9 +103,9 @@ export default async function InfluencerDetailPage({ params }: { params: Promise
         }
         assets={
           <section className="panel space-y-4">
-            <h2 className="font-semibold">Adapted assets</h2>
+            <h2 className="font-semibold">Versions by channel</h2>
             {!assets.items.length ? (
-              <p className="text-sm text-muted">No per-channel assets yet — they appear after a run adapts a draft.</p>
+              <p className="text-sm text-muted">Nothing here yet. After a run, the version prepared for each channel (Facebook post, Instagram caption, story, and so on) will show here.</p>
             ) : (
               <ul className="space-y-3 text-sm">
                 {assets.items.map((a) => (

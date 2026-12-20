@@ -260,7 +260,7 @@ function AutoReplyRulesPanel({ agents, zone }: { agents: AgentRow[]; zone: strin
       <p className="text-sm text-muted">
         When rules are off, AI drafts wait here for your approval — nothing sends by itself.
         Turning rules on still requires the agent&apos;s auto-reply switch, the confidence
-        threshold, and the safety self-judge. Spam and criticism are never auto-replied.
+        threshold, and a safety check. Spam and criticism are never auto-replied.
       </p>
       <label className="block text-sm">Agent
         <select className="field mt-1" value={effectiveAgentId} onChange={(e) => setAgentId(Number(e.target.value))}>
@@ -438,18 +438,67 @@ export function CommentsClient({ zone, initialStatus }: { zone: string; initialS
     setBulkBusy(true);
     setBulkNotice("");
     try {
+      // Backend caps: suggest-batch takes at most 25 comment_ids,
+      // bulk approve/ignore at most 50. Send sequential batches at
+      // those caps and aggregate; a batch that throws stops the rest
+      // and the notice says exactly what landed vs. what was not
+      // confirmed, never a blanket success.
       if (action === "suggest") {
-        const out = await apiPostJson<{ results: unknown[] }>("/comments/suggest-batch",
-          { comment_ids: ids.slice(0, 25), regenerate: false });
-        setBulkNotice("Drafts ready for " + out.results.length + " comment(s)" + (ids.length > 25 ? " (first 25 selected)" : "") + ". Review each before sending.");
-      } else {
-        const out = await apiPostJson<{ sent: number; ignored: number; failed: number; results: { comment_id: number; ok: boolean; detail: string }[] }>(
-          "/comments/bulk", { comment_ids: ids, action });
-        const failures = out.results.filter((r) => !r.ok)
-          .map((r) => "#" + r.comment_id + ": " + r.detail).join(" · ");
+        let drafted = 0;
+        let processed = 0;
+        let batchError = "";
+        for (let offset = 0; offset < ids.length; offset += 25) {
+          const batch = ids.slice(offset, offset + 25);
+          try {
+            const out = await apiPostJson<{ results: unknown[] }>("/comments/suggest-batch",
+              { comment_ids: batch, regenerate: false });
+            drafted += out.results.length;
+            processed += batch.length;
+          } catch (cause) {
+            batchError = cause instanceof Error ? cause.message : "Bulk action failed.";
+            break;
+          }
+        }
+        const unconfirmed = ids.length - processed;
         setBulkNotice(
-          (action === "approve" ? out.sent + " sent" : out.ignored + " ignored") +
-          (out.failed ? ", " + out.failed + " failed — " + failures : "") + ".");
+          "Drafts ready for " + drafted + " of " + ids.length + " selected comment(s)" +
+          (unconfirmed
+            ? ". " + unconfirmed + " were not confirmed because a batch failed: " + batchError +
+              " Check the refreshed inbox before retrying the rest"
+            : "") +
+          ". Review each draft before sending.");
+      } else {
+        let sent = 0;
+        let ignored = 0;
+        let failed = 0;
+        let processed = 0;
+        const failures: string[] = [];
+        let batchError = "";
+        for (let offset = 0; offset < ids.length; offset += 50) {
+          const batch = ids.slice(offset, offset + 50);
+          try {
+            const out = await apiPostJson<{ sent: number; ignored: number; failed: number; results: { comment_id: number; ok: boolean; detail: string }[] }>(
+              "/comments/bulk", { comment_ids: batch, action });
+            sent += out.sent;
+            ignored += out.ignored;
+            failed += out.failed;
+            processed += batch.length;
+            failures.push(...out.results.filter((r) => !r.ok)
+              .map((r) => "#" + r.comment_id + ": " + r.detail));
+          } catch (cause) {
+            batchError = cause instanceof Error ? cause.message : "Bulk action failed.";
+            break;
+          }
+        }
+        const unconfirmed = ids.length - processed;
+        setBulkNotice(
+          (action === "approve" ? sent + " sent" : ignored + " ignored") +
+          " of " + ids.length + " selected" +
+          (failed ? ", " + failed + " failed — " + failures.join(" · ") : "") +
+          (unconfirmed
+            ? ". " + unconfirmed + " were not confirmed because a batch failed: " + batchError +
+              " Check the refreshed inbox before retrying the rest"
+            : "") + ".");
       }
       await refresh();
     } catch (cause) {

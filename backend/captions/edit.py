@@ -294,7 +294,7 @@ def apply_cuts(input_path: str | Path, cuts: list[dict], output_path: str | Path
         "ffmpeg", "-y", "-i", str(src),
         "-filter_complex", fc,
         "-map", "[v]", "-map", "[a]",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23", "-movflags", "+faststart",
         "-c:a", "aac", "-b:a", "128k",
         str(out),
     ]

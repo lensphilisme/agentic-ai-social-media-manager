@@ -158,3 +158,22 @@ class CaptionStyle(BaseModel):
             except Exception:
                 template_key = "hormozi_observed"
         return cls(template_key=template_key)
+
+    @classmethod
+    def for_agent(cls, db, agent) -> "CaptionStyle":
+        """Style for one agent: an applied A/B caption winner wins.
+
+        Wave 5 auto-apply stores the winning caption template on the
+        agent (``guardrails["caption_template_key"]``); that explicit
+        measured choice outranks the niche pacing default. Without
+        one, this is exactly :meth:`for_niche`.
+        """
+        try:
+            from backend.wave5_features import agent_caption_template_key
+
+            key = agent_caption_template_key(agent)
+        except Exception:
+            key = None
+        if key:
+            return cls(template_key=key)
+        return cls.for_niche(db, getattr(agent, "niche", None))

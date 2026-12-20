@@ -53,7 +53,7 @@ export default async function DashboardPage() {
         }
       />
 
-      {!data ? <div role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-4 text-sm text-danger">Dashboard data could not be loaded. Check the API connection and refresh; the displayed zeros are not confirmed totals.</div> : null}
+      {!data ? <div role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-4 text-sm text-danger">Dashboard data could not be loaded. Check your connection and refresh — until then, treat the numbers below as unknown, not zero.</div> : null}
 
       <OnboardingChecklist />
 
@@ -75,7 +75,7 @@ export default async function DashboardPage() {
         <StatCard
           label="Active agents"
           value={data?.active_agents ?? "-"}
-          note="“Run all agents” triggers a full cycle immediately"
+          note="“Run all agents” starts every active agent right away"
           accent="mint"
         />
         <StatCard
@@ -97,20 +97,20 @@ export default async function DashboardPage() {
           <MetricLineChart title={data?.followers_series?.length ? "Page followers" : "Page likes"} points={data?.followers_series?.length ? data.followers_series.map(point => ({ x: point.day, y: point.followers_count })) : followerPoints} emptyText={pagesConnected === 0 ? "Connect a Facebook Page to start tracking follower growth here." : undefined} emptyHref={pagesConnected === 0 ? "/pages/connect" : undefined} emptyLabel={pagesConnected === 0 ? "Connect a Page" : undefined} />
         </div>
         <div className="rounded-2xl border border-stroke bg-surface p-5">
-          <div className="text-sm text-muted">System Pulse</div>
+          <div className="text-sm text-muted">How it runs</div>
           <div className="mt-3 space-y-3 text-sm text-foreground/70">
             <div className="rounded-xl border border-stroke bg-inset p-3">
-              Scheduler: creates scheduled posts and publishes due ones.
+              Scheduler: prepares upcoming posts and publishes each one when its time comes.
             </div>
             <div className="rounded-xl border border-stroke bg-inset p-3">
-              Comment Intelligence: fetch, classify, reply (every 2 minutes).
+              Comments: new comments are collected and sorted every 2 minutes, and answered when auto-reply is on.
             </div>
             <div className="rounded-xl border border-stroke bg-inset p-3">
-              Engagement Engine: autolike, like comments, internal pin.
+              Engagement: likes and pins that help good comments get seen.
             </div>
           </div>
           <div className="mt-4 text-xs text-muted">
-            If follower growth is empty, refresh analytics and make sure a Facebook Page is connected.
+            No follower numbers yet? Connect a Facebook Page, publish a few posts, then refresh the numbers.
           </div>
         </div>
       </section>

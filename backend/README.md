@@ -4,7 +4,7 @@ The API, background workers, and Next.js dashboard share PostgreSQL, Redis, and 
 
 ## Configure and start with Docker
 
-1. Prepare private deployment settings as described in [Deployment](../docs/DEPLOYMENT.md). Configure your AI provider keys, a shared gateway secret, and a persistent Fernet key in `TOKEN_ENCRYPTION_KEY`. Keep the encryption key across restarts and back it up securely.
+1. Prepare private deployment settings as described in [Deployment](../docs/DEPLOYMENT.md). For day-to-day production operations (deploy/rollback, env vars, health checks, troubleshooting), see the [Operator Runbook](../docs/OPERATOR_RUNBOOK.md). Configure your AI provider keys, a shared gateway secret, and a persistent Fernet key in `TOKEN_ENCRYPTION_KEY`. Keep the encryption key across restarts and back it up securely.
 2. Set `POSTGRES_PASSWORD` for a new deployment. If the password contains URI-reserved characters, configure an encoded database connection URL in Compose. Updating this setting does not change the password inside an existing PostgreSQL volume.
 3. Run `docker compose up --build -d`. Compose first waits for PostgreSQL and Redis, then runs the one-shot `migrate` service. The API and workers start only after migrations succeed. API/worker images receive `.env` at runtime; credentials are excluded from build context.
 4. Create the owner account: `docker compose exec backend python -m backend.security.manage_user --email owner@example.com`. Enter a strong password at the prompt. There is no default demo password.

@@ -6,7 +6,8 @@ from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 from backend.errors import safe_error_message
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 
 from backend.captions.ass_templates import list_templates
 from backend.captions.models import CaptionStyle
@@ -14,20 +15,21 @@ from backend.captions.service import MAX_DOWNLOAD_BYTES, start_transcription
 from backend.db.session import SessionLocal
 from backend.models.caption_job import CaptionJob
 from backend.security.auth import require_admin, require_user
+from backend.security.roles import effective_owner_id
 from backend.security.quotas import check_generation_concurrency, reserve_generation
 from backend.workers.caption_tasks import burn_in_task, transcribe_task
 
 router = APIRouter()
 
 
-class TranscribeRequest(BaseModel):
+class TranscribeRequest(StrictBaseModel):
     source_path: str | None = None
     media_url: str | None = None
     agent_id: int | None = None
     model: str | None = None
 
 
-class BurnInRequest(BaseModel):
+class BurnInRequest(StrictBaseModel):
     style: CaptionStyle | None = None
 
 
@@ -91,23 +93,28 @@ def _reserve_caption_work(user_id: int) -> None:
 @router.post("/transcribe")
 def transcribe(payload: TranscribeRequest, request: Request) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     if payload.agent_id is not None:
         with SessionLocal() as db:
             from backend.models.agent import Agent
 
             agent = db.get(Agent, payload.agent_id)
-            if not agent or agent.user_id != user.id:
+            if not agent or agent.user_id != owner_id:
                 raise HTTPException(status_code=404, detail="Agent not found")
-    _reserve_caption_work(user.id)
+    _reserve_caption_work(owner_id)
     try:
         job = start_transcription(
-            user_id=user.id,
+            user_id=owner_id,
             agent_id=payload.agent_id,
             source_path=payload.source_path,
             media_url=payload.media_url,
             model=payload.model,
         )
     except (ValueError, FileNotFoundError) as exc:
+        # Job never started: refund the reserved daily quota.
+        from backend.security.quotas import refund_generation
+
+        refund_generation(owner_id, "text")
         raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     transcribe_task.delay(job.id)  # eager in local dev, queued in production
     return {"job_id": job.id, "status": _reload(job.id).status}
@@ -116,15 +123,22 @@ def transcribe(payload: TranscribeRequest, request: Request) -> dict:
 @router.post("/upload")
 async def upload(request: Request, file: UploadFile = File(...)) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Uploaded file exceeds the 16 MB cap")
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
-    _reserve_caption_work(user.id)
-    job = start_transcription(
-        user_id=user.id, file_bytes=data, filename=file.filename or "upload.mp4"
-    )
+    _reserve_caption_work(owner_id)
+    try:
+        job = start_transcription(
+            user_id=owner_id, file_bytes=data, filename=file.filename or "upload.mp4"
+        )
+    except Exception:
+        from backend.security.quotas import refund_generation
+
+        refund_generation(owner_id, "text")
+        raise
     transcribe_task.delay(job.id)
     return {"job_id": job.id, "status": _reload(job.id).status}
 
@@ -132,10 +146,11 @@ async def upload(request: Request, file: UploadFile = File(...)) -> dict:
 @router.get("")
 def list_jobs(request: Request) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     with SessionLocal() as db:
         jobs = (
             db.query(CaptionJob)
-            .filter(CaptionJob.user_id == user.id)
+            .filter(CaptionJob.user_id == owner_id)
             .order_by(CaptionJob.id.desc())
             .limit(100)
             .all()
@@ -151,6 +166,7 @@ def list_jobs(request: Request) -> dict:
 def list_caption_templates(request: Request) -> dict:
     """List the 10 ASS caption templates (P0 + P5) with their params."""
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     return {"templates": list_templates()}
 
 
@@ -158,11 +174,11 @@ def list_caption_templates(request: Request) -> dict:
 # Caption style editor (user, 2026-11-30) — fonts + live preview.
 # ---------------------------------------------------------------------------
 
-class AddFontRequest(BaseModel):
+class AddFontRequest(StrictBaseModel):
     name: str = Field(..., min_length=1, description="Google Font family name, e.g. 'Bebas Neue'")
 
 
-class StylePreviewRequest(BaseModel):
+class StylePreviewRequest(StrictBaseModel):
     caption_template: str | None = None
     video_template: str | None = None
     override: dict | None = None
@@ -260,7 +276,7 @@ def preview_caption_style(payload: StylePreviewRequest, request: Request) -> Res
 MAX_CAPTION_PRESETS = 100
 
 
-class CaptionPresetRequest(BaseModel):
+class CaptionPresetRequest(StrictBaseModel):
     name: str = Field(..., min_length=1, max_length=80)
     override: dict
 
@@ -279,12 +295,13 @@ def _preset_payload(preset) -> dict:
 def list_caption_presets(request: Request) -> dict:
     """The signed-in user's saved caption style presets, newest first."""
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     from backend.models.user_workspace import CaptionStylePreset
 
     with SessionLocal() as db:
         rows = (
             db.query(CaptionStylePreset)
-            .filter(CaptionStylePreset.user_id == user.id)
+            .filter(CaptionStylePreset.user_id == owner_id)
             .order_by(CaptionStylePreset.id.desc())
             .limit(MAX_CAPTION_PRESETS)
             .all()
@@ -296,6 +313,7 @@ def list_caption_presets(request: Request) -> dict:
 def create_caption_preset(payload: CaptionPresetRequest, request: Request) -> dict:
     """Save the editor's current look under a name (409 on a duplicate)."""
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     from backend.captions.style_override import CaptionStyleOverride
     from backend.models.user_workspace import CaptionStylePreset
 
@@ -326,7 +344,7 @@ def create_caption_preset(payload: CaptionPresetRequest, request: Request) -> di
     with SessionLocal() as db:
         existing = (
             db.query(CaptionStylePreset)
-            .filter(CaptionStylePreset.user_id == user.id)
+            .filter(CaptionStylePreset.user_id == owner_id)
             .all()
         )
         if any(p.name.strip().lower() == name.lower() for p in existing):
@@ -337,7 +355,7 @@ def create_caption_preset(payload: CaptionPresetRequest, request: Request) -> di
             raise HTTPException(
                 status_code=400,
                 detail=f"You already have {MAX_CAPTION_PRESETS} caption presets. Delete one first.")
-        preset = CaptionStylePreset(user_id=user.id, name=name, override=stored)
+        preset = CaptionStylePreset(user_id=owner_id, name=name, override=stored)
         db.add(preset)
         db.commit()
         db.refresh(preset)
@@ -348,13 +366,14 @@ def create_caption_preset(payload: CaptionPresetRequest, request: Request) -> di
 def delete_caption_preset(preset_id: int, request: Request) -> dict:
     """Delete one of the signed-in user's presets (404 for anyone else's)."""
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     from backend.models.user_workspace import CaptionStylePreset
 
     with SessionLocal() as db:
         preset = (
             db.query(CaptionStylePreset)
             .filter(CaptionStylePreset.id == preset_id,
-                    CaptionStylePreset.user_id == user.id)
+                    CaptionStylePreset.user_id == owner_id)
             .first()
         )
         if preset is None:
@@ -367,18 +386,20 @@ def delete_caption_preset(preset_id: int, request: Request) -> dict:
 @router.get("/{job_id}")
 def get_job(job_id: int, request: Request) -> dict:
     user = require_user(request)
-    return _job_payload(_owned_job(job_id, user.id))
+    owner_id = effective_owner_id(request, user.id)
+    return _job_payload(_owned_job(job_id, owner_id))
 
 
 @router.post("/{job_id}/burn-in")
 def burn_in(job_id: int, payload: BurnInRequest, request: Request) -> dict:
     user = require_user(request)
-    job = _owned_job(job_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    job = _owned_job(job_id, owner_id)
     if job.status != "done":
         raise HTTPException(
             status_code=409, detail=f"Caption job is not transcribed yet (status={job.status})"
         )
-    _reserve_caption_work(user.id)
+    _reserve_caption_work(owner_id)
     style = (payload.style or CaptionStyle()).model_dump()
     burn_in_task.delay(job.id, style)
     reloaded = _reload(job.id)

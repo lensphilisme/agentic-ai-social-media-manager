@@ -3,7 +3,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
@@ -43,7 +44,7 @@ router = APIRouter()
 EDITABLE = ['pending', 'review', 'failed']
 
 
-class ReplyDraftRequest(BaseModel):
+class ReplyDraftRequest(StrictBaseModel):
     suggested_reply: str = Field(max_length=5000)
 
 
@@ -219,7 +220,14 @@ def suggest_reply(comment_internal_id: int, db: Session = Depends(get_db)) -> Su
         spec=spec,
         max_chars=280,
     )
-    res = engine.generate(agent=agent, req=req)
+    try:
+        res = engine.generate(agent=agent, req=req)
+    except RuntimeError as exc:
+        # No AI provider configured (or provider misconfigured): a
+        # clean, actionable 400 like /content/generate, not a 500.
+        from backend.errors import safe_error_message
+        raise HTTPException(status_code=400, detail=safe_error_message(
+            exc, "That request could not be completed. Check the details and try again.")) from exc
     out = res.output or {}
     reply = str(out.get("reply") or "").strip()
     # Replies should not include hashtags; strip them if the model adds any.

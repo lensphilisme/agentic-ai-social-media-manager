@@ -7,6 +7,7 @@ never automatically retried, since Facebook has no general idempotency key.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 import anyio
@@ -28,6 +29,42 @@ logger = logging.getLogger(__name__)
 class InstagramRetryConflict(Exception):
     """Retry is not allowed for this post right now (HTTP 409)."""
 
+
+
+def _is_transient_db_error(exc: BaseException) -> bool:
+    """Deadlock / serialization / SQLite-locked: safe to retry a CAS.
+
+    Only used BEFORE any external send, where re-running the same
+    conditional UPDATE cannot double-post. Never retry a commit that
+    records an external send: ambiguity there stays 'uncertain'.
+    """
+    orig = getattr(exc, "orig", None)
+    pgcode = getattr(orig, "pgcode", None) or getattr(exc, "pgcode", None)
+    if pgcode in {"40P01", "40001", "55P03"}:
+        return True
+    text = f"{type(exc).__name__}: {exc}".lower()
+    return ("deadlock" in text or "could not serialize" in text
+            or "database is locked" in text or "database table is locked" in text)
+
+
+def _cas_update(db, make_query, values, *, retries: int = 5) -> int:
+    """Run a conditional UPDATE + commit, retrying transient DB errors.
+
+    ``make_query`` is re-called per attempt (a rolled-back session
+    cannot reuse the old query state safely).
+    """
+    for attempt in range(retries + 1):
+        try:
+            changed = make_query().update(values, synchronize_session=False)
+            db.commit()
+            return int(changed or 0)
+        except Exception as exc:
+            db.rollback()
+            if attempt >= retries or not _is_transient_db_error(exc):
+                raise
+            logger.warning("publishing CAS hit transient DB error; retrying (%d)", attempt + 1)
+            time.sleep(min(1.6, 0.1 * (2 ** attempt)))  # ride out lock contention under load
+    return 0  # pragma: no cover
 
 
 def caption_only_video_reason(media_url: str) -> str | None:
@@ -92,7 +129,8 @@ def caption_only_video_reason(media_url: str) -> str | None:
 
 
 def crosspost_instagram_feed(db, post: Post, agent: Agent, page: Page,
-                             media_urls: list[str]) -> dict:
+                             media_urls: list[str],
+                             actor: str | int | None = None) -> dict:
     """Publish one feed post to the Page's linked Instagram account.
 
     Shared by the first publish and the manual retry so both persist the
@@ -110,16 +148,22 @@ def crosspost_instagram_feed(db, post: Post, agent: Agent, page: Page,
         logger.exception("Instagram cross-post failed for post %s", post.id)
         error = safe_error_message(exc, "Instagram could not accept the post. Try again.")
         post.instagram_status = "failed"
-        db.add(AgentActionLog(agent_id=agent.id, action_type="publish_instagram_failed",
-                              target_id=str(post.id),
-                              detail={"error": error}))
+        db.add(AgentActionLog(
+            agent_id=agent.id, action_type="publish_instagram_failed",
+            target_id=str(post.id),
+            detail={"error": error,
+                    "actor": actor if actor is not None
+                    else f"agent:{agent.id}"}))
         db.commit()
         return {"ok": False, "error": error}
     post.instagram_media_id = str(ig_result["id"])
     post.instagram_status = "published"
     post.instagram_caption_truncated = bool(ig_result.get("caption_truncated"))
-    db.add(AgentActionLog(agent_id=agent.id, action_type="publish_instagram",
-                          target_id=str(ig_result["id"])))
+    db.add(AgentActionLog(
+        agent_id=agent.id, action_type="publish_instagram",
+        target_id=str(ig_result["id"]),
+        detail={"actor": actor if actor is not None
+                else f"agent:{agent.id}"}))
     db.commit()
     return {"ok": True, **ig_result}
 
@@ -149,7 +193,8 @@ def _notify_instagram_retry(db, *, user_id: int, post: Post, page: Page,
 
 
 def retry_instagram_crosspost(db, *, post_id: int, user_id: int,
-                              replacement_media_url: str | None = None) -> dict:
+                              replacement_media_url: str | None = None,
+                              actor_id: int | None = None) -> dict:
     """Re-run ONLY the Instagram half of a published post whose cross-post
     failed (e.g. PUBLIC_BASE_URL was unset for a video, now fixed).
 
@@ -182,17 +227,15 @@ def retry_instagram_crosspost(db, *, post_id: int, user_id: int,
     if agent is None or page is None or page.user_id != user_id:
         raise LookupError("Post not found")
     original_started_at = post.publish_started_at
-    claimed = db.query(Post).filter(
+    claimed = _cas_update(db, lambda: db.query(Post).filter(
         Post.id == post_id,
         or_(Post.instagram_status == "failed",
             (Post.instagram_status == "retrying")
             & ((Post.publish_started_at.is_(None))
                | (Post.publish_started_at < stale_before))),
-    ).update({Post.instagram_status: "retrying",
-              Post.publish_started_at: now,
-              Post.revision: Post.revision + 1},
-             synchronize_session=False)
-    db.commit()
+    ), {Post.instagram_status: "retrying",
+        Post.publish_started_at: now,
+        Post.revision: Post.revision + 1})
     if not claimed:
         raise InstagramRetryConflict(
             "An Instagram retry is already running for this post.")
@@ -252,7 +295,7 @@ def retry_instagram_crosspost(db, *, post_id: int, user_id: int,
             from backend.media_engine.models import MediaGenerateRequest
             asset = MediaGenerationEngine().generate(MediaGenerateRequest(
                 agent_id=agent.id, kind="twitter_style", text=post.content[:520],
-                template=agent.story_template, display_name=agent.name,
+                template=agent.story_template, display_name=(page.page_name or agent.name),
                 provider="render", size="1080x1350", return_b64=False))
             urls = [asset.url]
         except Exception:
@@ -280,7 +323,9 @@ def retry_instagram_crosspost(db, *, post_id: int, user_id: int,
     # URL per attempt (unpublished Page photo for images, fresh signed
     # PUBLIC_BASE_URL link for local videos), so a retry after fixing
     # PUBLIC_BASE_URL works without touching the stored post.
-    return finish(crosspost_instagram_feed(db, post, agent, page, urls))
+    return finish(crosspost_instagram_feed(
+        db, post, agent, page, urls,
+        actor=actor_id if actor_id is not None else user_id))
 
 
 def dispatch_post(post_id: int) -> bool:
@@ -309,42 +354,95 @@ def dispatch_due_posts(*, user_id: int | None = None) -> dict:
         )
         # An interrupted worker may have published externally. Flag for review,
         # rather than send the post again and risk a duplicate.
-        stale_ids = [p.id for p in all_posts.filter(Post.post_status == "publishing", Post.publish_started_at < now - timedelta(minutes=30)).all()]
-        if stale_ids:
-            db.query(Post).filter(Post.id.in_(stale_ids), Post.post_status == "publishing").update(
-                {Post.post_status: "uncertain", Post.error_message: "Publishing interrupted; check Facebook before retrying"}, synchronize_session=False
-            )
-            db.commit()
+        try:
+            stale_ids = [p.id for p in all_posts.filter(Post.post_status == "publishing", Post.publish_started_at < now - timedelta(minutes=30)).all()]
+            if stale_ids:
+                _cas_update(db, lambda: db.query(Post).filter(Post.id.in_(stale_ids), Post.post_status == "publishing"),
+                            {Post.post_status: "uncertain", Post.error_message: "Publishing interrupted; check Facebook before retrying"})
+        except Exception:
+            # A failed stale sweep (deadlock, slow DB) must not block due
+            # posts: stale 'publishing' rows are not in the due set anyway.
+            db.rollback()
+            logger.exception("stale publishing sweep failed; continuing with due posts")
         ids = [p.id for p in q.filter(Post.approved.is_(True), Post.platform_post_id.is_(None)).filter(
             or_(Post.post_status == "queued", (Post.post_status == "scheduled") & (Post.scheduled_time <= now))
         ).order_by(Post.scheduled_time.asc(), Post.id.asc()).limit(100).all()]
+        failed = 0
         for post_id in ids:
-            db.query(Post).filter(Post.id == post_id, Post.post_status == "scheduled", Post.approved.is_(True), Post.scheduled_time <= now, Post.platform_post_id.is_(None)).update(
-                {Post.post_status: "queued"}, synchronize_session=False
-            )
-            db.commit()
-            # Recheck after the conditional transition: an editor may have
-            # canceled or rescheduled this row after the initial due snapshot.
-            eligible = db.query(Post.id).filter(
-                Post.id == post_id, Post.post_status == "queued", Post.approved.is_(True),
-                Post.platform_post_id.is_(None),
-                or_(Post.scheduled_time.is_(None), Post.scheduled_time <= now),
-            ).first()
-            if eligible and dispatch_post(post_id):
-                enqueued += 1
-        return {"enqueued": enqueued}
+            try:
+                _cas_update(db, lambda pid=post_id: db.query(Post).filter(
+                    Post.id == pid, Post.post_status == "scheduled", Post.approved.is_(True),
+                    Post.scheduled_time <= now, Post.platform_post_id.is_(None)),
+                    {Post.post_status: "queued"})
+                # Recheck after the conditional transition: an editor may have
+                # canceled or rescheduled this row after the initial due snapshot.
+                eligible = db.query(Post.id).filter(
+                    Post.id == post_id, Post.post_status == "queued", Post.approved.is_(True),
+                    Post.platform_post_id.is_(None),
+                    or_(Post.scheduled_time.is_(None), Post.scheduled_time <= now),
+                ).first()
+                if eligible and dispatch_post(post_id):
+                    enqueued += 1
+            except Exception:
+                # One post's deadlock/DB error must not starve the rest
+                # of the due queue; it stays scheduled/queued for next tick.
+                db.rollback()
+                failed += 1
+                logger.exception("dispatch of due post %s failed; continuing", post_id)
+        return {"enqueued": enqueued, "failed": failed}
     finally:
         db.close()
 
+
+
+def _emit_post_outcome(post_id: int, result: dict) -> dict:
+    """Emit post.published / post.failed webhooks (Wave 8), return result.
+
+    Best-effort and deduped by stable event_id: never breaks publishing.
+    """
+    if result.get("skipped"):
+        return result
+    try:
+        with SessionLocal() as db:
+            post = db.get(Post, post_id)
+            if post is None:
+                return result
+            agent = db.get(Agent, post.agent_id)
+            page = db.get(Page, post.page_id)
+            if agent is None:
+                return result
+            data = {
+                "post_id": post.id, "agent_id": post.agent_id,
+                "agent_name": agent.name, "page_id": post.page_id,
+                "page_name": page.page_name if page else None,
+                "content_type": post.content_type,
+                "snippet": " ".join((post.content or "").split())[:200],
+                "platform_post_id": post.platform_post_id,
+                "status": post.post_status,
+                "error": post.error_message if post.post_status != "published" else None,
+            }
+            from backend.external_access import emit_event
+
+            if post.post_status == "published":
+                stamp = post.published_time.isoformat() if post.published_time else "unknown"
+                emit_event(db, user_id=agent.user_id, event_type="post.published",
+                           event_id=f"post.published:{post.id}:{stamp}", data=data)
+            elif post.post_status in {"failed", "uncertain"}:
+                stamp = (post.publish_started_at.isoformat()
+                         if post.publish_started_at else f"rev{post.revision}")
+                emit_event(db, user_id=agent.user_id, event_type="post.failed",
+                           event_id=f"post.failed:{post.id}:{stamp}", data=data)
+    except Exception:
+        logger.exception("webhook emit after publish failed for post %s", post_id)
+    return result
 
 def publish_prepared_post(post_id: int) -> dict:
     db = SessionLocal()
     try:
         # This compare-and-set also works with SQLite, where FOR UPDATE is ignored.
-        claimed = db.query(Post).filter(
+        claimed = _cas_update(db, lambda: db.query(Post).filter(
             Post.id == post_id, Post.post_status == "queued", Post.approved.is_(True), Post.platform_post_id.is_(None)
-        ).update({Post.post_status: "publishing", Post.publish_started_at: datetime.now(timezone.utc)}, synchronize_session=False)
-        db.commit()
+        ), {Post.post_status: "publishing", Post.publish_started_at: datetime.now(timezone.utc)})
         if not claimed:
             return {"ok": True, "skipped": True, "reason": "post is not approved and queued, or already claimed"}
         post = db.get(Post, post_id)
@@ -378,12 +476,12 @@ def publish_prepared_post(post_id: int) -> dict:
                     "Select it in the agent's Pages, then retry."
                 )
                 db.commit()
-                return {"ok": False, "error": post.error_message}
+                return _emit_post_outcome(post_id, {"ok": False, "error": post.error_message})
         if not agent or agent.status not in {'active', 'paused'} or not page or agent.user_id != page.user_id or page.platform != "facebook" or issues or not (post.content or "").strip():
             post.post_status = "failed"
             post.error_message = "Publishing blocked: inactive agent, invalid page, empty content or guardrails"
             db.commit()
-            return {"ok": False, "error": post.error_message}
+            return _emit_post_outcome(post_id, {"ok": False, "error": post.error_message})
         if post.scheduled_time:
             when = post.scheduled_time
             if when.tzinfo is None:
@@ -400,7 +498,7 @@ def publish_prepared_post(post_id: int) -> dict:
             post.post_status = "failed"
             post.error_message = "Story publishing requires an image"
             db.commit()
-            return {"ok": False, "error": post.error_message}
+            return _emit_post_outcome(post_id, {"ok": False, "error": post.error_message})
 
         is_video = bool(urls) and (
             post.content_type.startswith("video")
@@ -414,7 +512,7 @@ def publish_prepared_post(post_id: int) -> dict:
                 post.post_status = "failed"
                 post.error_message = refusal
                 db.commit()
-                return {"ok": False, "error": refusal}
+                return _emit_post_outcome(post_id, {"ok": False, "error": refusal})
 
         async def send():
             client = build_facebook_mcp_client(page)
@@ -437,7 +535,7 @@ def publish_prepared_post(post_id: int) -> dict:
             post.error_message = ('The media file is missing on the server (uploads do not survive redeploys). Re-upload it, then publish again.' if media_missing else 'Facebook rejected this post. Check the Page connection and post format.' if isinstance(exc, FacebookAPIError) else 'Delivery could not be confirmed. Check Facebook before reconciling.')
             db.commit()
             logger.warning("Publishing post %s ended in %s", post_id, post.post_status)
-            return {"ok": False, "error": post.error_message, "status": post.post_status}
+            return _emit_post_outcome(post_id, {"ok": False, "error": post.error_message, "status": post.post_status})
         post.platform_post_id = platform_id
         post.post_status = "published"
         post.published_time = datetime.now(timezone.utc)
@@ -447,7 +545,7 @@ def publish_prepared_post(post_id: int) -> dict:
                 source.evergreen_recycle_count = int(source.evergreen_recycle_count or 0) + 1
                 source.evergreen_last_recycled_at = post.published_time
         post.error_message = None
-        db.add(AgentActionLog(agent_id=agent.id, action_type="publish_post", target_id=str(post.id)))
+        db.add(AgentActionLog(agent_id=agent.id, action_type="publish_post", target_id=str(post.id), detail={"actor": f"agent:{agent.id}"}))
         # Save feed success before optional Story work so a Story failure cannot
         # cause the feed to be sent again.
         db.commit()
@@ -491,7 +589,7 @@ def publish_prepared_post(post_id: int) -> dict:
                 from backend.media_engine.models import MediaGenerateRequest
                 asset = MediaGenerationEngine().generate(MediaGenerateRequest(
                     agent_id=agent.id, kind="twitter_style", text=post.content[:520],
-                    template=agent.story_template, display_name=agent.name,
+                    template=agent.story_template, display_name=(page.page_name or agent.name),
                     provider="render",
                     size="1080x1350" if crosspost_instagram else "1080x1920",
                     return_b64=False))
@@ -503,6 +601,7 @@ def publish_prepared_post(post_id: int) -> dict:
                     # the notifications centre can surface it (item 6) —
                     # previously this only landed in error_message.
                     post.instagram_status = "failed"
+                    db.commit()  # retryable state must survive a crash here
                     crosspost["instagram"] = {
                         "ok": False,
                         "error": "could not render an image for the text post",
@@ -510,14 +609,36 @@ def publish_prepared_post(post_id: int) -> dict:
                     failures.append("Instagram cross-post failed: could not render an image for the text post")
 
         if crosspost_instagram and media_urls:
-            ig_result = crosspost_instagram_feed(db, post, agent, page, media_urls)
-            crosspost["instagram"] = ig_result
-            if ig_result["ok"]:
+            # Claim the IG half before sending (same 'retrying' state the
+            # manual retry CAS uses): a crash mid-IG then leaves a stale
+            # claim the retry path can reclaim after 30 min, instead of
+            # instagram_status=NULL which no retry may touch. A concurrent
+            # manual retry sees the fresh claim and 409s. Restore the FB
+            # publish timestamp afterwards (the claim borrows the column).
+            _fb_started_at = post.publish_started_at
+            _ig_claimed = _cas_update(db, lambda: db.query(Post).filter(
+                Post.id == post.id,
+                or_(Post.instagram_status.is_(None),
+                    Post.instagram_status == "skipped"),
+            ), {Post.instagram_status: "retrying",
+                Post.publish_started_at: datetime.now(timezone.utc)})
+            db.refresh(post)
+            if not _ig_claimed:
+                crosspost["instagram"] = {"ok": False, "error": "Instagram cross-post already claimed"}
+                failures.append("Instagram cross-post already claimed; not sent again")
+                ig_result = None
+            else:
+                ig_result = crosspost_instagram_feed(db, post, agent, page, media_urls)
+                post.publish_started_at = _fb_started_at
+                db.commit()
+            if ig_result is not None:
+                crosspost["instagram"] = ig_result
+            if ig_result and ig_result["ok"]:
                 if post.instagram_caption_truncated:
                     failures.append(
                         "Instagram caption was truncated to 2,200 characters "
                         "(the Facebook post keeps the full text)")
-            else:
+            elif ig_result:
                 failures.append(f"Instagram cross-post failed: {ig_result['error']}")
 
         if share_to_story and not post.content_type.startswith("story"):
@@ -534,7 +655,7 @@ def publish_prepared_post(post_id: int) -> dict:
                         return await build_facebook_mcp_client(page).post_photo_story_to_facebook(story_url)
                     story_id = require_object_id(anyio.run(send_story))
                     crosspost["facebook_story"] = {"ok": True, "id": story_id}
-                    db.add(AgentActionLog(agent_id=agent.id, action_type="publish_story", target_id=story_id))
+                    db.add(AgentActionLog(agent_id=agent.id, action_type="publish_story", target_id=story_id, detail={"actor": f"agent:{agent.id}"}))
                     db.commit()
                 except Exception:
                     logger.exception("Optional Story failed for published post %s", post_id)
@@ -546,16 +667,22 @@ def publish_prepared_post(post_id: int) -> dict:
                     from backend.integrations.instagram import InstagramClient
                     ig_story = InstagramClient(page).publish_story(image_url=story_url)
                     crosspost["instagram_story"] = {"ok": True, **ig_story}
-                    db.add(AgentActionLog(agent_id=agent.id, action_type="publish_instagram_story",
-                                          target_id=str(ig_story["id"])))
+                    db.add(AgentActionLog(
+                        agent_id=agent.id,
+                        action_type="publish_instagram_story",
+                        target_id=str(ig_story["id"]),
+                        detail={"actor": f"agent:{agent.id}"}))
                     db.commit()
                 except Exception as exc:
                     logger.exception("Instagram Story failed for published post %s", post_id)
                     error = safe_error_message(exc, "Instagram could not accept the Story. Try again.")
                     crosspost["instagram_story"] = {"ok": False, "error": error}
                     failures.append(f"Instagram Story failed: {error}")
-                    db.add(AgentActionLog(agent_id=agent.id, action_type="publish_instagram_story_failed",
-                                          target_id=str(post.id)))
+                    db.add(AgentActionLog(
+                        agent_id=agent.id,
+                        action_type="publish_instagram_story_failed",
+                        target_id=str(post.id),
+                        detail={"actor": f"agent:{agent.id}"}))
                     db.commit()
 
         if failures:
@@ -563,6 +690,7 @@ def publish_prepared_post(post_id: int) -> dict:
             # is visible in the workspace instead of silently missing.
             post.error_message = "Facebook published. " + "; ".join(failures)
             db.commit()
-        return {"ok": True, "result": result, "crosspost": crosspost}
+        return _emit_post_outcome(post_id, {"ok": True, "result": result, "crosspost": crosspost})
     finally:
         db.close()
+

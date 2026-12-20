@@ -36,16 +36,24 @@ type CalendarFeed = {
   truncated: boolean;
 };
 type Mode = "month" | "week";
+type UndoMove = { id: number; previousIso: string; approved: boolean; revision: number };
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /**
  * Month/week content calendar (WAVE 3C). Dates and times are the account
  * timezone's wall clock (server-computed local_date/local_time). Desktop:
- * drag a post onto another day. Touch/keyboard: tap a post to arm it, then
- * tap the target day, or pick an exact time in the panel below. Moving keeps
- * the time of day; past times are rejected by the shared policy on both the
- * client (assertFutureSchedule) and the server (PATCH /posts/{id}).
+ * drag a post onto another day. Touch: tap a post to arm it, then tap the
+ * target day. Keyboard (wave 10, proven with real chips): focus a post
+ * chip and press ArrowLeft/ArrowRight to move it one day, ArrowUp/
+ * ArrowDown one week (focus returns to the moved chip), or select it and
+ * pick an exact time in the panel below. Moving keeps the time of day;
+ * past times are rejected by the shared policy on both the client
+ * (assertFutureSchedule) and the server (PATCH /posts/{id}) — a drop,
+ * tap, or arrow-key move into the past is refused plainly and nothing
+ * moves. Every successful move offers Undo (wave 11): it moves the
+ * post back to its previous time with the new revision, unless that
+ * time has itself passed, which is explained instead of attempted.
  */
 export function ContentCalendar({ zone }: { zone: string }) {
   const [mode, setMode] = useState<Mode>("month");
@@ -59,7 +67,9 @@ export function ContentCalendar({ zone }: { zone: string }) {
   const [dragId, setDragId] = useState<number | null>(null);
   const [dropDate, setDropDate] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [undoMove, setUndoMove] = useState<UndoMove | null>(null);
   const mutation = useRef(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
   const dates = useMemo(
     () => (mode === "month" ? monthDates(anchor) : weekDates(anchor)),
@@ -104,20 +114,45 @@ export function ContentCalendar({ zone }: { zone: string }) {
 
   const selected = feed?.items.find((item) => item.id === selectedId) ?? null;
 
-  const reschedule = useCallback(async (item: CalendarItem, iso: string) => {
+  const reschedule = useCallback(async (
+    item: { id: number; revision: number; approved: boolean; scheduled_time: string | null },
+    iso: string,
+    options?: { isUndo?: boolean },
+  ) => {
     if (mutation.current) return;
     mutation.current = true;
     setBusy(true);
     setError("");
     try {
       assertFutureSchedule(iso);
-      await apiPatchJson("/posts/" + item.id, {
+      const updated = await apiPatchJson<{ revision?: number }>("/posts/" + item.id, {
         scheduled_time: iso, post_status: "scheduled", approved: item.approved,
         expected_revision: item.revision,
       });
-      setNotice(`Post #${item.id} moved to ${formatWhen(iso, zone)} (${zone}).${item.approved ? "" : " It is still awaiting approval."}`);
+      // Offer one-step undo back to the previous time. Undoing clears
+      // the offer (no redo stack); a move with no previous time (a
+      // draft being scheduled) has nothing to undo to.
+      setUndoMove(!options?.isUndo && item.scheduled_time && item.scheduled_time !== iso
+        ? {
+            id: item.id, previousIso: item.scheduled_time,
+            approved: item.approved,
+            revision: updated?.revision ?? item.revision + 1,
+          }
+        : null);
+      setNotice(options?.isUndo
+        ? `Post #${item.id} moved back to ${formatWhen(iso, zone)} (${zone}).`
+        : `Post #${item.id} moved to ${formatWhen(iso, zone)} (${zone}).${item.approved ? "" : " It is still awaiting approval."}`);
       setSelectedId(null);
       await refresh();
+      // Keyboard path: the refresh re-renders the chip, which would
+      // drop focus to <body>. Put focus back on the moved chip (or
+      // the calendar heading if it moved out of the visible range)
+      // so arrow-key moves can continue without re-tabbing.
+      window.setTimeout(() => {
+        const chipEl = document.querySelector<HTMLElement>(
+          `[data-calendar-post="${item.id}"]`);
+        (chipEl ?? headingRef.current)?.focus();
+      }, 0);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not reschedule that post.");
     } finally {
@@ -132,10 +167,33 @@ export function ContentCalendar({ zone }: { zone: string }) {
     if (date === item.local_date) return;
     try {
       const iso = localInputToUtc(`${date}T${item.local_time}`, zone);
+      // Past-move guard, stated plainly before any request: the post
+      // stays where it is (the server enforces the same policy).
+      if (Date.parse(iso) <= Date.now()) {
+        setError(`That time (${formatWhen(iso, zone)}) is in the past — post #${item.id} was not moved. Choose a future day.`);
+        return;
+      }
       void reschedule(item, iso);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "That day and time is not valid.");
     }
+  }
+
+  function undoLastMove() {
+    if (!undoMove || busy) return;
+    if (Date.parse(undoMove.previousIso) <= Date.now()) {
+      setError(`Post #${undoMove.id} cannot move back — its previous time (${formatWhen(undoMove.previousIso, zone)}) has already passed. Pick a new future time instead.`);
+      setUndoMove(null);
+      return;
+    }
+    void reschedule(
+      {
+        id: undoMove.id, revision: undoMove.revision,
+        approved: undoMove.approved, scheduled_time: null,
+      },
+      undoMove.previousIso,
+      { isUndo: true },
+    );
   }
 
   function arm(item: CalendarItem) {
@@ -146,7 +204,7 @@ export function ContentCalendar({ zone }: { zone: string }) {
     setSelectedId(item.id);
     setExactTime(item.scheduled_time ? utcToLocalInput(item.scheduled_time, zone) : "");
     setNotice(item.movable
-      ? `Post #${item.id} selected — tap another day to move it, drag it, or pick an exact time below.`
+      ? `Post #${item.id} selected — choose another day to move it, drag it, or pick an exact time below.`
       : `Post #${item.id} is ${item.post_status} and cannot be moved.`);
   }
 
@@ -163,7 +221,16 @@ export function ContentCalendar({ zone }: { zone: string }) {
     <button
       key={item.id}
       type="button"
+      data-calendar-post={item.id}
       draggable={item.movable && !busy}
+      aria-keyshortcuts={item.movable ? "ArrowLeft ArrowRight ArrowUp ArrowDown" : undefined}
+      onKeyDown={(event) => {
+        if (!item.movable || busy || event.metaKey || event.ctrlKey || event.altKey) return;
+        const delta = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
+        if (delta === undefined) return;
+        event.preventDefault();
+        moveToDate(item, addDays(item.local_date, delta));
+      }}
       onDragStart={(event) => {
         setDragId(item.id);
         event.dataTransfer.effectAllowed = "move";
@@ -172,7 +239,7 @@ export function ContentCalendar({ zone }: { zone: string }) {
       onDragEnd={() => { setDragId(null); setDropDate(null); }}
       onClick={(event) => { event.stopPropagation(); arm(item); }}
       aria-pressed={selectedId === item.id}
-      aria-label={`Post ${item.id}, ${item.post_status}, ${item.local_time} on ${dateLabel(item.local_date, "full")}${item.conflicts_with.length ? ", has a scheduling conflict" : ""}`}
+      aria-label={`Post ${item.id}, ${item.post_status}, ${item.local_time} on ${dateLabel(item.local_date, "full")}${item.conflicts_with.length ? ", has a scheduling conflict" : ""}${item.movable ? ". Arrow keys move it: left/right one day, up/down one week" : ""}`}
       className={`block w-full min-w-0 rounded-lg border px-1.5 py-1 text-left text-[11px] leading-tight sm:px-2 sm:text-xs ${
         selectedId === item.id
           ? "border-[var(--primary-border)] bg-[var(--primary-bg)] text-[var(--primary-text)]"
@@ -223,11 +290,12 @@ export function ContentCalendar({ zone }: { zone: string }) {
           isDrop ? "border-[var(--primary-border)] bg-[var(--primary-bg)]"
           : date === today ? "border-[var(--accent-2)]/60 bg-surface"
           : "border-stroke bg-surface/60"
-        } ${inMonth ? "" : "opacity-45"} ${selected?.movable ? "cursor-pointer" : ""}`}
+        } ${inMonth ? "" : "border-dashed"} ${selected?.movable ? "cursor-pointer" : ""}`}
       >
         <div className={`mb-1 flex items-baseline justify-between gap-1 text-xs ${date === today ? "font-bold" : "text-muted"}`}>
-          <span>{tall ? dateLabel(date) : dayNumber(date)}</span>
-          {items.length ? <span aria-label={`${items.length} posts`}>{items.length}</span> : null}
+          <span aria-hidden="true">{tall ? dateLabel(date) : dayNumber(date)}</span>
+          <span className="sr-only">{dateLabel(date, "full")}{date === today ? " (today)" : ""}</span>
+          {items.length ? <span><span aria-hidden="true">{items.length}</span><span className="sr-only">{items.length} post{items.length === 1 ? "" : "s"}</span></span> : null}
         </div>
         <div className="space-y-1">{items.map(chip)}</div>
       </div>
@@ -240,7 +308,7 @@ export function ContentCalendar({ zone }: { zone: string }) {
         <div>
           <h2 className="text-lg font-semibold">Content calendar</h2>
           <p className="text-xs text-muted">
-            Times in {zone}. Drag a post to another day, or tap it and then tap the target day.
+            Times in {zone}. Drag a post to another day, select it and then choose the target day, focus it and use the arrow keys (←/→ one day, ↑/↓ one week), or select it and use the exact-time field below.
           </p>
         </div>
         <div className="flex flex-wrap gap-2" role="group" aria-label="Calendar view">
@@ -258,7 +326,7 @@ export function ContentCalendar({ zone }: { zone: string }) {
         <button type="button" className="action" onClick={() => step(-1)}
           aria-label={mode === "month" ? "Previous month" : "Previous week"}>← Prev</button>
         <div className="order-first flex w-full items-center justify-center gap-2 sm:order-none sm:w-auto">
-          <h3 className="text-base font-semibold">{heading}</h3>
+          <h3 ref={headingRef} tabIndex={-1} className="text-base font-semibold" aria-live="polite">{heading}</h3>
           <button type="button" className="action" onClick={() => { setAnchor(today); setSelectedId(null); }}>
             Today
           </button>
@@ -278,7 +346,16 @@ export function ContentCalendar({ zone }: { zone: string }) {
         <p className="text-xs text-warning">Showing the first {feed.items.length} posts in this range.</p>
       ) : null}
       {error ? <p role="alert" className="rounded-xl bg-rose-300/10 p-3 text-sm text-danger">{error}</p> : null}
-      {notice ? <p role="status" className="text-sm text-success">{notice}</p> : null}
+      {notice ? (
+        <p role="status" className="flex flex-wrap items-center gap-2 text-sm text-success">
+          <span>{notice}</span>
+          {undoMove ? (
+            <button type="button" className="action" disabled={busy} onClick={undoLastMove}>
+              Undo move
+            </button>
+          ) : null}
+        </p>
+      ) : null}
       {loading ? <p role="status" className="text-sm text-muted">Loading calendar…</p> : null}
 
       {mode === "month" ? (

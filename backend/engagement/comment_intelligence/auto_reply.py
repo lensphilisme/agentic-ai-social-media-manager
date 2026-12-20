@@ -220,6 +220,9 @@ def audit(db, *, agent_id: int, action_type: str, comment=None,
     from backend.models.agent_action_log import AgentActionLog
 
     safe: dict = {}
+    # Every audit row names its actor (wave 8 sweep): these are
+    # autonomous agent actions unless a caller says otherwise.
+    safe["actor"] = f"agent:{agent_id}"
     for key, value in (detail or {}).items():
         if isinstance(value, (str, int, float, bool)) or value is None:
             safe[str(key)] = value

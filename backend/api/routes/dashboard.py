@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
-from backend.analytics.queries import follower_growth_over_time
+from backend.analytics.queries import follower_series_both
 from backend.validation import unwrap_query_default
 from backend.db.session import get_db
 from backend.models.agent import Agent
@@ -36,64 +36,44 @@ def overview(user_id: int, days: int = Query(30, ge=1, le=365), db: Session = De
     local_now = now.astimezone(ZoneInfo(user.timezone)) if user else now
     start_of_day = local_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
 
-    posts_published_today = (
-        db.query(Post)
+    # Wave 6 perf: conditional aggregation — one scan per table instead
+    # of 4 post counts + 3 comment counts (was 13 count queries total).
+    def _count_if(cond):
+        return func.coalesce(func.sum(case((cond, 1), else_=0)), 0)
+
+    post_counts = (
+        db.query(
+            func.count(Post.id),
+            _count_if((Post.post_status == "published")
+                      & Post.published_time.isnot(None)
+                      & (Post.published_time >= start_of_day)),
+            _count_if((Post.post_status == "scheduled")
+                      & Post.scheduled_time.isnot(None)
+                      & (Post.scheduled_time > now)),
+            _count_if((Post.post_status == "scheduled")
+                      & (Post.approved == False)),  # noqa: E712
+        )
         .join(Agent, Agent.id == Post.agent_id)
         .filter(Agent.user_id == user_id)
-        .filter(Post.post_status == "published")
-        .filter(Post.published_time.isnot(None))
-        .filter(Post.published_time >= start_of_day)
-        .count()
+        .one()
     )
+    total_posts, posts_published_today, scheduled_posts_upcoming, pending_post_approvals = (
+        int(v or 0) for v in post_counts)
 
-    comments_replied_today = (
-        db.query(Comment)
+    comment_counts = (
+        db.query(
+            _count_if((Comment.reply_status == "replied")
+                      & (Comment.replied_at >= start_of_day)),
+            _count_if(Comment.reply_status == "replied"),
+            _count_if(Comment.reply_status.in_(["pending", "review"])),
+        )
         .join(Post, Post.id == Comment.post_id)
         .join(Agent, Agent.id == Post.agent_id)
         .filter(Agent.user_id == user_id)
-        .filter(Comment.reply_status == "replied")
-        .filter(Comment.replied_at >= start_of_day)
-        .count()
+        .one()
     )
-
-    total_posts = (
-        db.query(func.count(Post.id))
-        .join(Agent, Agent.id == Post.agent_id)
-        .filter(Agent.user_id == user_id)
-        .scalar()
-        or 0
-    )
-
-    total_comments_replied = (
-        db.query(func.count(Comment.id))
-        .join(Post, Post.id == Comment.post_id)
-        .join(Agent, Agent.id == Post.agent_id)
-        .filter(Agent.user_id == user_id)
-        .filter(Comment.reply_status == "replied")
-        .scalar()
-        or 0
-    )
-
-    scheduled_posts_upcoming = (
-        db.query(func.count(Post.id))
-        .join(Agent, Agent.id == Post.agent_id)
-        .filter(Agent.user_id == user_id)
-        .filter(Post.post_status == "scheduled")
-        .filter(Post.scheduled_time.isnot(None))
-        .filter(Post.scheduled_time > now)
-        .scalar()
-        or 0
-    )
-
-    pending_comments = (
-        db.query(func.count(Comment.id))
-        .join(Post, Post.id == Comment.post_id)
-        .join(Agent, Agent.id == Post.agent_id)
-        .filter(Agent.user_id == user_id)
-        .filter(Comment.reply_status.in_(["pending", "review"]))
-        .scalar()
-        or 0
-    )
+    comments_replied_today, total_comments_replied, pending_comments = (
+        int(v or 0) for v in comment_counts)
 
     topic_sources = (
         db.query(func.count(TopicSource.id))
@@ -111,16 +91,6 @@ def overview(user_id: int, days: int = Query(30, ge=1, le=365), db: Session = De
         or 0
     )
 
-    pending_post_approvals = (
-        db.query(func.count(Post.id))
-        .join(Agent, Agent.id == Post.agent_id)
-        .filter(Agent.user_id == user_id)
-        .filter(Post.post_status == "scheduled")
-        .filter(Post.approved == False)  # noqa: E712
-        .scalar()
-        or 0
-    )
-
     pending_drafts = (
         db.query(func.count(Draft.id))
         .join(Agent, Agent.id == Draft.agent_id)
@@ -133,8 +103,9 @@ def overview(user_id: int, days: int = Query(30, ge=1, le=365), db: Session = De
     # Follower growth series: for MVP, pick the first page for this user.
     page = db.query(Page).filter(Page.user_id == user_id).order_by(Page.id.asc()).first()
     tz = user.timezone if user else "UTC"
-    follower_series = follower_growth_over_time(db=db, page_id=page.id, days=days, timezone_name=tz) if page else []
-    measured_followers = follower_growth_over_time(db=db, page_id=page.id, days=days, followers=True, timezone_name=tz) if page else []
+    follower_series, measured_followers = (
+        follower_series_both(db=db, page_id=page.id, days=days, timezone_name=tz)
+        if page else ([], []))
 
     return {
         "user_id": user_id,

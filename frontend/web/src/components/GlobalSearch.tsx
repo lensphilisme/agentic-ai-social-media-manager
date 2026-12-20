@@ -20,6 +20,7 @@ export function GlobalSearch() {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [result, setResult] = useState<SearchResponse | null>(null);
@@ -39,10 +40,14 @@ export function GlobalSearch() {
   const close = useCallback(() => {
     dialogRef.current?.close();
     setOpen(false);
+    // Return focus to the Search button (also when opened via Ctrl+K
+    // from elsewhere, where there is no other sensible landing spot).
+    triggerRef.current?.focus();
   }, []);
 
   const show = useCallback(() => {
     setOpen(true);
+    if (dialogRef.current) delete dialogRef.current.dataset.navigating;
     requestAnimationFrame(() => {
       if (dialogRef.current && !dialogRef.current.open) {
         dialogRef.current.showModal();
@@ -98,7 +103,9 @@ export function GlobalSearch() {
 
   function choose(item: SearchItem | undefined) {
     if (!item) return;
-    close();
+    if (dialogRef.current) dialogRef.current.dataset.navigating = "1";
+    dialogRef.current?.close();
+    setOpen(false);
     setQuery("");
     router.push(item.href);
   }
@@ -110,9 +117,20 @@ export function GlobalSearch() {
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       setActive((a) => Math.max(a - 1, 0));
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setActive(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setActive(Math.max(flat.length - 1, 0));
     } else if (event.key === "Enter") {
       event.preventDefault();
       choose(flat[active]);
+    } else if (event.key === "Escape") {
+      // type="search" swallows Esc to clear the field in Chrome, so the
+      // native dialog cancel never fires — close explicitly.
+      event.preventDefault();
+      close();
     }
   }
 
@@ -120,11 +138,13 @@ export function GlobalSearch() {
   return (
     <>
       <button
+        ref={triggerRef}
         type="button"
         className="action min-h-11"
         onClick={show}
         aria-haspopup="dialog"
         aria-label="Search everything (Control or Command K)"
+        aria-keyshortcuts="Control+K Meta+K"
       >
         Search
         <kbd className="hidden rounded border border-stroke-2 bg-inset-2 px-1.5 py-0.5 font-mono text-xs sm:inline">
@@ -135,7 +155,7 @@ export function GlobalSearch() {
         ref={dialogRef}
         aria-labelledby="global-search-title"
         className="w-[min(94vw,38rem)] rounded-2xl border border-stroke bg-popover p-0 text-foreground shadow-2xl backdrop:bg-black/60"
-        onClose={() => setOpen(false)}
+        onClose={() => { setOpen(false); if (!dialogRef.current?.dataset.navigating) triggerRef.current?.focus(); }}
         onClick={(e) => {
           if (e.target === dialogRef.current) close();
         }}
@@ -164,11 +184,12 @@ export function GlobalSearch() {
               onKeyDown={onInputKeyDown}
               placeholder="Search agents, Pages, posts, topics, templates, comments…"
               aria-label="Search"
-              aria-expanded={flat.length > 0}
+              aria-expanded={flat.length > 0 || result !== null}
               aria-activedescendant={
                 flat[active] ? `global-search-option-${active}` : undefined
               }
               role="combobox"
+              aria-autocomplete="list"
               aria-controls="global-search-results"
               autoComplete="off"
               className="min-h-11 w-full rounded-xl border border-stroke bg-surface px-3 py-2 text-base text-foreground outline-none focus:border-stroke-2"
@@ -205,21 +226,22 @@ export function GlobalSearch() {
                   const items = result.groups[key] ?? [];
                   if (!items.length) return null;
                   return (
-                    <section key={key} aria-label={label} className="mb-2">
-                      <h3 className="px-3 pt-2 pb-1 text-xs font-semibold tracking-wide text-muted uppercase">
+                    <div key={key} role="group" aria-labelledby={`global-search-group-${key}`} className="mb-2">
+                      <h3 id={`global-search-group-${key}`} className="px-3 pt-2 pb-1 text-xs font-semibold tracking-wide text-muted uppercase">
                         {label}
                       </h3>
-                      <ul>
+                      <ul role="none">
                         {items.map((item) => {
                           index += 1;
                           const i = index;
                           return (
-                            <li key={`${item.type}-${item.id}`}>
+                            <li key={`${item.type}-${item.id}`} role="none">
                               <button
                                 type="button"
                                 id={`global-search-option-${i}`}
                                 data-search-index={i}
                                 role="option"
+                                tabIndex={-1}
                                 aria-selected={i === active}
                                 onMouseEnter={() => setActive(i)}
                                 onClick={() => choose(item)}
@@ -238,7 +260,7 @@ export function GlobalSearch() {
                           );
                         })}
                       </ul>
-                    </section>
+                    </div>
                   );
                 })
               : null}

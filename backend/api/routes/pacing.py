@@ -16,7 +16,8 @@ never publish and never touch the approval setting.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 from sqlalchemy.orm import Session
 
 from backend.captions.ass_templates import TEMPLATES
@@ -35,7 +36,7 @@ from backend.security.auth import require_admin, require_user
 router = APIRouter()
 
 
-class PacingUpdateRequest(BaseModel):
+class PacingUpdateRequest(StrictBaseModel):
     payoff_interval_s: float | None = Field(
         default=None, ge=BOUNDS["payoff_interval_s"][0], le=BOUNDS["payoff_interval_s"][1]
     )

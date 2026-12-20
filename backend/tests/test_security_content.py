@@ -65,13 +65,13 @@ class OutboundSecurityTests(unittest.TestCase):
         response.__enter__.return_value = response
         session = MagicMock()
         session.__enter__.return_value = session
-        session.get.return_value = response
+        session.request.return_value = response
         with patch("backend.security.http.requests.Session", return_value=session), patch(
             "backend.security.http.socket.getaddrinfo", side_effect=[dns("8.8.8.8"), dns("127.0.0.1")]
         ):
             with self.assertRaises(RuntimeError):
                 safe_get("https://example.com/")
-        self.assertEqual(session.get.call_count, 1)
+        self.assertEqual(session.request.call_count, 1)
 
     def test_response_limit_is_enforced(self):
         response = MagicMock(status_code=200, headers={})
@@ -79,7 +79,7 @@ class OutboundSecurityTests(unittest.TestCase):
         response.iter_content.return_value = iter([b"123", b"456"])
         session = MagicMock()
         session.__enter__.return_value = session
-        session.get.return_value = response
+        session.request.return_value = response
         with patch("backend.security.http.requests.Session", return_value=session), patch(
             "backend.security.http.socket.getaddrinfo", return_value=dns("8.8.8.8")
         ):

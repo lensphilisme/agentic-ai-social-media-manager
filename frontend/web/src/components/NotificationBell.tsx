@@ -19,6 +19,8 @@ export function NotificationBell({ zone }: { zone: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [loading, setLoading] = useState(false);
 
   const refreshCount = useCallback(async () => {
     try {
@@ -46,7 +48,7 @@ export function NotificationBell({ zone }: { zone: string }) {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") { setOpen(false); trigger.current?.focus(); }
     };
     document.addEventListener("mousedown", onPointer);
     document.addEventListener("keydown", onKey);
@@ -61,12 +63,15 @@ export function NotificationBell({ zone }: { zone: string }) {
     setOpen(next);
     if (!next) return;
     setError("");
+    setLoading(true);
     try {
       const data = await fetchNotifications(false, 20, 0);
       setItems(data.items);
       setUnread(data.unread_count);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load notifications.");
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -93,12 +98,17 @@ export function NotificationBell({ zone }: { zone: string }) {
   }
 
   return (
-    <div className="relative" ref={root}>
+    <div className="relative" ref={root} onBlur={(e) => {
+      // Tabbing away closes the panel so it never covers the element
+      // that just received focus.
+      if (open && !e.currentTarget.contains(e.relatedTarget as Node)) setOpen(false);
+    }}>
       <button
+        ref={trigger}
         type="button"
         className="action relative !px-3"
-        aria-haspopup="true"
         aria-expanded={open}
+        aria-controls={open ? "notifications-panel" : undefined}
         aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}
         onClick={() => void toggle()}
       >
@@ -108,7 +118,7 @@ export function NotificationBell({ zone }: { zone: string }) {
           <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
         </svg>
         {unread > 0 ? (
-          <span className="absolute -right-1.5 -top-1.5 flex min-h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[11px] font-bold text-white">
+          <span className="absolute -right-1.5 -top-1.5 flex min-h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1 text-[11px] font-bold text-white">
             {unread > 99 ? "99+" : unread}
           </span>
         ) : null}
@@ -116,7 +126,8 @@ export function NotificationBell({ zone }: { zone: string }) {
 
       {open ? (
         <div
-          role="menu"
+          id="notifications-panel"
+          role="region"
           aria-label="Notifications"
           className="fixed inset-x-4 top-16 z-50 max-h-[70dvh] overflow-y-auto rounded-2xl border border-stroke bg-popover p-3 text-left shadow-xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-[calc(100%+0.5rem)] sm:w-[min(92vw,24rem)]"
         >
@@ -124,16 +135,17 @@ export function NotificationBell({ zone }: { zone: string }) {
             <h2 className="text-sm font-semibold">
               Notifications{unread ? ` · ${unread} unread` : ""}
             </h2>
-            <button type="button" className="action !min-h-9 !px-2 !py-1 text-xs"
+            <button type="button" className="action !px-2 !py-1 text-xs"
               disabled={!unread || busy} onClick={() => void readAll()}>
               Mark all read
             </button>
           </div>
           {error ? <p role="alert" className="p-2 text-sm text-danger">{error}</p> : null}
-          {!error && !items.length ? (
+          {loading ? <p role="status" className="p-2 text-sm text-muted">Loading notifications…</p> : null}
+          {!error && !loading && !items.length ? (
             <p className="p-2 text-sm text-muted">
               Nothing yet. Publish results, Instagram cross-post problems, comments
-              needing a reply, quota and connection issues will appear here.
+              needing a reply, daily-limit warnings and connection problems will appear here.
             </p>
           ) : null}
           <ul className="space-y-1">
@@ -147,7 +159,7 @@ export function NotificationBell({ zone }: { zone: string }) {
                   <span className="flex items-baseline justify-between gap-2">
                     <span className="min-w-0 break-words text-sm font-semibold">{item.title}</span>
                     {!item.read ? (
-                      <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent-2)]" aria-label="Unread" />
+                      <><span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent-2)]" aria-hidden="true" /><span className="sr-only">(unread)</span></>
                     ) : null}
                   </span>
                   {item.body ? (

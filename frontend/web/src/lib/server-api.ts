@@ -14,6 +14,15 @@ function internalBase() {
 }
 
 const cookieHeader = async () => (await cookies()).toString();
+
+/** Selected team workspace (mirrored to a cookie by setWorkspaceOwnerId
+ * in lib/api.ts). Null = own workspace. The backend membership-checks
+ * the header on every request, so a stale/forged cookie only 403s. */
+async function workspaceOwnerId(): Promise<number | null> {
+  const raw = (await cookies()).get("agentic-workspace-owner-id")?.value;
+  const id = raw ? Number(raw) : NaN;
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -41,8 +50,9 @@ async function request<T>(path: string, init?: RequestInit, body?: unknown): Pro
   if (url.searchParams.has("user_id") || (body && typeof body === "object" && "user_id" in body)) {
     const user = await currentSessionUser();
     if (!user) throw new Error("Sign in required");
-    if (url.searchParams.has("user_id")) url.searchParams.set("user_id", String(user.id));
-    if (body && typeof body === "object" && "user_id" in body) body = { ...body, user_id: user.id };
+    const effectiveId = (await workspaceOwnerId()) ?? user.id;
+    if (url.searchParams.has("user_id")) url.searchParams.set("user_id", String(effectiveId));
+    if (body && typeof body === "object" && "user_id" in body) body = { ...body, user_id: effectiveId };
   }
   const cookie = await cookieHeader();
   const method = (init?.method || "GET").toUpperCase();
@@ -50,7 +60,7 @@ async function request<T>(path: string, init?: RequestInit, body?: unknown): Pro
     const res = await fetch(url, {
       ...init, cache: "no-store",
       signal: AbortSignal.timeout(30000),
-      headers: { "content-type": "application/json", Cookie: cookie, ...gatewayHeaders(init?.method || 'GET', decodeURIComponent(url.pathname) + url.search), ...(init?.headers || {}) },
+      headers: { "content-type": "application/json", Cookie: cookie, ...((await workspaceOwnerId()) ? { "x-workspace-owner-id": String(await workspaceOwnerId()) } : {}), ...gatewayHeaders(init?.method || 'GET', decodeURIComponent(url.pathname) + url.search), ...(init?.headers || {}) },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
     if (res.ok) return res.json() as Promise<T>;
@@ -83,7 +93,7 @@ export async function apiGetDataUri(path: string, mime: string): Promise<string 
     const res = await fetch(url, {
       cache: "no-store",
       signal: AbortSignal.timeout(30000),
-      headers: { Cookie: cookie, ...gatewayHeaders("GET", decodeURIComponent(url.pathname) + url.search) },
+      headers: { Cookie: cookie, ...((await workspaceOwnerId()) ? { "x-workspace-owner-id": String(await workspaceOwnerId()) } : {}), ...gatewayHeaders("GET", decodeURIComponent(url.pathname) + url.search) },
     });
     if (!res.ok) return null;
     const buf = Buffer.from(await res.arrayBuffer());

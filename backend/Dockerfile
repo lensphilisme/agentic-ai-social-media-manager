@@ -8,16 +8,26 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 COPY backend/requirements.lock /app/requirements.lock
 RUN --mount=type=cache,target=/root/.cache/pip pip install -r /app/requirements.lock
+# fonts-noto-core: libass/Chromium fallback so Arabic/Hebrew burned
+# captions and motion text shape instead of tofu (bundled caption
+# faces are Latin-only; emoji are stripped before burn). Wave 11:
+# the same package's Noto Sans Arabic/Hebrew faces are discovered
+# at runtime by render_common for per-run RTL Pillow cards — font
+# binaries are never bundled or downloaded (text-only push); if
+# they are absent the cards strip RTL honestly instead of tofu.
 # Motion-design render family (motion-design/): node for HyperFrames
 # (HTML+GSAP -> MP4 via npx) + ffmpeg for mux/loudnorm/ffprobe. Node 22 LTS
 # via NodeSource — Debian bookworm's apt nodejs is 18, too old for
 # HyperFrames 0.8.217. ffmpeg is also what the video pipeline shells out
 # to; it was previously only present on dev machines, not in this image.
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates ffmpeg \
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates ffmpeg fonts-noto-core \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/* \
-    && node --version && ffmpeg -version | head -1
+    && node --version && ffmpeg -version | head -1 \
+    && (ls /usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf \
+          /usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf \
+        || echo "WARNING: Noto Arabic/Hebrew not found — RTL Pillow cards will strip RTL text (see docs/RTL-TEXT.md)")
 # Pre-download the rembg u2net model (~176 MB) so the first cutout render
 # online is not a runtime network fetch. Best-effort: it only runs once
 # rembg is in requirements.lock (refresh the lock with the documented

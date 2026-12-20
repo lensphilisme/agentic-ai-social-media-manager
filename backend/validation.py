@@ -13,14 +13,38 @@ One policy everywhere, so no route invents its own:
   LIMIT (unbounded on SQLite, an error on Postgres).
 - Engagement target URLs: http(s) with a host only — never
   ``javascript:``/``data:``/``file:`` values that later render as links.
+- URL length/host (wave 11): every user-supplied URL is capped at
+  ``MAX_URL_LENGTH`` chars with a real host (dotted or localhost), no
+  embedded credentials, no whitespace/control/backslash smuggling —
+  an invalid or huge URL is a plain 422, never a fetch hang or 500.
+- Bool-as-int (wave 11): ``StrictBaseModel`` is the base for API
+  request/response models. Pydantic's lax int accepts JSON ``true``
+  as 1 (bool subclasses int), so ``{"agent_id": true}`` silently meant
+  agent 1. A before-validator rejects booleans for int/float fields
+  (including ``list[int]`` items and int ``Literal``s) while leaving
+  every other lax conversion (``"5"``, ``5.0``) untouched, so legit
+  clients are unaffected.
+- Bool-in-dict (wave 12): the same check recurses into typed dicts —
+  ``dict[str, int]`` values may not be ``true``/``false`` and
+  ``dict[str, bool]`` values may not be ``0``/``1``. Untyped ``dict``
+  fields stay free-form here; the schemas that know their keys
+  (agent mixes/schedule/guardrails, template styles) validate those
+  keys themselves.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import types
+import typing
+from datetime import datetime, time, timedelta, timezone
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import BaseModel, model_validator
 
 PAST_GRACE = timedelta(seconds=60)
 SCHEDULED_PAST_MESSAGE = "Choose a scheduled time in the future."
+MAX_URL_LENGTH = 2048
+_URL_MESSAGE = "Enter a valid http(s) link (at most 2048 characters)."
 
 
 def as_utc(value: datetime | None) -> datetime | None:
@@ -49,15 +73,215 @@ def validate_pagination(limit: int, offset: int = 0, *, max_limit: int = 200) ->
     return limit, offset
 
 
+def _check_url_chars(url: str, message: str = _URL_MESSAGE) -> None:
+    if (
+        not url
+        or len(url) > MAX_URL_LENGTH
+        or "\\" in url
+        or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url)
+    ):
+        raise ValueError(message)
+
+
 def validate_http_url(value: str) -> str:
+    """A fetchable/linkable http(s) URL: scheme + real host + length cap.
+
+    Raises ValueError (pydantic turns it into a 422). Embedded
+    credentials (``https://user:pass@host``) are rejected: they are a
+    phishing/confusion vector in rendered links and never needed for
+    article/feed/media links. Single-label hosts other than localhost
+    are rejected (not a public link; the SSRF guard downstream still
+    decides what may actually be fetched).
+    """
     url = (value or "").strip()
+    _check_url_chars(url)
     try:
         parsed = urlsplit(url)
+        host = parsed.hostname
+        _port = parsed.port  # raises ValueError on a bogus port
     except ValueError:
-        raise ValueError("Enter a valid http(s) link.") from None
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc or any(c.isspace() for c in url):
-        raise ValueError("Enter a valid http(s) link.")
+        raise ValueError(_URL_MESSAGE) from None
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not host
+        or parsed.username
+        or parsed.password
+        or ("." not in host and host != "localhost")
+    ):
+        raise ValueError(_URL_MESSAGE)
     return url
+
+
+def validate_media_url(value: str) -> str:
+    """A media reference: our own stored-media path or an http(s) URL.
+
+    Uploads/template renders return ``/media-files/...``; anything else
+    must be a valid http(s) link (see ``validate_http_url``). Other
+    relative paths, ``javascript:``/``data:``/``file:`` and
+    protocol-relative values are a 422, not a stored broken post.
+    """
+    url = (value or "").strip()
+    _check_url_chars(
+        url, "Enter a valid media link (at most 2048 characters).")
+    if url.startswith("/media-files/"):
+        return url
+    return validate_http_url(url)
+
+
+def optional_http_url(value: str | None) -> str | None:
+    """``validate_http_url`` for optional fields; blank means omitted."""
+    if value is None or not str(value).strip():
+        return None
+    return validate_http_url(value)
+
+
+def optional_media_url(value: str | None) -> str | None:
+    """``validate_media_url`` for optional fields; blank means omitted."""
+    if value is None or not str(value).strip():
+        return None
+    return validate_media_url(value)
+
+
+def _scalar_categories(annotation: typing.Any) -> set[str]:
+    """{"numeric"} / {"bool"} / both / neither for a scalar annotation
+    (unions and Literals flattened; containers yield neither)."""
+    if annotation in (int, float):
+        return {"numeric"}
+    if annotation is bool:
+        return {"bool"}
+    origin = typing.get_origin(annotation)
+    args = typing.get_args(annotation)
+    if origin is typing.Literal:
+        cats = set()
+        for a in args:
+            if isinstance(a, bool):
+                cats.add("bool")
+            elif isinstance(a, (int, float)):
+                cats.add("numeric")
+        return cats
+    if origin is typing.Union or origin is types.UnionType:
+        cats = set()
+        for a in args:
+            cats |= _scalar_categories(a)
+        return cats
+    if origin is not None and origin is typing.Annotated and args:
+        return _scalar_categories(args[0])
+    return set()
+
+
+def _check_bool_mismatch(annotation: typing.Any, value: typing.Any,
+                         name: str, *, in_dict: bool = False) -> None:
+    """Reject bool-as-number / (inside dicts) number-as-bool for one
+    value against its annotation, recursing into typed containers.
+
+    Untyped ``dict``/``Any`` values are free-form and pass — schemas
+    with known dict keys validate those keys themselves. Plain bool
+    *fields* still accept 0/1 (lax compat); only bool values inside a
+    typed dict are strict, where 0/1 was never a documented form.
+    """
+    origin = typing.get_origin(annotation)
+    args = typing.get_args(annotation)
+    if origin is not None and origin is typing.Annotated and args:
+        _check_bool_mismatch(args[0], value, name, in_dict=in_dict)
+        return
+    if origin is typing.Union or origin is types.UnionType:
+        if isinstance(value, (dict, list, tuple, set, frozenset)):
+            matching = [
+                a for a in args
+                if (isinstance(value, dict)
+                    and typing.get_origin(a) in (dict, typing.Mapping))
+                or (isinstance(value, (list, tuple, set, frozenset))
+                    and typing.get_origin(a) in (list, tuple, set, frozenset))
+            ]
+            if len(matching) == 1:
+                _check_bool_mismatch(matching[0], value, name, in_dict=in_dict)
+            return
+        cats = _scalar_categories(annotation)
+    elif origin in (dict, typing.Mapping):
+        if isinstance(value, dict) and len(args) == 2:
+            for k, v in value.items():
+                _check_bool_mismatch(args[0], k, name, in_dict=True)
+                _check_bool_mismatch(args[1], v, name, in_dict=True)
+        return
+    elif origin in (list, set, frozenset, tuple):
+        if isinstance(value, (list, tuple, set, frozenset)) and args:
+            if origin is tuple and len(args) > 1 and args[1] is not Ellipsis:
+                for item_ann, item in zip(args, value):
+                    _check_bool_mismatch(item_ann, item, name, in_dict=in_dict)
+            else:
+                for item in value:
+                    _check_bool_mismatch(args[0], item, name, in_dict=in_dict)
+        return
+    else:
+        cats = _scalar_categories(annotation)
+    if isinstance(value, bool):
+        if "numeric" in cats and "bool" not in cats:
+            raise ValueError(f"{name} must be a number, not true/false")
+    elif in_dict and isinstance(value, int):
+        if "bool" in cats and "numeric" not in cats:
+            raise ValueError(f"{name} must be true/false, not a number")
+
+
+class StrictBaseModel(BaseModel):
+    """BaseModel that rejects JSON booleans for numeric fields.
+
+    Only dict input (a request body / explicit construction) is
+    checked; attribute input (response models built from ORM rows) is
+    server-side data and passes through. Nested models validate
+    themselves when they also inherit this base.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_bool_as_number(cls, data: typing.Any) -> typing.Any:
+        if not isinstance(data, dict):
+            return data
+        for name, field in cls.model_fields.items():
+            for key in {name, field.alias} - {None}:
+                if key in data:
+                    _check_bool_mismatch(field.annotation, data[key], name)
+        return data
+
+
+def validate_posting_schedule(schedule: typing.Any) -> None:
+    """The one posting_schedule policy (agent + influencer schemas).
+
+    ``{"type": "custom"|"frequency"|"auto", "timezone": IANA,
+    "times": ["HH:MM", ...] | "posts_per_day": 1..48}`` — anything
+    else is a plain ValueError (422), incl. ``posts_per_day: true``
+    (bool is an int subclass; wave 12). ``None``/``{}`` pass (unset).
+    Extra keys (e.g. ``timezone_mode``) are left alone.
+    """
+    if schedule is None:
+        return
+    if not isinstance(schedule, dict):
+        raise ValueError("posting_schedule must be an object")
+    if not schedule:
+        return
+    if not isinstance(schedule.get("type", "frequency"), str) \
+            or schedule.get("type", "frequency") not in {"custom", "frequency", "auto"}:
+        raise ValueError("Invalid schedule type")
+    try:
+        ZoneInfo(str(schedule.get("timezone", "UTC")))
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError("Invalid schedule timezone") from None
+    if schedule.get("type") == "custom":
+        times = schedule.get("times")
+        if not isinstance(times, list) or not 1 <= len(times) <= 48:
+            raise ValueError("Custom schedules need 1 to 48 times")
+        for raw in times:
+            try:
+                if not isinstance(raw, str) or len(raw) != 5 or raw[2] != ":":
+                    raise ValueError()
+                time(hour=int(raw[:2]), minute=int(raw[3:]))
+            except (ValueError, TypeError):
+                raise ValueError("Schedule times must use HH:MM") from None
+        if len(set(times)) != len(times):
+            raise ValueError("Schedule times must be unique")
+    elif "posts_per_day" in schedule:
+        n = schedule["posts_per_day"]
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 48:
+            raise ValueError("posts_per_day must be between 1 and 48")
 
 
 def unwrap_query_default(value):

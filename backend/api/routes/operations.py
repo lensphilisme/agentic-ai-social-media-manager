@@ -21,6 +21,7 @@ from backend.models.operations import AlertAcknowledgement, Job, ReplyAttempt, S
 from backend.models.page import Page
 from backend.models.post import Post
 from backend.security.auth import require_user
+from backend.security.roles import effective_owner_id
 from config.settings import settings
 
 router = APIRouter()
@@ -237,7 +238,8 @@ def _events(db: Session, sources: list, *, limit: int, offset: int, filters: Eve
 def activity(request: Request, limit: int = 50, offset: int = 0, filters: EventFilters = Depends(), db: Session = Depends(get_db)) -> dict:
     _pagination(limit, offset)
     user = require_user(request)
-    return {"items": _events(db, _activity_sources(user.id), limit=limit, offset=offset, filters=filters), "offset": offset, "limit": limit}
+    owner_id = effective_owner_id(request, user.id)
+    return {"items": _events(db, _activity_sources(owner_id), limit=limit, offset=offset, filters=filters), "offset": offset, "limit": limit}
 
 
 @router.get("/alerts")
@@ -245,15 +247,17 @@ def alerts(request: Request, limit: int = 50, offset: int = 0, unacknowledged_on
            filters: EventFilters = Depends(), db: Session = Depends(get_db)) -> dict:
     _pagination(limit, offset)
     user = require_user(request)
-    return {"items": _events(db, _alert_sources(user.id), limit=limit, offset=offset, filters=filters, alert_user_id=user.id,
+    owner_id = effective_owner_id(request, user.id)
+    return {"items": _events(db, _alert_sources(owner_id), limit=limit, offset=offset, filters=filters, alert_user_id=owner_id,
                              unacknowledged_only=unacknowledged_only), "offset": offset, "limit": limit}
 
 
 @router.get("/filters")
 def filters(request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    pages = db.execute(select(Page.id, Page.page_name, Page.page_id).where(Page.user_id == user.id).order_by(Page.page_name, Page.id).limit(300))
-    agents = db.execute(select(Agent.id, Agent.name, Agent.page_id).where(Agent.user_id == user.id).order_by(Agent.name, Agent.id).limit(300))
+    owner_id = effective_owner_id(request, user.id)
+    pages = db.execute(select(Page.id, Page.page_name, Page.page_id).where(Page.user_id == owner_id).order_by(Page.page_name, Page.id).limit(300))
+    agents = db.execute(select(Agent.id, Agent.name, Agent.page_id).where(Agent.user_id == owner_id).order_by(Agent.name, Agent.id).limit(300))
     return {"pages": [{"id": row.id, "name": row.page_name or row.page_id} for row in pages],
             "agents": [dict(row) for row in agents.mappings()]}
 
@@ -263,12 +267,13 @@ def acknowledge(alert_id: str, request: Request, db: Session = Depends(get_db)) 
     if len(alert_id) > 160:
         raise HTTPException(404, "Alert not found")
     user = require_user(request)
-    events = union_all(*_alert_sources(user.id)).subquery()
+    owner_id = effective_owner_id(request, user.id)
+    events = union_all(*_alert_sources(owner_id)).subquery()
     if db.execute(select(events.c.id).where(events.c.id == alert_id).limit(1)).first() is None:
         raise HTTPException(404, "Alert not found")
-    existing = db.query(AlertAcknowledgement).filter_by(user_id=user.id, alert_key=alert_id).first()
+    existing = db.query(AlertAcknowledgement).filter_by(user_id=owner_id, alert_key=alert_id).first()
     if existing is None:
-        db.add(AlertAcknowledgement(user_id=user.id, alert_key=alert_id))
+        db.add(AlertAcknowledgement(user_id=owner_id, alert_key=alert_id))
         try:
             db.commit()
         except IntegrityError:
@@ -288,11 +293,12 @@ def recommendations(request: Request, agent_id: int | None = None, page_id: int 
     if not 1 <= days <= 365:
         raise HTTPException(422, "days must be between 1 and 365")
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     latest = _latest_analytics()
     since = datetime.now(timezone.utc) - timedelta(days=days)
     query = select(Post.content_type, func.count(Post.id).label("sample_size"), func.avg(latest.c.engagement_rate).label("avg_engagement_rate")).select_from(Post).join(
         Agent, Agent.id == Post.agent_id).join(Page, Page.id == Post.page_id).join(latest, and_(latest.c.post_id == Post.id, latest.c.rank == 1)).where(
-            Agent.user_id == user.id, Page.user_id == user.id, Post.post_status == "published", Post.published_time >= since,
+            Agent.user_id == owner_id, Page.user_id == owner_id, Post.post_status == "published", Post.published_time >= since,
             latest.c.timestamp >= since, latest.c.impressions > 0, latest.c.engagement_rate >= 0)
     if agent_id is not None:
         query = query.where(Post.agent_id == agent_id)
@@ -324,11 +330,12 @@ def export_csv(request: Request, agent_id: int | None = None, page_id: int | Non
                from_iso: str | None = None, to_iso: str | None = None, status: str | None = None,
                include_metadata: bool = False, db: Session = Depends(get_db)) -> Response:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     start, end = _range(from_iso, to_iso)
     statuses = _filter_values(status, "status")
     latest = _latest_analytics()
     event_time = func.coalesce(Post.published_time, Post.scheduled_time)
-    base = select(Post.id).select_from(Post).join(Agent, Agent.id == Post.agent_id).join(Page, Page.id == Post.page_id).where(Agent.user_id == user.id, Page.user_id == user.id)
+    base = select(Post.id).select_from(Post).join(Agent, Agent.id == Post.agent_id).join(Page, Page.id == Post.page_id).where(Agent.user_id == owner_id, Page.user_id == owner_id)
     if agent_id is not None:
         base = base.where(Post.agent_id == agent_id)
     if page_id is not None:

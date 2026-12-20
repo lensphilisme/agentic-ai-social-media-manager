@@ -39,6 +39,12 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   // identity: a chain ("1.2.3.4, 5.6.7.8"), junk, or an over-long value
   // falls back to the shared "gateway" bucket instead of minting a fresh
   // rate-limit identity per caller-supplied string.
+  // Team workspace selection: forward only a well-formed owner id; the
+  // backend membership-checks it (403 for non-members). Without this
+  // the header was dropped here and editors silently acted on their
+  // own empty workspace.
+  const workspaceOwner = request.headers.get("x-workspace-owner-id")?.trim() || "";
+  if (/^[1-9]\d{0,18}$/.test(workspaceOwner)) headers.set("x-workspace-owner-id", workspaceOwner);
   const trustedHeader = process.env.TRUSTED_CLIENT_IP_HEADER?.trim().toLowerCase();
   const rawClient = trustedHeader && /^[a-z0-9][a-z0-9-]{0,63}$/.test(trustedHeader)
     ? request.headers.get(trustedHeader)?.trim() || ""
@@ -89,4 +95,4 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   return new Response(upstream.body, { status: upstream.status, headers: outgoing });
 }
 
-export { proxy as GET, proxy as POST, proxy as PATCH, proxy as DELETE, proxy as PUT };
+export { proxy as GET, proxy as HEAD, proxy as POST, proxy as PATCH, proxy as DELETE, proxy as PUT };

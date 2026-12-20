@@ -44,6 +44,9 @@ def request_token(request: Request) -> str | None:
     authorization = request.headers.get("authorization", "")
     if authorization.startswith("Bearer "):
         return authorization[7:].strip()
+    api_key = request.headers.get("x-api-key")
+    if api_key:
+        return api_key.strip()
     return request.cookies.get(COOKIE_NAME)
 
 
@@ -62,10 +65,62 @@ def check_origin(request: Request) -> None:
         raise HTTPException(403, "Origin is not allowed")
 
 
+def _require_api_key_user(request: Request, token: str) -> User:
+    """Wave 8 scoped API key auth (Bearer agk_… or X-Api-Key).
+
+    The key acts on its owner's workspace with its capped role, so the
+    existing tenant scoping + workspace-role guard apply unchanged.
+    Scopes gate read vs write; account/API-key/webhook/team management
+    is always refused so a leaked key cannot persist or escalate.
+    """
+    from backend.db.session import SessionLocal
+    from backend.external_access import api_key_rate_ok, touch_api_key, verify_api_key
+    from backend.security.roles import workspace_owner_id
+
+    with SessionLocal() as db:
+        row = verify_api_key(db, token)
+        if row is None:
+            raise HTTPException(401, "API key is invalid, expired, or revoked",
+                                headers={"WWW-Authenticate": "Bearer"})
+        path = request.url.path or "/"
+        for marker in ("/api/backend", "/api"):
+            if path.startswith(marker + "/"):
+                path = path[len(marker):]
+                break
+        if (path == "/account" or path.startswith("/account/")
+                or path == "/team" or path.startswith("/team/")
+                or path == "/notifications/webhooks"
+                or path.startswith("/notifications/webhooks/")):
+            raise HTTPException(
+                403, "API keys cannot manage account settings, API keys, webhooks, or the team")
+        scopes = set(row.scopes or [])
+        needed = "read" if request.method in {"GET", "HEAD", "OPTIONS"} else "write"
+        if needed not in scopes:
+            raise HTTPException(403, f"This API key does not have the '{needed}' scope")
+        if workspace_owner_id(request, row.user_id) != row.user_id:
+            raise HTTPException(403, "This API key is bound to a different workspace")
+        if not api_key_rate_ok(row.id):
+            raise HTTPException(429, "API key rate limit exceeded; wait a minute")
+        user = db.get(User, row.user_id)
+        if user is None:
+            raise HTTPException(401, "API key account no longer exists")
+        touch_api_key(db, row)
+        db.expunge(user)
+        request.state.workspace = (row.user_id, row.role)
+        request.state.api_key_id = row.id
+        request.state.auth_via = "api_key"
+    request.state.user = user
+    return user
+
+
 def require_user(request: Request) -> User:
     cached = getattr(request.state, "user", None)
     if cached is not None:
         return cached
+    presented = request_token(request)
+    if presented and presented.startswith("agk_"):
+        # Bearer API key: not cookie auth, so no CSRF origin check.
+        return _require_api_key_user(request, presented)
     check_origin(request)
     token = request_token(request)
     if not token or len(token) > 256:
@@ -88,6 +143,8 @@ def require_user(request: Request) -> User:
 
 def require_admin(request: Request) -> User:
     user = require_user(request)
+    if getattr(request.state, "auth_via", None) == "api_key":
+        raise HTTPException(403, "API keys cannot use administrator routes")
     if user.plan != "admin":
         raise HTTPException(403, "Administrator access required")
     return user

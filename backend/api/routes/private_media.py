@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Request, Response
 from backend.db import session as db_session
 from backend.security.auth import require_user
+from backend.security.roles import effective_owner_id
 from backend.security.media import private_key, check_media_owner, read_media, read_media_range, stat_media
 from backend.security.signed_media import verify_signed_media
 from backend.security.tenant import scope_session
@@ -42,7 +43,7 @@ def _parse_range(header: str | None, total: int) -> tuple[int, int] | None:
     return start, end
 
 
-@router.get('/{key:path}')
+@router.api_route('/{key:path}', methods=['GET', 'HEAD'])
 def preview(key: str, request: Request, expires: str | None = None, sig: str | None = None):
     key = private_key('/media-files/' + key)
     if not verify_signed_media(key, expires, sig):
@@ -50,10 +51,11 @@ def preview(key: str, request: Request, expires: str | None = None, sig: str | N
         # Instagram's media fetcher — a short-lived HMAC over this exact
         # file (see backend/security/signed_media.py), nothing broader.
         user = require_user(request)
+        owner_id = effective_owner_id(request, user.id)
         db = db_session.SessionLocal()
         try:
-            scope_session(db, user.id)
-            check_media_owner(db, key, user.id)
+            scope_session(db, owner_id)
+            check_media_owner(db, key, owner_id)
         finally:
             db.close()
     total, mime = stat_media(key)
@@ -64,6 +66,13 @@ def preview(key: str, request: Request, expires: str | None = None, sig: str | N
                'Content-Security-Policy': "default-src 'none'; sandbox",
                'Content-Disposition': 'inline' if mime != 'application/octet-stream' else 'attachment',
                'Accept-Ranges': 'bytes'}
+    headers['ETag'] = f'"{total}"'
+    if request.method == 'HEAD':
+        # Meta's fetcher probes with HEAD/Range first: answer from
+        # stat alone — loading the whole blob for a HEAD is slow and
+        # spikes RAM on the 512MB tier.
+        headers['Content-Length'] = str(total)
+        return Response(b'', media_type=mime, headers=headers)
     byte_range = _parse_range(request.headers.get('range'), total)
     if byte_range is not None:
         start, end = byte_range

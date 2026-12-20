@@ -109,8 +109,12 @@ def resolve_auto_slots(cfg: ScheduleConfig, *, db, user_id: int, page_id: int,
 
     Best hours come from ``best_time_to_post``'s by-hour buckets for
     this Page (hours holding at least the per-slot minimum of measured
-    posts, ranked by average engagement points), applied daily in the
-    schedule timezone. If fewer proven hours exist than posts/day, the
+    posts), applied daily in the schedule timezone. Wave 5 posting-time
+    learning ranks those proven hours by engagement points shrunk
+    toward the Page mean (two pseudo-posts at the mean), so one lucky
+    post cannot crown an hour over repeatedly-proven ones — the same
+    ranking ``backend.wave5_features.page_posting_time_learning``
+    reports per Page. If fewer proven hours exist than posts/day, the
     remaining daily slots are filled from the default times and the
     basis says so.
     """
@@ -135,10 +139,17 @@ def resolve_auto_slots(cfg: ScheduleConfig, *, db, user_id: int, page_id: int,
             "timezone": cfg.timezone or "UTC",
             "hours": [t.hour for t in _default_times(posts_per_day)],
         }
+    overall = result.get("overall_avg_engagement_points") or 0
+
+    def _shrunk(row) -> float:
+        posts = int(row.get("posts") or 0)
+        avg = row.get("avg_engagement_points") or 0
+        return (posts * avg + 2.0 * overall) / (posts + 2.0)
+
     proven = sorted(
         (row for row in result.get("by_hour", [])
          if int(row.get("posts") or 0) >= BEST_TIME_MIN_PER_SLOT),
-        key=lambda row: (row.get("avg_engagement_points") or 0, row.get("posts") or 0),
+        key=lambda row: (_shrunk(row), row.get("posts") or 0),
         reverse=True)
     best_hours = [int(row["hour"]) for row in proven[:posts_per_day]]
     if not best_hours:
@@ -169,6 +180,7 @@ def resolve_auto_slots(cfg: ScheduleConfig, *, db, user_id: int, page_id: int,
         "timezone": cfg.timezone or "UTC",
         "hours": sorted(chosen),
         "best_hours": sorted(best_hours),
+        "ranking": "shrunk_avg_engagement_points",
         "filled_from_default": len(chosen) - len(best_hours),
         "strongest_slot": (
             {"weekday_label": top.get("weekday_label"), "hour": top.get("hour"),

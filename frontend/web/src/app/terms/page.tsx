@@ -64,6 +64,7 @@ export default function TermsPage() {
             "Violate Meta’s Platform Terms, Developer Policies, Community Standards, or any other applicable Meta policy.",
             "Publish content that is unlawful, infringing, harassing, hateful, or otherwise harmful, or that impersonates another person or brand.",
             "Connect or act on Pages or accounts you do not own or do not have permission to manage.",
+            "Send direct messages to people who have not interacted with your Page or account, or use comment-to-message automation to spam, mislead, or message anyone who has asked you to stop.",
             "Attempt to gain unauthorized access to the app, other users’ accounts, or our systems; interfere with the service; or misuse the app’s APIs or rate limits.",
             "Use the app in any way that breaks applicable law or regulation.",
           ]}

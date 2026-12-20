@@ -58,7 +58,7 @@ export function AgentHealthDashboard({ zone }: { zone: string }) {
     try {
       if (action === "run") {
         await apiPostJson(`/agents/${item.agent_id}/run-cycle`, {});
-        setNotice(`${item.name}: one cycle started.`);
+        setNotice(`${item.name}: run started — watch Activity for progress.`);
       } else {
         await apiPatchJson(`/agents/${item.agent_id}`, {
           status: action === "pause" ? "paused" : "active",

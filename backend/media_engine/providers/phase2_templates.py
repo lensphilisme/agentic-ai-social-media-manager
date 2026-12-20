@@ -34,6 +34,10 @@ from backend.media_engine.providers.render_common import (
     RenderResult,
     _bundled_font,
     _wrap_text,
+    strip_unsupported_glyphs,
+    draw_text_mixed,
+    text_bbox_mixed,
+    text_length_mixed,
     contrast_ratio,
     draw_watermark,
     parse_color,
@@ -50,6 +54,12 @@ DARK_CARD = (21, 32, 43)   # X dark
 GREY = (113, 118, 123)
 X_GREY = (83, 100, 113)    # #536471 (light X secondary)
 X_GREY_DARK = (113, 118, 123)  # #71767B (dark X secondary)
+# Readability floor for the X-card body (wave 11): DESIGN-SPECS §9 puts
+# body text at 28-36 px on a 1200-wide card. Shrink-to-fit must never
+# go below this floor — copy that still does not fit at the floor is
+# truncated with an ellipsis instead of becoming unreadable or
+# overflowing the card.
+X_POST_BODY_MIN_FONT = 28
 
 
 def _to_png(img: Image.Image, prompt: str) -> RenderResult:
@@ -256,15 +266,15 @@ def _finish(img: Image.Image, prompt: str, kwargs: dict, default_position: str =
 
 
 def _text_height(draw, line: str, font) -> int:
-    bbox = draw.textbbox((0, 0), line, font=font)
+    bbox = text_bbox_mixed(draw, (0, 0), line, font=font)
     return (bbox[3] - bbox[1]) + 8
 
 
 def _draw_centered(draw, lines: list[str], font, y: int, w: int, fill) -> int:
     for line in lines:
-        bbox = draw.textbbox((0, 0), line, font=font)
+        bbox = text_bbox_mixed(draw, (0, 0), line, font=font)
         x = (w - (bbox[2] - bbox[0])) // 2
-        draw.text((x, y), line, font=font, fill=fill)
+        draw_text_mixed(draw, (x, y), line, font=font, fill=fill)
         y += _text_height(draw, line, font)
     return y
 
@@ -276,7 +286,7 @@ def _fit_font(draw, text: str, font_key: str, size: int, max_width: int,
     while size > min_size:
         font = _bundled_font(font_key, size, weight=weight)
         lines = _wrap_text(draw, text, font, max_width)
-        if lines and max(draw.textlength(ln, font=font) for ln in lines) <= max_width:
+        if lines and max(text_length_mixed(draw, ln, font=font) for ln in lines) <= max_width:
             return font, lines
         size -= 4
     font = _bundled_font(font_key, min_size, weight=weight)
@@ -298,6 +308,33 @@ def _fit_block(draw, text: str, font_key: str, size: int, max_width: int,
         size -= 4
     font = _bundled_font(font_key, min_size, weight=weight)
     return font, _wrap_text(draw, text or "", font, max_width)
+
+
+def _ellipsize(draw, text: str, font, max_width: int) -> str:
+    """One line, honestly truncated with "..." to fit ``max_width``."""
+    if draw.textlength(text, font=font) <= max_width:
+        return text
+    trimmed = text.rstrip()
+    while trimmed and draw.textlength(trimmed + "...", font=font) > max_width:
+        trimmed = trimmed[:-1].rstrip()
+    return (trimmed + "...") if trimmed else "..."
+
+
+def _truncate_lines(draw, lines: list[str], font, max_width: int,
+                    max_height: int) -> list[str]:
+    """Keep as many wrapped lines as fit ``max_height``; when copy is
+    dropped, the last kept line ends with "..." so the truncation is
+    visible rather than silent. At least one line is always kept."""
+    kept: list[str] = []
+    used = 0
+    for line in lines:
+        height = _text_height(draw, line, font)
+        if kept and used + height > max_height:
+            kept[-1] = _ellipsize(draw, kept[-1] + "...", font, max_width)
+            return kept
+        kept.append(line)
+        used += height
+    return kept
 
 
 def _gradient_bar(draw, img_w: int, img_h: int, c1, c2, *, vertical: bool = True,
@@ -339,21 +376,21 @@ def render_quote_template(*, text: str, attribution: str | None = None, size=(10
     img = Image.new("RGB", (w, h), st["background"])
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
-    draw.text((pad, pad // 2), "\u201c", font=_bundled_font("serif", max(140, w // 6)), fill=st["accent"])
+    draw_text_mixed(draw, (pad, pad // 2), "\u201c", font=_bundled_font("serif", max(140, w // 6)), fill=st["accent"])
     reserve = 110 if attribution else 40
     quote_font, lines = _fit_block(draw, text or "", "serif", max(64, w // 13),
                                    w - 2 * pad, h - 2 * pad - reserve,
                                    min_size=34, weight=700)
     y = h // 2 - sum(_text_height(draw, ln, quote_font) for ln in lines) // 2
     for line in lines:
-        bbox = draw.textbbox((0, 0), line, font=quote_font)
+        bbox = text_bbox_mixed(draw, (0, 0), line, font=quote_font)
         x = (w - (bbox[2] - bbox[0])) // 2
-        draw.text((x, y), line, font=quote_font, fill=st["text"])
+        draw_text_mixed(draw, (x, y), line, font=quote_font, fill=st["text"])
         y += _text_height(draw, line, quote_font)
     if attribution:
         attr_font = _bundled_font("sans", max(26, w // 36))
         y += 30
-        draw.text((pad, y), f"\u2014 {attribution}", font=attr_font, fill=st["accent"])
+        draw_text_mixed(draw, (pad, y), strip_unsupported_glyphs(f"\u2014 {attribution}", attr_font), font=attr_font, fill=st["accent"])
     return _finish(img, f"quote template: {text[:120]}", kwargs, default_position="bottom-center")
 
 
@@ -373,31 +410,42 @@ def _render_x_post_image(*, text: str, display_name: str = "Influencer", handle:
     pad = max(48, int(60 * scale))
     r = max(36, int(40 * scale))  # avatar radius → 72–96 px diameter at 1200
     draw.ellipse([pad, pad, pad + 2 * r, pad + 2 * r], fill=st["accent"])
+    display_name = strip_unsupported_glyphs(display_name) or "Influencer"
+    handle = strip_unsupported_glyphs(handle) or "@influencer"
     initial = (display_name.strip()[:1] or "?").upper()
     f_init = _bundled_font("sans", max(28, int(32 * scale)), weight=700)
-    ib = draw.textbbox((0, 0), initial, font=f_init)
-    draw.text((pad + r - (ib[2] - ib[0]) // 2, pad + r - (ib[3] - ib[1]) // 2 - ib[1]),
+    ib = text_bbox_mixed(draw, (0, 0), initial, font=f_init)
+    draw_text_mixed(draw, (pad + r - (ib[2] - ib[0]) // 2, pad + r - (ib[3] - ib[1]) // 2 - ib[1]),
               initial, font=f_init, fill=WHITE)
     name_font = _bundled_font("sans", max(30, int(32 * scale)), weight=700)  # §9: 30–34 px
     handle_font = _bundled_font("sans", max(26, int(27 * scale)))            # §9: 26–28 px
     tx = pad + 2 * r + 16
-    draw.text((tx, pad + 4), display_name, font=name_font, fill=fg)
-    draw.text((tx, pad + int(38 * scale)), handle, font=handle_font, fill=secondary)
+    draw_text_mixed(draw, (tx, pad + 4),
+                    _ellipsize(draw, display_name, name_font, w - pad - tx),
+                    font=name_font, fill=fg)
+    draw_text_mixed(draw, (tx, pad + int(38 * scale)),
+                    _ellipsize(draw, handle, handle_font, w - pad - tx),
+                    font=handle_font, fill=secondary)
     y = pad + 2 * r + 24
+    # Floor, not shrink-below-readable: at the floor, overflow copy is
+    # truncated with a visible ellipsis (reserve the engagement row).
+    body_floor = max(X_POST_BODY_MIN_FONT, int(X_POST_BODY_MIN_FONT * scale))
+    body_max_h = h - y - pad - (56 if kwargs.get("engagement") else 20)
     body_font, lines = _fit_block(draw, text or "", "sans", max(28, int(32 * scale)),
-                                  w - 2 * pad, h - y - pad - 20, min_size=22)
+                                  w - 2 * pad, body_max_h, min_size=body_floor)
+    lines = _truncate_lines(draw, lines, body_font, w - 2 * pad, body_max_h)
     for line in lines:
-        draw.text((pad, y), line, font=body_font, fill=fg)
+        draw_text_mixed(draw, (pad, y), line, font=body_font, fill=fg)
         y += _text_height(draw, line, body_font)
     engagement = kwargs.get("engagement") or {}
     if engagement:
         eng_font = _bundled_font("sans", max(24, int(26 * scale)))
         parts = []
-        for label, key in (("💬", "replies"), ("🔁", "reposts"), ("♥", "likes")):
+        for label, key in (("Replies", "replies"), ("Reposts", "reposts"), ("Likes", "likes")):
             if key in engagement:
                 parts.append(f"{label} {_compact_count(engagement[key])}")
         if parts:
-            draw.text((pad, h - pad - 10), "   ".join(parts), font=eng_font, fill=secondary)
+            draw_text_mixed(draw, (pad, h - pad - 10), "   ".join(parts), font=eng_font, fill=secondary)
     return img
 
 
@@ -422,7 +470,7 @@ def render_bold_type_template(*, text: str, accent: Tuple[int, int, int] = BRASS
                              min_size=40)
     y = h // 2 - sum(_text_height(draw, ln, font) for ln in lines) // 2
     for line in lines:
-        draw.text((pad, y), line, font=font, fill=st["text"])
+        draw_text_mixed(draw, (pad, y), line, font=font, fill=st["text"])
         y += _text_height(draw, line, font)
     return _finish(img, f"bold_type template: {text[:120]}", kwargs)
 
@@ -461,8 +509,9 @@ def render_story_template(*, text: str, handle: str = "@influencer", size=(1080,
     y = min(max(260, h // 2 - total_h // 2), h - 450 - total_h)
     y = _draw_centered(draw, lines, font, y, w, st["text"])
     footer_font = _bundled_font("sans", max(28, w // 34))
-    fb = draw.textbbox((0, 0), handle, font=footer_font)
-    draw.text(((w - (fb[2] - fb[0])) // 2, h - 380), handle, font=footer_font, fill=st["accent"])
+    handle = strip_unsupported_glyphs(handle, footer_font)
+    fb = text_bbox_mixed(draw, (0, 0), handle, font=footer_font)
+    draw_text_mixed(draw, ((w - (fb[2] - fb[0])) // 2, h - 380), handle, font=footer_font, fill=st["accent"])
     return _finish(img, f"story_9_16 template: {text[:120]}", kwargs, default_position="bottom-center")
 
 
@@ -480,7 +529,7 @@ def render_serif_quote_template(*, text: str, attribution: str | None = None, si
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
     mark_font = _bundled_font("serif", max(120, w // 7), weight=700)
-    draw.text((pad, pad // 3), "\u201c", font=mark_font, fill=st["accent"])
+    draw_text_mixed(draw, (pad, pad // 3), "\u201c", font=mark_font, fill=st["accent"])
     reserve = 120 if attribution else 40
     font, lines = _fit_block(draw, text or "", "serif2", max(70, w // 13),
                              w - 2 * pad, h - 2 * pad - reserve,
@@ -490,7 +539,7 @@ def render_serif_quote_template(*, text: str, attribution: str | None = None, si
     if attribution:
         attr_font = _bundled_font("sans", max(32, w // 30), weight=700)
         y += 36
-        y = _draw_centered(draw, [f"\u2014 {attribution}"], attr_font, y, w, st["text"])
+        y = _draw_centered(draw, [strip_unsupported_glyphs(f"\u2014 {attribution}", attr_font)], attr_font, y, w, st["text"])
     return _finish(img, f"{template_id} template: {text[:120]}", kwargs, default_position="bottom-center")
 
 
@@ -518,12 +567,12 @@ def render_gradient_bar_template(*, text: str, size=(1080, 1080), template_id: s
     total_h = sum(_text_height(draw, ln, head_font) for ln in lines) + body_h
     y = h // 2 - total_h // 2
     for line in lines:
-        draw.text((pad + bar_w, y), line, font=head_font, fill=st["text"])
+        draw_text_mixed(draw, (pad + bar_w, y), line, font=head_font, fill=st["text"])
         y += _text_height(draw, line, head_font)
     if body_lines:
         y += 24
         for line in body_lines:
-            draw.text((pad + bar_w, y), line, font=body_font, fill=st["text"])
+            draw_text_mixed(draw, (pad + bar_w, y), line, font=body_font, fill=st["text"])
             y += _text_height(draw, line, body_font)
     return _finish(img, f"{template_id} template: {text[:120]}", kwargs)
 
@@ -549,12 +598,12 @@ def render_gradient_top_bar_template(*, text: str, size=(1080, 1080), **kwargs) 
     total_h = sum(_text_height(draw, ln, head_font) for ln in lines) + body_h
     y = h // 2 - total_h // 2
     for line in lines:
-        draw.text((pad, y), line, font=head_font, fill=st["text"])
+        draw_text_mixed(draw, (pad, y), line, font=head_font, fill=st["text"])
         y += _text_height(draw, line, head_font)
     if body_lines:
         y += 24
         for line in body_lines:
-            draw.text((pad, y), line, font=body_font, fill=st["text"])
+            draw_text_mixed(draw, (pad, y), line, font=body_font, fill=st["text"])
             y += _text_height(draw, line, body_font)
     return _finish(img, "gradient_top_bar template: " + text[:120], kwargs)
 
@@ -569,14 +618,21 @@ def render_stat_card_template(*, text: str, size=(1080, 1080), **kwargs) -> Rend
     img = Image.new("RGB", (w, h), st["background"])
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
-    num_font, _ = _fit_font(draw, text or "", "grotesque_black", max(160, w // 6),
-                            w - 2 * pad, min_size=96)
     label = str(kwargs.get("label") or "")
     support = str(kwargs.get("support") or kwargs.get("body") or "")
     source = str(kwargs.get("source") or "")
     source_font = _bundled_font("sans", max(24, w // 42))
+    # Shrink-to-fit BOTH dimensions: a short stat ("87%") keeps the
+    # enormous display size, but long copy routed here (autonomous
+    # quote text is not always a number) must shrink instead of
+    # clipping off the bottom (QA round 3: text ran past the canvas).
+    reserve = (h // 5 if label else 0) + (h // 3 if support else 0) \
+        + (56 if source else 0) + 28
+    num_font, num_lines = _fit_block(
+        draw, text or "", "grotesque_black", max(160, w // 6),
+        w - 2 * pad, max(120, h - 2 * pad - reserve), min_size=40)
     # Label/support wrap fully and shrink to fit — never 2-line truncated.
-    blocks = [(_wrap_text(draw, text or "", num_font, w - 2 * pad), num_font, st["accent"])]
+    blocks = [(num_lines, num_font, st["accent"])]
     if label:
         lf, ll = _fit_block(draw, label, "sans", max(36, w // 27),
                             w - 2 * pad, h // 5, min_size=28, weight=700)
@@ -593,13 +649,14 @@ def render_stat_card_template(*, text: str, size=(1080, 1080), **kwargs) -> Rend
     y = max(pad, h // 2 - total_h // 2)
     for i, (lines, f, fill) in enumerate(blocks):
         for line in lines:
-            bbox = draw.textbbox((0, 0), line, font=f)
-            draw.text(((w - (bbox[2] - bbox[0])) // 2, y), line, font=f, fill=fill)
+            bbox = text_bbox_mixed(draw, (0, 0), line, font=f)
+            draw_text_mixed(draw, ((w - (bbox[2] - bbox[0])) // 2, y), line, font=f, fill=fill)
             y += _text_height(draw, line, f)
         y += 28 if i == 0 else 20
+    source = strip_unsupported_glyphs(source, source_font)
     if source:
-        sb = draw.textbbox((0, 0), source, font=source_font)
-        draw.text(((w - (sb[2] - sb[0])) // 2, h - pad - 20), source, font=source_font, fill=MUTED)
+        sb = text_bbox_mixed(draw, (0, 0), source, font=source_font)
+        draw_text_mixed(draw, ((w - (sb[2] - sb[0])) // 2, h - pad - 20), source, font=source_font, fill=MUTED)
     return _finish(img, f"stat_card template: {text[:120]}", kwargs)
 
 
@@ -618,7 +675,7 @@ def render_question_template(*, text: str, size=(1080, 1080), template_id: str =
                                  min_size=36)
     y = pad + 40
     for line in q_lines:
-        draw.text((pad, y), line, font=q_font, fill=st["text"])
+        draw_text_mixed(draw, (pad, y), line, font=q_font, fill=st["text"])
         y += _text_height(draw, line, q_font)
     y += 40
     opt_font = _bundled_font("sans", max(32, w // 30))
@@ -631,18 +688,18 @@ def render_question_template(*, text: str, size=(1080, 1080), template_id: str =
         cx, cy = pad + 28, y + row_h // 2
         draw.ellipse([cx, cy - 22, cx + 44, cy + 22], fill=st["accent"])
         letter = "ABCD"[idx]
-        lb = draw.textbbox((0, 0), letter, font=chip_font)
-        draw.text((cx + 22 - (lb[2] - lb[0]) // 2, cy - (lb[3] - lb[1]) // 2 - lb[1]),
+        lb = text_bbox_mixed(draw, (0, 0), letter, font=chip_font)
+        draw_text_mixed(draw, (cx + 22 - (lb[2] - lb[0]) // 2, cy - (lb[3] - lb[1]) // 2 - lb[1]),
                   letter, font=chip_font, fill=WHITE)
         of, olines = _fit_block(draw, opt, "sans", opt_font.size,
                                 w - 2 * pad - 120, row_h - 12, min_size=24)
         oy = y + (row_h - sum(_text_height(draw, ln, of) for ln in olines)) // 2
         for ln in olines:
-            draw.text((pad + 92, oy), ln, font=of, fill=st["text"])
+            draw_text_mixed(draw, (pad + 92, oy), ln, font=of, fill=st["text"])
             oy += _text_height(draw, ln, of)
         y += row_h + 18
     footer_font = _bundled_font("sans", max(28, w // 36))
-    draw.text((pad, h - pad - 10), "Answer in the comments", font=footer_font, fill=MUTED)
+    draw_text_mixed(draw, (pad, h - pad - 10), "Answer in the comments", font=footer_font, fill=MUTED)
     return _finish(img, f"{template_id} template: {text[:120]}", kwargs)
 
 
@@ -661,8 +718,8 @@ def render_question_binary_template(*, text: str, size=(1080, 1080), **kwargs) -
                                  min_size=36)
     y = pad + 40
     for line in q_lines:
-        bbox = draw.textbbox((0, 0), line, font=q_font)
-        draw.text(((w - (bbox[2] - bbox[0])) // 2, y), line, font=q_font, fill=st["text"])
+        bbox = text_bbox_mixed(draw, (0, 0), line, font=q_font)
+        draw_text_mixed(draw, ((w - (bbox[2] - bbox[0])) // 2, y), line, font=q_font, fill=st["text"])
         y += _text_height(draw, line, q_font)
     half_h = (h - y - pad - 80) // 2
     opt_font = _bundled_font("grotesque_black", max(48, w // 20))
@@ -674,12 +731,13 @@ def render_question_binary_template(*, text: str, size=(1080, 1080), **kwargs) -
                                w - 2 * pad - 40, half_h - 24, min_size=30)
         ly = top + half_h // 2 - sum(_text_height(draw, ln, of) for ln in lines) // 2
         for line in lines:
-            bbox = draw.textbbox((0, 0), line, font=of)
-            draw.text(((w - (bbox[2] - bbox[0])) // 2, ly), line, font=of, fill=WHITE)
+            bbox = text_bbox_mixed(draw, (0, 0), line, font=of)
+            fg = INK if contrast_ratio(INK, col) >= contrast_ratio(WHITE, col) else WHITE
+            draw_text_mixed(draw, ((w - (bbox[2] - bbox[0])) // 2, ly), line, font=of, fill=fg)
             ly += _text_height(draw, line, of)
     footer_font = _bundled_font("sans", max(28, w // 36))
-    fb = draw.textbbox((0, 0), "Answer in the comments", font=footer_font)
-    draw.text(((w - (fb[2] - fb[0])) // 2, h - pad - 10), "Answer in the comments",
+    fb = text_bbox_mixed(draw, (0, 0), "Answer in the comments", font=footer_font)
+    draw_text_mixed(draw, ((w - (fb[2] - fb[0])) // 2, h - pad - 10), "Answer in the comments",
               font=footer_font, fill=MUTED)
     return _finish(img, f"question_binary template: {text[:120]}", kwargs)
 
@@ -709,19 +767,19 @@ def render_carousel_cover_template(*, text: str, size=(1080, 1350), **kwargs) ->
     total_h = sum(_text_height(draw, ln, head_font) for ln in lines) + body_h
     y = h // 2 - total_h // 2
     for line in lines:
-        draw.text((pad, y), line, font=head_font, fill=st["text"])
+        draw_text_mixed(draw, (pad, y), line, font=head_font, fill=st["text"])
         y += _text_height(draw, line, head_font)
     if body_lines:
         y += 32
         for line in body_lines:
-            draw.text((pad, y), line, font=body_font, fill=st["text"])
+            draw_text_mixed(draw, (pad, y), line, font=body_font, fill=st["text"])
             y += _text_height(draw, line, body_font)
     cue_font = _bundled_font("sans", max(28, w // 36), weight=700)
-    draw.text((pad, h - pad - 60), "Swipe →", font=cue_font, fill=st["accent"])
+    draw_text_mixed(draw, (pad, h - pad - 60), "Swipe →", font=cue_font, fill=st["accent"])
     count_font = _bundled_font("sans", max(28, w // 36))
     count = f"1/{total}"
-    cb = draw.textbbox((0, 0), count, font=count_font)
-    draw.text((w - pad - (cb[2] - cb[0]), h - pad - 60), count, font=count_font, fill=MUTED)
+    cb = text_bbox_mixed(draw, (0, 0), count, font=count_font)
+    draw_text_mixed(draw, (w - pad - (cb[2] - cb[0]), h - pad - 60), count, font=count_font, fill=MUTED)
     # progress bar
     draw.rectangle([pad, h - pad - 110, w - pad, h - pad - 104], fill=(60, 60, 60))
     draw.rectangle([pad, h - pad - 110, pad + (w - 2 * pad) // total, h - pad - 104], fill=st["accent"])
@@ -754,19 +812,19 @@ def render_carousel_body_template(*, text: str, size=(1080, 1350), **kwargs) -> 
     total_h = sum(_text_height(draw, ln, head_font) for ln in head_lines) + body_h
     y = max(pad + 40, (h - total_h) // 2)
     for line in head_lines:
-        draw.text((pad, y), line, font=head_font, fill=st["text"])
+        draw_text_mixed(draw, (pad, y), line, font=head_font, fill=st["text"])
         y += _text_height(draw, line, head_font)
     if body_lines:
         y += 36
         # Accent rule between heading and body.
         draw.rectangle([pad, y - 18, pad + 72, y - 12], fill=st["accent"])
         for line in body_lines:
-            draw.text((pad, y), line, font=body_font, fill=st["text"])
+            draw_text_mixed(draw, (pad, y), line, font=body_font, fill=st["text"])
             y += _text_height(draw, line, body_font)
     num = int(kwargs.get("slide_number") or 2)
     total = int(kwargs.get("total_slides") or kwargs.get("total") or 7)
     num_font = _bundled_font("sans", max(26, w // 38))
-    draw.text((pad, h - pad - 40), f"{num}/{total}", font=num_font, fill=MUTED)
+    draw_text_mixed(draw, (pad, h - pad - 40), f"{num}/{total}", font=num_font, fill=MUTED)
     return _finish(img, f"carousel_body template: {text[:120]}", kwargs)
 
 
@@ -798,14 +856,14 @@ def render_carousel_end_template(*, text: str, size=(1080, 1350), **kwargs) -> R
     total_h = sum(_text_height(draw, ln, head_font) for ln in lines) + sub_h
     y = h // 2 - total_h // 2
     for line in lines:
-        bbox = draw.textbbox((0, 0), line, font=head_font)
-        draw.text(((w - (bbox[2] - bbox[0])) // 2, y), line, font=head_font, fill=st["text"])
+        bbox = text_bbox_mixed(draw, (0, 0), line, font=head_font)
+        draw_text_mixed(draw, ((w - (bbox[2] - bbox[0])) // 2, y), line, font=head_font, fill=st["text"])
         y += _text_height(draw, line, head_font)
     if sub_lines:
         y += 36
         for line in sub_lines:
-            sb = draw.textbbox((0, 0), line, font=sub_font)
-            draw.text(((w - (sb[2] - sb[0])) // 2, y), line, font=sub_font, fill=st["accent"])
+            sb = text_bbox_mixed(draw, (0, 0), line, font=sub_font)
+            draw_text_mixed(draw, ((w - (sb[2] - sb[0])) // 2, y), line, font=sub_font, fill=st["accent"])
             y += _text_height(draw, line, sub_font)
     return _finish(img, f"carousel_end template: {text[:120]}", kwargs, default_position="bottom-center")
 
@@ -821,11 +879,11 @@ def render_mono_type_template(*, text: str, size=(1080, 1080), **kwargs) -> Rend
                              w - 2 * pad, h - 2 * pad, min_size=28)
     y = h // 2 - sum(_text_height(draw, ln, font) for ln in lines) // 2
     for line in lines:
-        draw.text((pad, y), line, font=font, fill=st["text"])
+        draw_text_mixed(draw, (pad, y), line, font=font, fill=st["text"])
         y += _text_height(draw, line, font)
     # cursor block after the last line
     last = lines[-1] if lines else ""
-    cx = pad + int(draw.textlength(last, font=font)) + 8
+    cx = pad + int(text_length_mixed(draw, last, font=font)) + 8
     draw.rectangle([cx, y - _text_height(draw, last or "M", font) + 6, cx + 22, y - 6], fill=st["accent"])
     return _finish(img, f"mono_type template: {text[:120]}", kwargs)
 
@@ -844,8 +902,8 @@ def render_story_headline_template(*, text: str, size=(1080, 1920), **kwargs) ->
                                   min_size=44)
     y = 300  # inside the safe block, top third
     for line in lines:
-        bbox = draw.textbbox((0, 0), line, font=head_font)
-        draw.text(((w - (bbox[2] - bbox[0])) // 2, y), line, font=head_font, fill=st["text"])
+        bbox = text_bbox_mixed(draw, (0, 0), line, font=head_font)
+        draw_text_mixed(draw, ((w - (bbox[2] - bbox[0])) // 2, y), line, font=head_font, fill=st["text"])
         y += _text_height(draw, line, head_font)
     sub = str(kwargs.get("subtext") or kwargs.get("body") or "")
     if sub:
@@ -855,13 +913,14 @@ def render_story_headline_template(*, text: str, size=(1080, 1920), **kwargs) ->
                                            min_size=30)
         y = 900
         for line in body_lines:
-            bbox = draw.textbbox((0, 0), line, font=body_font)
-            draw.text(((w - (bbox[2] - bbox[0])) // 2, y), line, font=body_font, fill=st["text"])
+            bbox = text_bbox_mixed(draw, (0, 0), line, font=body_font)
+            draw_text_mixed(draw, ((w - (bbox[2] - bbox[0])) // 2, y), line, font=body_font, fill=st["text"])
             y += _text_height(draw, line, body_font)
     handle = str(kwargs.get("handle") or "@influencer")
     hf = _bundled_font("sans", max(30, w // 34))
-    hb = draw.textbbox((0, 0), handle, font=hf)
-    draw.text(((w - (hb[2] - hb[0])) // 2, h - 380), handle, font=hf, fill=st["accent"])
+    handle = strip_unsupported_glyphs(handle, hf)
+    hb = text_bbox_mixed(draw, (0, 0), handle, font=hf)
+    draw_text_mixed(draw, ((w - (hb[2] - hb[0])) // 2, h - 380), handle, font=hf, fill=st["accent"])
     return _finish(img, f"story_headline template: {text[:120]}", kwargs, default_position="bottom-center")
 
 
@@ -1095,9 +1154,10 @@ def render_headline_card(
     y = pad + 28
     if kicker or title:
         kicker_font = _bundled_font("sans", max(20, w // 42), weight=700)
-        kicker_text = (kicker or title or "").upper()
-        draw.text((pad, y), kicker_text, font=kicker_font, fill=st["accent"])
-        y += max(30, w // 28)
+        kicker_text = strip_unsupported_glyphs((kicker or title or "").upper(), kicker_font)
+        for kline in _wrap_text(draw, kicker_text, kicker_font, w - 2 * pad):
+            draw_text_mixed(draw, (pad, y), kline, font=kicker_font, fill=st["accent"])
+            y += max(30, w // 28)
     # Body/subtext is content: it used to be accepted and never drawn.
     sub = str(kwargs.get("subtext") or kwargs.get("body") or "")
     body_font, body_lines = (None, [])
@@ -1110,13 +1170,13 @@ def render_headline_card(
                                       h - y - pad - body_h, min_size=36,
                                       weight=700)
     for line in lines:
-        draw.text((pad, y), line, font=headline_font, fill=st["text"])
+        draw_text_mixed(draw, (pad, y), line, font=headline_font, fill=st["text"])
         y += _text_height(draw, line, headline_font)
     if body_lines:
         y += 36
         draw.rectangle([pad, y - 20, pad + 72, y - 14], fill=st["accent"])
         for line in body_lines:
-            draw.text((pad, y), line, font=body_font, fill=st["text"])
+            draw_text_mixed(draw, (pad, y), line, font=body_font, fill=st["text"])
             y += _text_height(draw, line, body_font)
     return _finish(img, f"headline_card: {text[:120]}", kwargs)
 
@@ -1137,30 +1197,42 @@ def render_list_card(
     if title:
         title_font = _bundled_font("serif", max(40, w // 18), weight=700)
         for line in _wrap_text(draw, title, title_font, w - 2 * pad)[:2]:
-            draw.text((pad, y), line, font=title_font, fill=BONE)
-            bbox = draw.textbbox((0, 0), line, font=title_font)
+            draw_text_mixed(draw, (pad, y), line, font=title_font, fill=BONE)
+            bbox = text_bbox_mixed(draw, (0, 0), line, font=title_font)
             y += (bbox[3] - bbox[1]) + 10
         y += 10
-    item_font = _bundled_font("sans", max(26, w // 34))
-    num_font = _bundled_font("sans", max(24, w // 36), weight=700)
     shown = [i for i in (items or []) if str(i).strip()][:5]
+    # Shrink item type until every item fits above the bottom pad
+    # (long items used to run off the canvas, QA round 7).
+    item_size = max(26, w // 34)
+    while item_size > 20:
+        probe = _bundled_font("sans", item_size)
+        need = y
+        for item in shown:
+            ls = _wrap_text(draw, str(item), probe, w - (pad + 2 * max(22, w // 44) + 20) - pad)
+            need += sum((text_bbox_mixed(draw, (0, 0), ln, font=probe)[3]) + 6 for ln in ls) + 14
+        if need <= h - pad:
+            break
+        item_size -= 2
+    item_font = _bundled_font("sans", item_size)
+    num_font = _bundled_font("sans", max(24, w // 36), weight=700)
     for idx, item in enumerate(shown, start=1):
         r = max(22, w // 44)
         cy = y + r
         draw.ellipse([pad, cy - r, pad + 2 * r, cy + r], fill=accent)
         num = str(idx)
-        nb = draw.textbbox((0, 0), num, font=num_font)
-        draw.text(
+        nb = text_bbox_mixed(draw, (0, 0), num, font=num_font)
+        draw_text_mixed(draw, 
             (pad + r - (nb[2] - nb[0]) // 2, cy - (nb[3] - nb[1]) // 2 - nb[1]),
             num,
             font=num_font,
             fill=INK,
         )
         text_x = pad + 2 * r + 20
-        lines = _wrap_text(draw, str(item), item_font, w - text_x - pad)[:3]
+        lines = _wrap_text(draw, str(item), item_font, w - text_x - pad)
         for line in lines:
-            draw.text((text_x, y), line, font=item_font, fill=BONE)
-            bbox = draw.textbbox((0, 0), line, font=item_font)
+            draw_text_mixed(draw, (text_x, y), line, font=item_font, fill=BONE)
+            bbox = text_bbox_mixed(draw, (0, 0), line, font=item_font)
             y += (bbox[3] - bbox[1]) + 6
         y += 14
     return _to_png(img, prompt=f"list_card: {title or ''} ({len(shown)} items)")

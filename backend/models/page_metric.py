@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer
+from sqlalchemy import DateTime, ForeignKey, Index, Integer
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.models.base import Base
@@ -14,6 +14,7 @@ class PageMetric(Base):
     """
 
     __tablename__ = "page_metrics"
+    __table_args__ = (Index("idx_page_metrics_page_timestamp", "page_id", "timestamp"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     page_id: Mapped[int] = mapped_column(ForeignKey("pages.id"), index=True, nullable=False)

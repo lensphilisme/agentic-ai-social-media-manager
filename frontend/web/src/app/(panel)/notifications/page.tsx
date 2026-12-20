@@ -1,5 +1,6 @@
 import { TopBar } from "@/components/TopBar";
 import { NotificationsCenter } from "@/components/NotificationsCenter";
+import { WebhooksPanel } from "@/components/WebhooksPanel";
 import { workspaceData } from "@/lib/workspace";
 
 export default async function NotificationsPage() {
@@ -9,9 +10,10 @@ export default async function NotificationsPage() {
       <TopBar title="Notifications" />
       <p className="text-sm text-muted">
         Publish results, Instagram cross-post problems, comments needing a reply,
-        quota warnings, and Page connection issues — collected in one inbox.
+        daily-limit warnings, and Page connection problems — collected in one inbox.
       </p>
       <NotificationsCenter zone={zone} />
+      <WebhooksPanel />
     </div>
   );
 }

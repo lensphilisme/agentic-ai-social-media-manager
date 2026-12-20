@@ -133,16 +133,17 @@ class ScreenshotPublishDraftTests(LeftoversBase):
 class AiVideoJobCtaTests(LeftoversBase):
     def setUp(self):
         super().setUp()
+        now = datetime.now(timezone.utc)  # fresh: stale threshold is 10 min
         with self.sessions() as db:
             db.add_all([
                 AiVideoJob(id=1, user_id=1, agent_id=1, status="failed", error="boom",
-                           updated_at=NOW),
+                           updated_at=now),
                 AiVideoJob(id=2, user_id=1, agent_id=1, status="done", progress=100,
-                           video_path="/media-files/v.mp4", updated_at=NOW),
+                           video_path="/media-files/v.mp4", updated_at=now),
                 AiVideoJob(id=3, user_id=1, agent_id=1, status="running",
-                           updated_at=NOW - timedelta(hours=3)),
-                AiVideoJob(id=4, user_id=1, agent_id=1, status="running", updated_at=NOW),
-                AiVideoJob(id=5, user_id=2, agent_id=2, status="failed", updated_at=NOW),
+                           updated_at=now - timedelta(hours=3)),
+                AiVideoJob(id=4, user_id=1, agent_id=1, status="running", updated_at=now),
+                AiVideoJob(id=5, user_id=2, agent_id=2, status="failed", updated_at=now),
             ])
             db.commit()
 
@@ -158,12 +159,12 @@ class AiVideoJobCtaTests(LeftoversBase):
         self.assertFalse(jobs[4]["can_resume"])
 
     def test_resume_failed_and_interrupted_not_done_or_foreign(self):
-        with patch("backend.workers.ai_video_tasks.ai_video_task") as task, \
+        with patch("backend.api.routes.manual._dispatch_ai_video_job") as task, \
                 patch("backend.security.quotas.reserve_generation"), \
                 patch("backend.security.quotas.check_generation_concurrency"):
             res = self.client().post("/manual/ai-video/jobs/1/resume", json={})
             self.assertEqual(res.status_code, 202, res.text)
-            task.delay.assert_called_once_with(1)
+            task.assert_called_once_with(1)
             res = self.client().post("/manual/ai-video/jobs/3/resume", json={})
             self.assertEqual(res.status_code, 202, res.text)
             res = self.client().post("/manual/ai-video/jobs/2/resume", json={})
@@ -246,16 +247,16 @@ class BugHuntPass2Tests(LeftoversBase):
     def test_resume_twice_charges_and_runs_once(self):
         with self.sessions() as db:
             db.add(AiVideoJob(id=9, user_id=1, agent_id=1, status="failed",
-                              error="boom", updated_at=NOW))
+                              error="boom", updated_at=datetime.now(timezone.utc)))
             db.commit()
-        with patch("backend.workers.ai_video_tasks.ai_video_task") as task, \
+        with patch("backend.api.routes.manual._dispatch_ai_video_job") as task, \
                 patch("backend.security.quotas.reserve_generation") as reserve, \
                 patch("backend.security.quotas.check_generation_concurrency"):
             first = self.client().post("/manual/ai-video/jobs/9/resume", json={})
             second = self.client().post("/manual/ai-video/jobs/9/resume", json={})
         self.assertEqual(first.status_code, 202, first.text)
         self.assertEqual(second.status_code, 409, second.text)
-        task.delay.assert_called_once_with(9)
+        task.assert_called_once_with(9)
         reserve.assert_called_once()
 
     def test_shorts_missing_clip_file_refused_410(self):

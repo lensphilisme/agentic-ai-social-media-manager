@@ -217,8 +217,11 @@ Meta app dashboard setup (developers.facebook.com → your app):
      `https://agentic-ai-social-media-manager.vercel.app/privacy`
    - Terms of Service URL:
      `https://agentic-ai-social-media-manager.vercel.app/terms`
-   - User Data Deletion URL:
-     `https://agentic-ai-social-media-manager.vercel.app/data-deletion`
+   - User Data Deletion: Data Deletion Callback URL
+     `https://agentic-ai-backend-nffo.onrender.com/facebook/data-deletion-callback`
+     (backend host — Meta POSTs the signed_request there; it returns a
+     confirmation code + status URL). The human-readable instructions page
+     stays at `https://agentic-ai-social-media-manager.vercel.app/data-deletion`.
    - App icon: upload `frontend/web/public/app-icon-1024.png` (1024×1024).
 3. The login dialog requests `pages_show_list`, `pages_read_engagement`,
    `pages_manage_posts`, `pages_manage_engagement`, `instagram_basic`, and

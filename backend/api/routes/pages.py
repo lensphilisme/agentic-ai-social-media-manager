@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from backend.api.schemas.page import (
@@ -18,7 +18,7 @@ from backend.api.schemas.page import (
     FacebookOAuthStartRequest,
     FacebookOAuthStartResponse,
     FacebookOAuthStatusResponse,
-    PageConnectRequest,
+    PageConnectRequest, PageLanguageRequest,
     PageResponse,
 )
 from backend.db.session import get_db
@@ -57,6 +57,17 @@ def _lock_connections(db: Session, user_id: int) -> None:
 _UNSET: Any = object()
 
 
+def _actor_id(request, fallback: int) -> int:
+    """Acting user for audit detail (admin != owner in a team
+    workspace); direct internal callers pass no request and the
+    actor is then the workspace owner."""
+    if request is None:
+        return fallback
+    from backend.security.auth import require_user
+
+    return require_user(request).id
+
+
 def _store_connection(
     db: Session,
     user_id: int,
@@ -65,6 +76,8 @@ def _store_connection(
     name: str | None,
     instagram_id: str | None | Any = _UNSET,
     instagram_username: str | None | Any = _UNSET,
+    facebook_user_id: str | None | Any = _UNSET,
+    actor_id: int | None = None,
 ) -> Page:
     page = db.query(Page).filter_by(user_id=user_id, platform="facebook", page_id=page_id).one_or_none()
     encrypted = encrypt_token(token)
@@ -80,7 +93,20 @@ def _store_connection(
         page.instagram_id = instagram_id
     if instagram_username is not _UNSET:
         page.instagram_username = instagram_username
-    db.add(SecurityEvent(user_id=user_id, event_type='page_credentials_updated'))
+    # Only the Facebook Login flow passes this (app-scoped id from our own
+    # Meta app). Manual token flows leave any stored id untouched: a pasted
+    # token may belong to another app, whose ids must not be matched
+    # against our data-deletion requests.
+    if facebook_user_id is not _UNSET:
+        page.facebook_user_id = facebook_user_id
+    db.flush()  # assign page.id for the audit detail
+    # Name the actor: an admin reconnecting the owner's Page must
+    # not be indistinguishable from the owner doing it (wave 8
+    # audit sweep; page_disconnected already did this).
+    db.add(SecurityEvent(
+        user_id=user_id, event_type='page_credentials_updated',
+        detail=f"page={page.id} "
+               f"actor={actor_id if actor_id is not None else user_id}"))
     db.flush()
     return page
 
@@ -95,15 +121,19 @@ def _page_data(page: Page) -> PageResponse:
         instagram_id=getattr(page, "instagram_id", None),
         instagram_username=getattr(page, "instagram_username", None),
         credential_issue_at=getattr(page, "credential_issue_at", None),
+        caption_language=getattr(page, "caption_language", None),
     )
 
 
 @router.post("/connect", response_model=PageResponse)
-def connect_page(payload: PageConnectRequest, db: Session = Depends(get_db)) -> PageResponse:
+def connect_page(payload: PageConnectRequest, request: Request = None,
+                 db: Session = Depends(get_db)) -> PageResponse:
     if payload.platform != "facebook":
         raise HTTPException(422, "Connect a Facebook Page")
     _lock_connections(db, payload.user_id)
-    page = _store_connection(db, payload.user_id, payload.page_id, payload.access_token, payload.page_name)
+    page = _store_connection(
+        db, payload.user_id, payload.page_id, payload.access_token,
+        payload.page_name, actor_id=_actor_id(request, payload.user_id))
     result = _page_data(page)
     db.commit()
     return result
@@ -140,7 +170,8 @@ def discover_facebook_groups():
 
 @router.post("/facebook/connect-from-user-token", response_model=BulkConnectResponse)
 def connect_facebook_pages_from_user_token(
-    payload: FacebookConnectFromUserTokenRequest, db: Session = Depends(get_db)
+    payload: FacebookConnectFromUserTokenRequest, request: Request = None,
+    db: Session = Depends(get_db)
 ) -> BulkConnectResponse:
     """
     Connect one or more Facebook Pages from a single user access token.
@@ -156,7 +187,9 @@ def connect_facebook_pages_from_user_token(
     _lock_connections(db, payload.user_id)
     selected = {page_id.strip() for page_id in payload.page_ids} if payload.page_ids is not None else None
     pages = [
-        _page_data(_store_connection(db, payload.user_id, page.page_id, page.page_access_token, page.name))
+        _page_data(_store_connection(
+            db, payload.user_id, page.page_id, page.page_access_token,
+            page.name, actor_id=_actor_id(request, payload.user_id)))
         for page in discovered
         if page.page_access_token and (selected is None or page.page_id in selected)
     ]
@@ -212,7 +245,8 @@ def facebook_oauth_complete(
         raise HTTPException(400, safe_error_message(
             exc, "Facebook Login session is invalid or expired. Start again.")) from None
     try:
-        discovered = facebook_oauth.complete_login(payload.code)
+        completed = facebook_oauth.complete_login_with_user_id(payload.code)
+        discovered = completed.pages
     except facebook_oauth.FacebookOAuthError as exc:
         raise HTTPException(400, safe_error_message(
             exc, "Facebook Login could not be completed. Try again.")) from None
@@ -226,7 +260,9 @@ def facebook_oauth_complete(
         )
         .all()
     }
-    handle = facebook_oauth.pending_connections.put(payload.user_id, discovered)
+    handle = facebook_oauth.pending_connections.put(
+        payload.user_id, discovered, facebook_user_id=completed.facebook_user_id
+    )
     return FacebookOAuthCompleteResponse(
         handle=handle,
         pages=[
@@ -244,7 +280,8 @@ def facebook_oauth_complete(
 
 @router.post("/facebook/oauth/connect", response_model=BulkConnectResponse)
 def facebook_oauth_connect(
-    payload: FacebookOAuthConnectRequest, db: Session = Depends(get_db)
+    payload: FacebookOAuthConnectRequest, request: Request = None,
+    db: Session = Depends(get_db)
 ) -> BulkConnectResponse:
     _require_oauth_configured()
     _lock_connections(db, payload.user_id)
@@ -252,7 +289,7 @@ def facebook_oauth_connect(
     # so the user can retry the same selection once it is fixed.
     encrypt_token("facebook-oauth-preflight")
     try:
-        selected = facebook_oauth.pending_connections.consume(
+        selected, facebook_user_id = facebook_oauth.pending_connections.consume(
             payload.handle, payload.user_id, payload.page_ids
         )
     except facebook_oauth.UnknownConnectionHandle as exc:
@@ -268,6 +305,8 @@ def facebook_oauth_connect(
                 page.name,
                 instagram_id=page.instagram_id,
                 instagram_username=page.instagram_username,
+                facebook_user_id=facebook_user_id,
+                actor_id=_actor_id(request, payload.user_id),
             )
         )
         for page in selected
@@ -275,6 +314,41 @@ def facebook_oauth_connect(
     ]
     db.commit()
     return BulkConnectResponse(pages=pages)
+
+
+@router.get("/health")
+def list_page_health(user_id: int, db: Session = Depends(get_db)) -> dict:
+    """Page health scores for the owner's Pages (Wave 6).
+
+    Computed from token state, recent delivery failures, cadence vs the
+    active agents' configured frequency, and measured engagement only.
+    A Page without enough measured data returns score=null /
+    status="insufficient_data" — never a fabricated number.
+    """
+    from backend.analytics.page_health import page_health
+
+    # The user_id query param is legacy; the tenant-scoped session is
+    # the authority. A mismatch is another workspace's health — 404,
+    # never a silent empty list that trusts the caller's param (and
+    # never the other workspace's rows). Unscoped sessions (internal
+    # callers/tests) keep the explicit user_id behaviour.
+    tenant_id = db.info.get("tenant_id")
+    if tenant_id is not None and int(user_id) != int(tenant_id):
+        raise HTTPException(status_code=404, detail="Page not found")
+    pages = (db.query(Page).filter(Page.user_id == user_id)
+             .order_by(Page.id).limit(100).all())
+    return {"pages": [page_health(db, page) for page in pages]}
+
+
+@router.get("/{page_internal_id}/health")
+def get_page_health(page_internal_id: int, db: Session = Depends(get_db)) -> dict:
+    from backend.analytics.page_health import page_health
+
+    page = db.get(Page, page_internal_id)
+    tenant_id = db.info.get("tenant_id")
+    if not page or (tenant_id is not None and page.user_id != tenant_id):
+        raise HTTPException(status_code=404, detail="Page not found")
+    return page_health(db, page)
 
 
 @router.get("/{page_internal_id}", response_model=PageResponse)
@@ -285,8 +359,40 @@ def get_page(page_internal_id: int, db: Session = Depends(get_db)) -> PageRespon
     return _page_data(page)
 
 
+@router.patch("/{page_internal_id}/language", response_model=PageResponse)
+def set_page_language(page_internal_id: int, payload: PageLanguageRequest,
+                      request: Request = None,
+                      db: Session = Depends(get_db)) -> PageResponse:
+    """Set/clear the per-Page caption-language override (null = inherit agent)."""
+    page = db.get(Page, page_internal_id)
+    if not page:
+        raise HTTPException(status_code=404, detail="Page not found")
+    previous = page.caption_language
+    if payload.caption_language is None:
+        page.caption_language = None
+    else:
+        from backend.content_engine.language import validate_language
+        try:
+            page.caption_language = validate_language(payload.caption_language)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if page.caption_language != previous:
+        # Audit real changes only (no-op writes no row), naming the
+        # actor: an admin editing the owner's Page language is
+        # distinguishable from the owner (wave 8 audit sweep).
+        db.add(SecurityEvent(
+            user_id=page.user_id, event_type="page_language_updated",
+            detail=f"page={page.id} "
+                   f"actor={_actor_id(request, page.user_id)} "
+                   f"language={page.caption_language or 'inherit'}"))
+    db.commit()
+    db.refresh(page)
+    return _page_data(page)
+
+
 @router.delete("/{page_internal_id}")
-def disconnect_page(page_internal_id: int, db: Session = Depends(get_db)) -> dict:
+def disconnect_page(page_internal_id: int, request: Request = None,
+                    db: Session = Depends(get_db)) -> dict:
     """Disconnect a Page, matching the privacy/data-deletion promise.
 
     The stored access token (and linked Instagram ids) are deleted, agents
@@ -309,6 +415,7 @@ def disconnect_page(page_internal_id: int, db: Session = Depends(get_db)) -> dic
     page.access_token = ""
     page.instagram_id = None
     page.instagram_username = None
+    page.facebook_user_id = None
     page.credential_issue_at = datetime.now(timezone.utc)
 
     agent_ids = {
@@ -339,7 +446,17 @@ def disconnect_page(page_internal_id: int, db: Session = Depends(get_db)) -> dic
             synchronize_session=False,
         )
     )
-    db.add(SecurityEvent(user_id=owner_id, event_type="page_disconnected"))
+    # Name the actor: an admin disconnecting the owner's Page must not
+    # be indistinguishable from the owner doing it (Wave 7 audit).
+    # Direct internal callers pass no request; actor is then the owner.
+    actor_id = owner_id
+    if request is not None:
+        from backend.security.auth import require_user
+
+        actor_id = require_user(request).id
+    db.add(SecurityEvent(
+        user_id=owner_id, event_type="page_disconnected",
+        detail=f"page={page.id} actor={actor_id}"))
     db.commit()
     return {
         "ok": True,

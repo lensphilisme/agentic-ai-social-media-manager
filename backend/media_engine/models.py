@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
+from backend.validation import StrictBaseModel
 
 
 MediaKind = Literal[
@@ -20,7 +21,7 @@ MediaKind = Literal[
 MediaProvider = Literal["render", "openai", "stable_diffusion", "gemini", "imagen", "stability"]
 
 
-class MediaGenerateRequest(BaseModel):
+class MediaGenerateRequest(StrictBaseModel):
     agent_id: int
     kind: MediaKind
 
@@ -94,7 +95,7 @@ class MediaGenerateRequest(BaseModel):
     return_b64: bool = False
 
 
-class MediaAssetResponse(BaseModel):
+class MediaAssetResponse(StrictBaseModel):
     asset_id: int
     agent_id: int
     kind: MediaKind
@@ -104,5 +105,5 @@ class MediaAssetResponse(BaseModel):
     b64_png: str | None = None
 
 
-class MediaAssetBatchResponse(BaseModel):
+class MediaAssetBatchResponse(StrictBaseModel):
     items: list[MediaAssetResponse]

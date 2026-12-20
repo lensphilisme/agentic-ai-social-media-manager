@@ -1,10 +1,22 @@
-"""Content calendar feed (WAVE 3C).
+"""Content calendar feed (WAVE 3C, perf wave 7).
 
 One range query for the month/week views: scheduled posts in the window,
 already converted to the account timezone (``local_date``/``local_time`` are
 the wall-clock values the grid renders, DST-correct via ZoneInfo), plus
 conflict flags (two posts for the same Page close together) and queue-slot
 hints from each agent's custom posting schedule.
+
+Pagination/windowing (wave 7): the range is required and capped at
+``MAX_RANGE_DAYS``; ``limit`` (1..``MAX_ITEMS``, default ``MAX_ITEMS``) and
+``offset`` page through the window in a stable order, and the response
+carries ``limit``/``offset``/``has_more``/``next_offset`` alongside the
+original ``truncated`` flag. Defaults reproduce the pre-wave-7 response
+exactly (the current frontend sends only the range and ignores the new
+fields). Conflict flags are computed within the returned page, so a
+conflict straddling a page boundary is only flagged on the page that
+contains both posts — with the default limit that is the whole window,
+as before. Queries are column-only: full Post rows (``content_json``,
+``media_urls``) and full Agent rows are never transferred.
 
 Rescheduling itself reuses ``PATCH /posts/{id}`` (single) and
 ``POST /posts/bulk`` (many), which share the past-time policy in
@@ -23,6 +35,7 @@ from backend.models.agent import Agent
 from backend.models.page import Page
 from backend.models.post import Post
 from backend.security.auth import require_user
+from backend.security.roles import effective_owner_id
 from backend.validation import as_utc
 
 router = APIRouter()
@@ -54,9 +67,9 @@ def _parse_range(from_iso: str, to_iso: str) -> tuple[datetime, datetime]:
     return start, end
 
 
-def _slot_hints(agent: Agent | None, local: datetime, account_tz: str) -> list[str]:
+def _slot_hints(schedule: dict | None, local: datetime, account_tz: str) -> list[str]:
     """Queue-slot hint for one post from its agent's custom schedule."""
-    schedule = (agent.posting_schedule or {}) if agent else {}
+    schedule = schedule or {}
     if schedule.get("type") != "custom":
         return []
     times = [t for t in schedule.get("times") or [] if isinstance(t, str)]
@@ -78,21 +91,31 @@ def _slot_hints(agent: Agent | None, local: datetime, account_tz: str) -> list[s
 
 @router.get("")
 def calendar(request: Request, from_iso: str, to_iso: str,
-             status: str | None = None, db: Session = Depends(get_db)) -> dict:
+             status: str | None = None, limit: int = MAX_ITEMS,
+             offset: int = 0, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     zone = account_zone(user)
     start, end = _parse_range(from_iso, to_iso)
     statuses = [s.strip() for s in status.split(",") if s.strip()] if status else list(DEFAULT_STATUSES)
     if not statuses or len(statuses) > 10:
         raise HTTPException(422, "Invalid status filter")
+    if not 1 <= limit <= MAX_ITEMS or not 0 <= offset <= 100000:
+        raise HTTPException(422, f"limit must be 1..{MAX_ITEMS} and offset >= 0")
 
     # Published posts are placed by published_time, everything else by
-    # scheduled_time; both must fall in the window.
+    # scheduled_time; both must fall in the window. Column-only select:
+    # the grid needs none of Post's JSON/media columns. Fetch one extra
+    # row to report has_more/next_offset without a COUNT query.
     rows = (
-        db.query(Post, Agent.name, Page.page_name)
+        db.query(Post.id, Post.revision, Post.agent_id, Post.page_id,
+                 Post.content, Post.content_type, Post.post_status,
+                 Post.approved, Post.instagram_status,
+                 Post.scheduled_time, Post.published_time,
+                 Agent.name, Page.page_name)
         .join(Page, Page.id == Post.page_id)
         .outerjoin(Agent, Agent.id == Post.agent_id)
-        .filter(Page.user_id == user.id, Post.post_status.in_(statuses))
+        .filter(Page.user_id == owner_id, Post.post_status.in_(statuses))
         .filter(
             ((Post.post_status == "published")
              & (Post.published_time >= start) & (Post.published_time < end))
@@ -100,37 +123,48 @@ def calendar(request: Request, from_iso: str, to_iso: str,
                & (Post.scheduled_time >= start) & (Post.scheduled_time < end))
         )
         .order_by(Post.scheduled_time.asc(), Post.published_time.asc(), Post.id.asc())
-        .limit(MAX_ITEMS + 1)
+        .offset(offset)
+        .limit(limit + 1)
         .all()
     )
-    truncated = len(rows) > MAX_ITEMS
-    rows = rows[:MAX_ITEMS]
+    has_more = len(rows) > limit
+    rows = rows[:limit]
 
-    agents = {a.id: a for a in db.query(Agent).filter(Agent.user_id == user.id).all()}
+    # Queue slots/hints need every agent's schedule, but only three
+    # columns of it.
+    agents = {
+        agent_id: (name, schedule)
+        for agent_id, name, schedule in db.query(
+            Agent.id, Agent.name, Agent.posting_schedule)
+        .filter(Agent.user_id == owner_id).all()
+    }
 
     items = []
-    for post, agent_name, page_name in rows:
-        when = as_utc(post.published_time if post.post_status == "published" else post.scheduled_time)
+    for (post_id, revision, agent_id, page_id, content, content_type,
+         post_status, approved, instagram_status, scheduled_time,
+         published_time, agent_name, page_name) in rows:
+        when = as_utc(published_time if post_status == "published" else scheduled_time)
         local = when.astimezone(zone)
+        agent = agents.get(agent_id)
         items.append({
-            "id": post.id,
-            "revision": post.revision,
-            "agent_id": post.agent_id,
-            "agent_name": agent_name or f"Agent #{post.agent_id}",
-            "page_id": post.page_id,
-            "page_name": page_name or f"Page #{post.page_id}",
-            "content": post.content,
-            "content_type": post.content_type,
-            "post_status": post.post_status,
-            "approved": post.approved,
-            "instagram_status": post.instagram_status,
-            "scheduled_time": as_utc(post.scheduled_time).isoformat() if post.scheduled_time else None,
-            "published_time": as_utc(post.published_time).isoformat() if post.published_time else None,
+            "id": post_id,
+            "revision": revision,
+            "agent_id": agent_id,
+            "agent_name": agent_name or f"Agent #{agent_id}",
+            "page_id": page_id,
+            "page_name": page_name or f"Page #{page_id}",
+            "content": content,
+            "content_type": content_type,
+            "post_status": post_status,
+            "approved": approved,
+            "instagram_status": instagram_status,
+            "scheduled_time": as_utc(scheduled_time).isoformat() if scheduled_time else None,
+            "published_time": as_utc(published_time).isoformat() if published_time else None,
             "local_date": local.date().isoformat(),
             "local_time": local.strftime("%H:%M"),
-            "movable": post.post_status in ("draft", "scheduled", "failed", "canceled"),
+            "movable": post_status in ("draft", "scheduled", "failed", "canceled"),
             "conflicts_with": [],
-            "hints": _slot_hints(agents.get(post.agent_id), local, str(zone)),
+            "hints": _slot_hints(agent[1] if agent else None, local, str(zone)),
             "_when": when,
         })
 
@@ -156,12 +190,12 @@ def calendar(request: Request, from_iso: str, to_iso: str,
         del item["_when"]
 
     queue_slots = []
-    for agent in agents.values():
-        schedule = agent.posting_schedule or {}
+    for agent_id, (agent_name, schedule) in agents.items():
+        schedule = schedule or {}
         if schedule.get("type") == "custom" and schedule.get("times"):
             queue_slots.append({
-                "agent_id": agent.id,
-                "agent_name": agent.name,
+                "agent_id": agent_id,
+                "agent_name": agent_name,
                 "times": sorted(t for t in schedule["times"] if isinstance(t, str)),
                 "timezone": schedule.get("timezone") or str(zone),
             })
@@ -173,5 +207,11 @@ def calendar(request: Request, from_iso: str, to_iso: str,
         "items": items,
         "queue_slots": queue_slots,
         "conflict_window_minutes": int(CONFLICT_WINDOW.total_seconds() // 60),
-        "truncated": truncated,
+        # ``truncated`` is the original flag (more items exist beyond
+        # this page); has_more/next_offset are its pagination spelling.
+        "truncated": has_more,
+        "limit": limit,
+        "offset": offset,
+        "has_more": has_more,
+        "next_offset": offset + len(items) if has_more else None,
     }

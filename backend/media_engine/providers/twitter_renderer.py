@@ -14,6 +14,9 @@ from backend.media_engine.providers.render_common import (
     _default_font_bold,
     _wrap_text,
     strip_unsupported_glyphs,
+    draw_text_mixed,
+    text_bbox_mixed,
+    text_length_mixed,
 )
 
 
@@ -57,24 +60,24 @@ def render_twitter_style_v4(
         while size_px > 32:
             font = _bundled_font("sans", size_px, weight=700)
             lines = _wrap_text(d, body, font, w - 2 * pad)
-            line_h = d.textbbox((0, 0), "Ag", font=font)[3] + 10
+            line_h = text_bbox_mixed(d, (0, 0), "Ag", font=font)[3] + 10
             if len(lines) * line_h <= h - top_reserve - bottom_reserve:
                 break
             size_px -= 4
         font = _bundled_font("sans", size_px, weight=700)
         lines = _wrap_text(d, body, font, w - 2 * pad)
-        line_h = d.textbbox((0, 0), "Ag", font=font)[3] + 10
+        line_h = text_bbox_mixed(d, (0, 0), "Ag", font=font)[3] + 10
         y = max(top_reserve, (h - len(lines) * line_h) // 2)
         for line in lines:
-            bbox = d.textbbox((0, 0), line, font=font)
-            d.text(((w - (bbox[2] - bbox[0])) // 2, y), line, font=font,
+            bbox = text_bbox_mixed(d, (0, 0), line, font=font)
+            draw_text_mixed(d, ((w - (bbox[2] - bbox[0])) // 2, y), line, font=font,
                    fill=(247, 244, 236))
             y += line_h
         handle_text = strip_unsupported_glyphs(handle or "")
         if handle_text:
             hf = _bundled_font("sans", max(28, w // 34))
-            hb = d.textbbox((0, 0), handle_text, font=hf)
-            d.text(((w - (hb[2] - hb[0])) // 2, h - bottom_reserve + 40),
+            hb = text_bbox_mixed(d, (0, 0), handle_text, font=hf)
+            draw_text_mixed(d, ((w - (hb[2] - hb[0])) // 2, h - bottom_reserve + 40),
                    handle_text, font=hf, fill=(0, 208, 158))
         buf = io.BytesIO()
         img.save(buf, format="PNG")
@@ -216,8 +219,8 @@ def render_twitter_style_v4(
     av_y = y0
     draw.ellipse((av_x, av_y, av_x + avatar_d, av_y + avatar_d), fill=(95, 110, 122, 255))
 
-    dn = (display_name or title or "Agent").strip() or "Agent"
-    hdl = (handle or "").strip()
+    dn = strip_unsupported_glyphs(display_name or title or "Agent", name_font) or "Agent"
+    hdl = strip_unsupported_glyphs(handle or "", handle_font)
     if hdl and not hdl.startswith("@"):
         hdl = "@" + hdl
     if not hdl:
@@ -226,8 +229,8 @@ def render_twitter_style_v4(
 
     header_x = av_x + avatar_d + int(pad_x * 0.6)
     name_y = av_y + int(avatar_d * 0.05)
-    draw.text((header_x, name_y), dn, font=name_font, fill=text_primary)
-    name_bbox = draw.textbbox((0, 0), dn, font=name_font)
+    draw_text_mixed(draw, (header_x, name_y), dn, font=name_font, fill=text_primary)
+    name_bbox = text_bbox_mixed(draw, (0, 0), dn, font=name_font)
 
     # Verified check (always)
     vx = header_x + name_bbox[2] + int(pad_x * 0.22)
@@ -248,11 +251,11 @@ def render_twitter_style_v4(
         draw.ellipse((px - cap_r, py - cap_r, px + cap_r, py + cap_r), fill=(255, 255, 255, 255))
 
     handle_y = name_y + name_bbox[3] + int(card_h * 0.02)
-    draw.text((header_x, handle_y), hdl, font=handle_font, fill=text_muted)
-    handle_bbox = draw.textbbox((0, 0), hdl, font=handle_font)
+    draw_text_mixed(draw, (header_x, handle_y), hdl, font=handle_font, fill=text_muted)
+    handle_bbox = text_bbox_mixed(draw, (0, 0), hdl, font=handle_font)
 
     # Footer layout: date only (icons removed; user requested removing bottom UI)
-    meta_h = draw.textbbox((0, 0), "Ag", font=meta_font)[3]
+    meta_h = text_bbox_mixed(draw, (0, 0), "Ag", font=meta_font)[3]
     footer_bottom = card_y + card_h - pad_y
     meta_y = footer_bottom - meta_h
     body_max_y = meta_y - int(card_h * 0.03)
@@ -260,10 +263,10 @@ def render_twitter_style_v4(
     # Body: rich wrap + inline hashtag coloring
     max_body_w = x1 - x0
     tmp = ImageDraw.Draw(Image.new("RGB", (10, 10)))
-    space_w = tmp.textbbox((0, 0), " ", font=body_font)[2]
+    space_w = text_bbox_mixed(tmp, (0, 0), " ", font=body_font)[2]
 
     def tw(s: str) -> int:
-        return tmp.textbbox((0, 0), s, font=body_font)[2]
+        return text_bbox_mixed(tmp, (0, 0), s, font=body_font)[2]
 
     def wrap_rich(par: str) -> list[list[tuple[str, bool]]]:
         tokens = re.split(r"(\s+)", (par or "").strip())
@@ -271,7 +274,16 @@ def render_twitter_style_v4(
         cur: list[tuple[str, bool]] = []
         cur_w = 0
 
+        expanded: list[str] = []
         for tok in tokens:
+            while tok and not tok.isspace() and tw(tok) > max_body_w:
+                cut = max(1, len(tok) - 1)
+                while cut > 1 and tw(tok[:cut]) > max_body_w:
+                    cut -= 1
+                expanded.append(tok[:cut])
+                tok = tok[cut:]
+            expanded.append(tok)
+        for tok in expanded:
             if tok == "" or tok.isspace():
                 continue
             is_hash = tok.startswith("#")
@@ -302,7 +314,7 @@ def render_twitter_style_v4(
         rich_lines = []
         for p in paragraphs:
             rich_lines.extend(wrap_rich(p))
-        line_h = tmp.textbbox((0, 0), "Ag", font=body_font)[3]
+        line_h = text_bbox_mixed(tmp, (0, 0), "Ag", font=body_font)[3]
         gap = int(line_h * 0.10)
         needed = len(rich_lines) * (line_h + gap)
         if body_top_y + needed <= body_max_y or body_font.size <= 22:
@@ -318,7 +330,7 @@ def render_twitter_style_v4(
     for parts in rich_lines:
         xx = x0
         for tok, is_hash in parts:
-            draw.text((xx, y), tok, font=body_font, fill=accent if is_hash else text_primary)
+            draw_text_mixed(draw, (xx, y), tok, font=body_font, fill=accent if is_hash else text_primary)
             xx += tw(tok)
         y += line_h + gap
 
@@ -327,8 +339,8 @@ def render_twitter_style_v4(
         return datetime.now().strftime("%d %b %Y").lstrip("0").replace(" 0", " ")
 
     # Date (no views)
-    ts = (timestamp_text or "").strip() or _default_date()
-    draw.text((x0, meta_y), ts, font=meta_font, fill=text_muted)
+    ts = strip_unsupported_glyphs(timestamp_text or "", meta_font) or _default_date()
+    draw_text_mixed(draw, (x0, meta_y), ts, font=meta_font, fill=text_muted)
 
     out = canvas.convert("RGB")
     buf = io.BytesIO()

@@ -200,11 +200,17 @@ def _gradient(w: int, h: int, top: tuple, bottom: tuple):
 def _glow(img, cx: int, cy: int, radius: int, colour: tuple, alpha: int = 110):
     from PIL import Image, ImageDraw, ImageFilter
 
-    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-    d.ellipse([cx - radius, cy - radius, cx + radius, cy + radius],
+    # Half-size layer + blur, upscaled: a full-frame RGBA layer plus a
+    # radius-280 Gaussian blur is a needless ~30MB transient on 512MB hosts.
+    small = Image.new("RGBA", (max(1, img.width // 2), max(1, img.height // 2)),
+                      (0, 0, 0, 0))
+    d = ImageDraw.Draw(small)
+    r2 = radius // 2
+    d.ellipse([cx // 2 - r2, cy // 2 - r2, cx // 2 + r2, cy // 2 + r2],
               fill=colour + (alpha,))
-    img.alpha_composite(layer.filter(ImageFilter.GaussianBlur(radius // 2)))
+    img.alpha_composite(
+        small.filter(ImageFilter.GaussianBlur(max(1, radius // 4)))
+        .resize(img.size))
 
 
 def _particles(d, rng: random.Random, w: int, h: int, colour: tuple, n: int = 130):
@@ -499,11 +505,11 @@ def render_scene_art(*, topic: str, sentence: str, template_key: str | None,
 def render_motion_clip(image_path: str | Path, out_path: str | Path, *,
                        duration_s: float = 12.0, variant: int = 0,
                        ffmpeg: str = "ffmpeg") -> Path:
-    """Slow push-in/drift over a still -> silent 1080x1920 MP4 segment.
+    """Slow drift over a still -> silent canvas-size MP4 segment.
 
-    Supersampled zoompan (1620x2880 source) so the move is smooth, not
-    jittery. Variants alternate push-in centre / drift left / drift
-    right so consecutive scenes do not move identically.
+    Animated crop window over a 12%-overscaled still (see below for
+    why not zoompan). Variants alternate drift direction so
+    consecutive scenes do not move identically.
     """
     if shutil.which(ffmpeg) is None:
         raise VisualSupplyError(
@@ -511,27 +517,36 @@ def render_motion_clip(image_path: str | Path, out_path: str | Path, *,
             "and no blank/caption-only video will be substituted."
         )
     dur = max(1.0, float(duration_s))
-    frames = int(dur * 24)
-    zoom = f"min(1+{0.14 / frames:.6f}*on,1.14)"
+    # Crop-drift over a 12%-overscaled still instead of zoompan:
+    # zoompan buffers/scales every frame at supersample size and was a
+    # top memory/time cost on the 512MB free tier; an animated crop
+    # window gives the same slow push/drift feel for a fraction of the
+    # RAM. Variants alternate drift direction / diagonal.
+    big_w = int(CANVAS_W * 1.12) // 2 * 2
+    big_h = int(CANVAS_H * 1.12) // 2 * 2
     if variant % 3 == 1:
-        x = f"(iw-iw/zoom)*(0.5-0.18*on/{frames})"
-        y = "(ih-ih/zoom)/2"
+        x = f"(in_w-out_w)*(1-t/{dur:.2f})"
+        y = "(in_h-out_h)/2"
     elif variant % 3 == 2:
-        x = f"(iw-iw/zoom)*(0.5+0.18*on/{frames})"
-        y = "(ih-ih/zoom)/2"
+        x = f"(in_w-out_w)*(t/{dur:.2f})"
+        y = f"(in_h-out_h)*(1-t/{dur:.2f})"
     else:
-        x, y = "(iw-iw/zoom)/2", "(ih-ih/zoom)/2"
+        x = f"(in_w-out_w)*(t/{dur:.2f})"
+        y = "(in_h-out_h)/2"
     vf = (
-        f"scale={CANVAS_W}:{CANVAS_H}:force_original_aspect_ratio=increase,"
-        f"crop={CANVAS_W}:{CANVAS_H},fps=24,"
-        f"zoompan=z='{zoom}':d=1:x='{x}':y='{y}':s={CANVAS_W}x{CANVAS_H}:fps=24,"
+        f"scale={big_w}:{big_h}:force_original_aspect_ratio=increase,"
+        f"crop={big_w}:{big_h},fps=24,"
+        f"crop={CANVAS_W}:{CANVAS_H}:x='{x}':y='{y}',"
         f"setsar=1,format=yuv420p"
     )
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [ffmpeg, "-y", "-loop", "1", "-i", str(image_path),
+    # -g 24: a keyframe every second so the assembly step can
+    # stream-copy trim segments instead of re-encoding them.
+    cmd = [ffmpeg, "-y", "-filter_threads", "1", "-loop", "1", "-i", str(image_path),
            "-vf", vf, "-t", f"{dur:.2f}", "-an",
-           "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-crf", "23", str(out)]
+           "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+           "-crf", "26", "-g", "24", str(out)]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if result.returncode != 0 or not out.exists() or out.stat().st_size == 0:
         raise VisualSupplyError(
@@ -613,11 +628,17 @@ def fetch_gateway_scene_image(db, *, user_id: int | None, prompt: str,
             return None
         if out.stat().st_size == 0:
             return None
-        # Validate it is really an image before it becomes the visual.
+        # Validate + downscale before it becomes the visual: gateway
+        # stills can be multi-megapixel PNGs whose full decode (plus
+        # ffmpeg scale) spikes RAM on 512MB hosts. Cap at 1.5x canvas.
         from PIL import Image
 
         with Image.open(out) as im:
             im.verify()
+        with Image.open(out) as im:
+            im = im.convert("RGB")
+            im.thumbnail((CANVAS_W * 3 // 2, CANVAS_H * 3 // 2))
+            im.save(out, "JPEG", quality=88)
         return out
     except Exception as exc:  # noqa: BLE001 - fall back to local art, logged
         logger.warning("gateway scene image unavailable (%s); "

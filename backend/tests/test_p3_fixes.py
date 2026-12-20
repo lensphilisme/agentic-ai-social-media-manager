@@ -110,13 +110,13 @@ class FakeEngine:
 
 
 def _fake_kokoro_speak(text, out_path):
-    """Real 2s tone wav in place of the Kokoro service (no key/service
-    needed for the render under test); the video pipeline still burns
-    real captions onto real frames."""
+    """Real tone wav in place of the Kokoro service, duration scaled to
+    text length (~15 chars/sec like real narration) so caption cues are
+    readable; the video pipeline still burns real captions."""
     out_path = Path(out_path)
     subprocess.run(
         ["ffmpeg", "-y", "-f", "lavfi", "-i",
-         "sine=frequency=440:duration=2",
+         f"sine=frequency=440:duration={max(2.0, len(text)/15.0):.2f}",
          "-ar", "22050", "-ac", "1", str(out_path)],
         check=True, capture_output=True, timeout=120,
     )

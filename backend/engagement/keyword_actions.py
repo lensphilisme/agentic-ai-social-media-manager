@@ -129,15 +129,18 @@ def live_keywords(agent_id: int, db: Session | None = None) -> list[str]:
 
 
 def check_keyword_reply_ready(db: Session, *, agent: Agent) -> tuple[bool, str]:
-    """Is auto-reply actually sendable for this influencer?
+    """Is comment-to-DM actually sendable for this influencer?
 
-    Returns (ready, reason). The reason names the exact missing piece
-    so the failure is loud and actionable, never silent.
+    Delegates to the real capability check in
+    ``backend/engagement/dm_automation.py``: DM automation must be ON
+    (default OFF) and the Page token must verifiably carry a messaging
+    permission. Today Facebook Login does not request one, so this
+    normally returns False with that exact reason — never a fake ready.
     """
-    if not getattr(agent, "auto_reply_enabled", False):
+    if not getattr(agent, "dm_automation_enabled", False):
         return False, (
-            "auto_reply_enabled is off for this influencer — enable it "
-            "before keyword replies can send"
+            "DM automation is OFF for this influencer (default) — turn it "
+            "on in Growth -> DM automation before keyword DMs can send"
         )
     pages = list(getattr(agent, "pages", None) or [])
     if not pages and getattr(agent, "page_id", None):
@@ -153,12 +156,10 @@ def check_keyword_reply_ready(db: Session, *, agent: Agent) -> tuple[bool, str]:
             "no selected Facebook/Instagram Page with an access token — "
             "connect a Business/Creator account to a Facebook Page first"
         )
-    return False, (
-        "Page + token present, but no live DM sender is wired in this "
-        "build: Instagram Messages access ('Allow access to messages') "
-        "must be ON and a platform DM sender must be connected before "
-        "any reply is sent"
-    )
+    from backend.engagement.dm_automation import check_capability
+
+    cap = check_capability(usable[0])
+    return bool(cap.get("capable")), str(cap.get("reason") or "")
 
 
 def attempt_keyword_reply(
@@ -182,11 +183,10 @@ def attempt_keyword_reply(
     if row is None:
         raise RuntimeError(f"No live keyword action for {word!r} on agent {agent.id}")
     ready, reason = check_keyword_reply_ready(db, agent=agent)
-    if not ready:
-        raise RuntimeError(f"Keyword auto-reply not sendable: {reason}")
     raise RuntimeError(
-        f"Keyword auto-reply not sendable: {reason} "
-        f"(keyword {word!r}, commenter {commenter or 'unknown'} — no reply was sent)"
+        f"Keyword auto-reply not sendable from here: {reason} "
+        f"(keyword {word!r}, commenter {commenter or 'unknown'} — no reply was sent; "
+        "real sends run through backend.engagement.dm_automation.attempt_dm_for_comment)"
     )
 
 

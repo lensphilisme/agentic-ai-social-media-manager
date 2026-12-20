@@ -197,7 +197,13 @@ def _publish_due_phase() -> dict:
             _publish_lock.release()
 
     thread = threading.Thread(target=work, name="cron-publish-due", daemon=True)
-    thread.start()
+    try:
+        thread.start()
+    except Exception as exc:  # never leak the locks: publish would wedge forever
+        logger.exception("cron publish-due thread failed to start")
+        advisory.release()
+        _publish_lock.release()
+        return {"ok": False, "error": safe_error_message(exc, "Publish-due phase failed to start.")}
     thread.join(timeout=max(1, int(settings.cron_publish_deadline_s)))
     if thread.is_alive():
         return {
@@ -266,9 +272,13 @@ def _run_tick_work() -> dict:
     # 2) Bounded optional work.
     _run_optional("jobs_recover", jobs_recover, results, deadline)
     # Item 4: bounded carousel orphan-draft cleanup (dry-run count logged).
-    from backend.manual.carousel_cleanup import cleanup_orphan_carousel_drafts_tick
+    # Import inside the step: a broken optional module must not kill the tick.
+    def _carousel_cleanup():
+        from backend.manual.carousel_cleanup import cleanup_orphan_carousel_drafts_tick
 
-    _run_optional("carousel_orphan_cleanup", cleanup_orphan_carousel_drafts_tick, results, deadline)
+        return cleanup_orphan_carousel_drafts_tick()
+
+    _run_optional("carousel_orphan_cleanup", _carousel_cleanup, results, deadline)
     scheduler_raw = _run_optional(
         "scheduler",
         lambda: tasks.scheduler_tick(
@@ -290,7 +300,9 @@ def _run_tick_work() -> dict:
     results["publish_due_after_scheduler"] = _publish_due_phase()
 
     if settings.orchestrator_enabled:
-        agent_ids = _active_agent_ids()
+        # Slow/deadlocked DB here must not kill the tick: publish already
+        # ran, and analytics below is independent of the agent list.
+        agent_ids = _run_step("active_agents", _active_agent_ids, results) or []
         results["agent_count"] = len(agent_ids)
         cycles: dict = {}
         for agent_id in agent_ids:
@@ -320,6 +332,14 @@ def _run_tick_work() -> dict:
             )
         results["engagement"] = engagement
         _run_optional("analytics", tasks.analytics_tick, results, deadline)
+    def _webhook_deliveries():
+        from backend.db.session import SessionLocal
+        from backend.external_access import process_due_deliveries
+
+        with SessionLocal() as db:
+            return process_due_deliveries(db, limit=20)
+
+    _run_optional("webhook_deliveries", _webhook_deliveries, results, deadline)
     results["generation_slots_used"] = slots_used
     results["renders_used"] = renders_used
     return results
@@ -353,7 +373,11 @@ def cron_tick(request: Request) -> dict:
                 "publish_due": _publish_due_phase(),
                 "duration_s": round(time.monotonic() - started, 3),
             }
-        results = _run_tick_work()
+        try:
+            results = _run_tick_work()
+        except Exception as exc:  # partial tick: report, never 500 the cron caller
+            logger.exception("cron tick failed")
+            results = {"ok": False, "error": safe_error_message(exc, "Cron tick failed.")}
     finally:
         advisory.release()
         _tick_lock.release()

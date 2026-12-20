@@ -96,6 +96,9 @@ class OrchestratorState(TypedDict, total=False):
     # Gate resolution for this run (set by run_cycle_v2, not by callers directly).
     require_approval: bool
     auto_approve: bool
+    # Wave 8 caption A/B auto-apply result for this run. Set ONLY when
+    # the agent opted in (default OFF leaves state byte-identical).
+    caption_ab: dict | None
 
 
 def _utcnow() -> datetime:
@@ -202,10 +205,29 @@ def judge_node(state: OrchestratorState) -> OrchestratorState:
 
     guardrails: dict = {}
     payoff_threshold_s = 5.0
+    recent_posts: list[dict] = []
     db = SessionLocal()
     try:
         agent = db.get(Agent, state["agent_id"])
         guardrails = dict(agent.guardrails or {}) if agent else {}
+        # Wave 5 duplicate gate: the agent's own recent posts (same
+        # page/agent scope) so a near-repost is held by the judge.
+        # Guarded: a lookup failure never fails the run, it only skips
+        # the duplicate check (recorded as skipped by the judge).
+        try:
+            from backend.models.post import Post
+
+            rows = (
+                db.query(Post)
+                .filter(Post.agent_id == state["agent_id"])
+                .order_by(Post.created_at.desc(), Post.id.desc())
+                .limit(20)
+                .all()
+            )
+            recent_posts = [{"id": r.id, "text": r.content or ""}
+                            for r in rows if (r.content or "").strip()]
+        except Exception:
+            recent_posts = []
         # P3: per-niche payoff interval — state niche first, else the
         # agent's stored niche, else the global default (5.0s). The
         # pacing table is rank/tune only; it never affects approval.
@@ -216,6 +238,46 @@ def judge_node(state: OrchestratorState) -> OrchestratorState:
             payoff_threshold_s = float(
                 get_pacing(db, niche).get("payoff_interval_s", 5.0)
             )
+        # Wave 8 caption A/B auto-apply (deferred wiring): opt-in per
+        # agent (caption_ab_auto_apply guardrail, default OFF). Runs
+        # BEFORE the judge so the judge scores the text that will
+        # actually publish. OFF is a strict no-op (no state/step/
+        # audit change — byte-identical run). ON applies the
+        # judge+hook winner once, audited in agent_action_logs;
+        # any failure keeps the original draft. Carousel captions
+        # (slide-derived) and screenshot reposts (caption + credit
+        # line is the judged unit) are excluded.
+        if (agent is not None and (state.get("draft_text") or "").strip()
+                and state.get("media_kind") != "carousel"
+                and not state.get("screenshot_url")):
+            from backend.caption_ab import (
+                caption_ab_auto_apply_enabled,
+                maybe_auto_apply_autonomous_caption,
+            )
+
+            if caption_ab_auto_apply_enabled(guardrails):
+                caption_ab_result = maybe_auto_apply_autonomous_caption(
+                    db, agent=agent, caption=state.get("draft_text"),
+                    topic=state.get("topic"),
+                    source="autonomous_orchestrator")
+                state["caption_ab"] = {
+                    key: caption_ab_result.get(key)
+                    for key in ("applied", "already_applied", "opt_in",
+                                "failed", "winner_id",
+                                "winner_strategy", "reason")
+                }
+                if caption_ab_result.get("applied"):
+                    state["draft_text"] = caption_ab_result["caption"]
+                    state = _steps(
+                        state,
+                        "caption_ab: auto-applied judge+hook winner "
+                        f"({caption_ab_result.get('winner_strategy')}); "
+                        "audited in agent action log")
+                elif caption_ab_result.get("failed"):
+                    state = _steps(
+                        state,
+                        "caption_ab: auto-apply failed — original "
+                        "caption kept")
     finally:
         db.close()
     # P3 fix (b): record the threshold the judge is about to use, so a
@@ -256,6 +318,7 @@ def judge_node(state: OrchestratorState) -> OrchestratorState:
             require_credit=require_credit,
             payoff_threshold_s=payoff_threshold_s,
             word_timings=state.get("word_timings"),
+            recent_posts=recent_posts or None,
         )
     state["judge_score"] = float(result["score"])
     state["judge_reasons"] = list(result["reasons"])

@@ -92,7 +92,7 @@ export function NotificationsCenter({ zone }: { zone: string }) {
       {!loading && !items.length && !error ? (
         <div className="panel text-sm text-muted">
           {unreadOnly ? "No unread notifications." :
-            "No notifications yet. Publish results, Instagram cross-post problems, comments needing a reply, quota and connection issues will appear here."}
+            "No notifications yet. Publish results, Instagram cross-post problems, comments needing a reply, daily-limit warnings and connection problems will appear here."}
         </div>
       ) : null}
 

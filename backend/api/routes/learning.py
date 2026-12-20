@@ -18,6 +18,7 @@ from backend.models.agent import Agent
 from backend.models.sub_score import SubScore, subscore_to_dict
 from backend.orchestrator.subscores import SUBSCORE_LABEL
 from backend.security.auth import require_user
+from backend.security.roles import effective_owner_id
 
 router = APIRouter()
 
@@ -40,11 +41,12 @@ def list_subscores(
     returned.
     """
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     rows = (
         db.query(SubScore)
         .filter(SubScore.subject_type == subject_type)
         .filter(SubScore.subject_id == subject_id)
-        .filter(SubScore.agent_id.in_(_owned_agent_ids(db, user.id)))
+        .filter(SubScore.agent_id.in_(_owned_agent_ids(db, owner_id)))
         .order_by(SubScore.created_at.desc(), SubScore.id.desc())
         .all()
     )
@@ -65,8 +67,9 @@ def latest_subscores(
 ) -> dict:
     """Most recent sub-score rows for one of the caller's agents."""
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     agent = db.get(Agent, agent_id)
-    if agent is None or agent.user_id != user.id:
+    if agent is None or agent.user_id != owner_id:
         raise HTTPException(status_code=404, detail="Agent not found")
     rows = (
         db.query(SubScore)

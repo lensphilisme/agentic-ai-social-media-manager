@@ -4,7 +4,8 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 from sqlalchemy.orm import Session
 
 from backend.db.session import get_db
@@ -24,16 +25,19 @@ def owner(db: Session) -> User:
 
 
 def event(db, user, kind):
-    db.add(SecurityEvent(user_id=user.id, event_type=kind))
+    # Account surfaces are owner-only; actor == owner, named anyway
+    # so every security event carries an actor (wave 8 sweep).
+    db.add(SecurityEvent(user_id=user.id, event_type=kind,
+                         detail=f"actor={user.id}"))
 
 
-class SettingsRequest(BaseModel):
+class SettingsRequest(StrictBaseModel):
     timezone: str = Field(max_length=64)
     daily_text_limit: int = Field(ge=0, le=10000)
     daily_image_limit: int = Field(ge=0, le=1000)
 
 
-class VerifyRequest(BaseModel):
+class VerifyRequest(StrictBaseModel):
     password: str = Field(max_length=1024)
     code: str = Field(default='', max_length=64)
 

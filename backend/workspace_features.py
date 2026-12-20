@@ -9,6 +9,8 @@ or restore tokens, and imported agents always start paused.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -466,19 +468,19 @@ ONBOARDING_STEPS = [
      "description": "Connect Facebook and pick the Pages your agents will run.",
      "href": "/pages/connect", "action": "Connect a Page"},
     {"key": "create_agent", "label": "Create an agent",
-     "description": "Give an agent a niche, personality, and posting strategy.",
+     "description": "Pick a topic area and personality, and how often it should post.",
      "href": "/agents/new", "action": "Create an agent"},
-    {"key": "pick_templates", "label": "Pick templates",
-     "description": "Choose templates in an agent or influencer editor.",
+    {"key": "pick_templates", "label": "Pick post styles",
+     "description": "Choose which post styles your agent may use, in the agent or influencer editor.",
      "href": "/agents", "action": "Open an agent"},
-    {"key": "configure_ai", "label": "Configure AI provider",
-     "description": "Choose Muse, Gemini, Groq, or another provider before activating an agent.",
-     "href": "/account", "action": "Configure AI"},
+    {"key": "configure_ai", "label": "Set up AI writing",
+     "description": "Connect the AI service that writes your posts before you switch an agent on.",
+     "href": "/account?tab=ai", "action": "Set up AI writing"},
     {"key": "first_post", "label": "Make your first post",
-     "description": "Create a draft or post in the Studio and review it.",
+     "description": "Make a draft in the Studio, review it, and publish or schedule it.",
      "href": "/studio?tab=manual", "action": "Open the Studio"},
-    {"key": "enable_schedule", "label": "Enable the schedule",
-     "description": "Activate an agent so it posts on its schedule by itself.",
+    {"key": "enable_schedule", "label": "Switch on automatic posting",
+     "description": "Activate an agent so it posts on its own schedule. Start in review mode if you want to approve each post first.",
      "href": "/agents", "action": "Activate an agent"},
 ]
 
@@ -560,8 +562,20 @@ def set_onboarding_dismissed(db: Session, user: User, dismissed: bool) -> dict:
 
 EXPORT_SCHEMA_VERSION = 1
 EXPORT_POST_LIMIT = 5000
+EXPORT_COMMENT_LIMIT = 5000
+# Media bytes travel base64-in-JSON. 3 MiB raw -> ~4 MiB encoded, so a
+# full export still fits the Backup panel's 5 MB import limit and the
+# API's 16 MiB request cap. Larger libraries: the manifest lists every
+# omitted file with its sha256; the bytes themselves belong in the
+# database backup (docs/BACKUP_RESTORE.md), not this file.
+EXPORT_MEDIA_LIMIT = 200
+EXPORT_MEDIA_MAX_TOTAL_BYTES = 3 * 1024 * 1024
 IMPORT_AGENT_LIMIT = 100
 IMPORT_PRESET_LIMIT = 100
+IMPORT_POST_LIMIT = 5000
+IMPORT_COMMENT_LIMIT = 5000
+IMPORT_MEDIA_LIMIT = 200
+IMPORT_MEDIA_MAX_TOTAL_BYTES = 3 * 1024 * 1024
 
 _AGENT_EXPORT_FIELDS = (
     "name", "description", "niche", "persona", "preferred_templates",
@@ -584,7 +598,131 @@ def _iso(value) -> str | None:
     return value.isoformat() if isinstance(value, datetime) else None
 
 
-def export_workspace(db: Session, user: User) -> dict:
+def _export_media(db: Session, user: User, agents: list[Agent],
+                  media_offset: int | None = None) -> tuple[list[dict], dict]:
+    """Manifest + (capped) bytes for durable media the user owns.
+
+    Ownership: the blob's recorded owner, or an ``agent_<id>/`` key for
+    one of the user's agents (older blobs may have no owner recorded).
+    Bytes are included oldest-first until the export cap; everything
+    past it is listed with sha256 and an omission reason, never
+    silently dropped.
+
+    Wave 10 chunked export (``media_offset`` given): greedily pack
+    entries starting at that index (oldest-first) until the same cap,
+    then stop — ``info["chunk"]["next_offset"]`` is where the next
+    part starts, so importing every part in order restores every file
+    that fits in one part exactly once. A single file larger than the
+    cap can never fit a part: it is listed as omitted (sha256 kept)
+    and skipped over so it cannot block the parts behind it.
+    """
+    from sqlalchemy import or_
+
+    from backend.models.media_blob import MediaBlob
+
+    conditions = [MediaBlob.owner_user_id == user.id,
+                  MediaBlob.key.like(f"user\\_{user.id}/%", escape="\\")]
+    for agent in agents:
+        conditions.append(
+            MediaBlob.key.like(f"agent\\_{agent.id}/%", escape="\\"))
+        conditions.append(
+            MediaBlob.key.like(f"screenshots/agent\\_{agent.id}/%", escape="\\"))
+    base_query = (
+        db.query(MediaBlob.id, MediaBlob.key, MediaBlob.content_type,
+                 MediaBlob.size_bytes, MediaBlob.sha256)
+        .filter(or_(*conditions)).order_by(MediaBlob.id))
+    chunk = None
+    if media_offset is None:
+        rows = base_query.limit(EXPORT_MEDIA_LIMIT + 1).all()
+        truncated = len(rows) > EXPORT_MEDIA_LIMIT
+        rows = rows[:EXPORT_MEDIA_LIMIT]
+    else:
+        from sqlalchemy import func
+
+        total_entries = int(db.query(func.count(MediaBlob.id))
+                            .filter(or_(*conditions)).scalar() or 0)
+        # Scan bound per part; packing stops at the byte cap long
+        # before this for real media, tiny files just take more parts.
+        rows = (base_query.offset(media_offset)
+                .limit(EXPORT_MEDIA_LIMIT).all())
+        truncated = False
+        chunk = {"offset": media_offset, "next_offset": None,
+                 "total_entries": total_entries}
+    entries: list[dict] = []
+    included_bytes = omitted = 0
+    for index, (blob_id, key, content_type, size, sha) in enumerate(rows):
+        entry = {"key": key, "content_type": content_type,
+                 "size_bytes": int(size), "sha256": sha,
+                 "data_b64": None, "omitted_reason": None}
+        if chunk is not None and int(size) > EXPORT_MEDIA_MAX_TOTAL_BYTES:
+            entry["omitted_reason"] = (
+                "single file larger than the "
+                f"{EXPORT_MEDIA_MAX_TOTAL_BYTES // (1024 * 1024)} MiB "
+                "backup-part cap; restore these bytes from the "
+                "database backup")
+            omitted += 1
+        elif included_bytes + int(size) > EXPORT_MEDIA_MAX_TOTAL_BYTES:
+            if chunk is not None:
+                # First file that does not fit this part starts the
+                # next one; it is not listed here (its bytes travel
+                # in that part), so parts never duplicate or drop it.
+                chunk["next_offset"] = media_offset + index
+                break
+            entry["omitted_reason"] = (
+                "export media cap "
+                f"({EXPORT_MEDIA_MAX_TOTAL_BYTES // (1024 * 1024)} MiB); "
+                "restore these bytes from the database backup")
+            omitted += 1
+        else:
+            data = db.query(MediaBlob.data).filter(
+                MediaBlob.id == blob_id).scalar()
+            data = bytes(data or b"")
+            if hashlib.sha256(data).hexdigest() != sha:
+                entry["omitted_reason"] = "stored bytes failed sha256 check"
+                omitted += 1
+            else:
+                entry["data_b64"] = base64.b64encode(data).decode("ascii")
+                included_bytes += len(data)
+        entries.append(entry)
+    if chunk is not None and chunk["next_offset"] is None:
+        consumed = media_offset + len(entries)
+        if consumed < chunk["total_entries"]:
+            chunk["next_offset"] = consumed
+    info = {"truncated": truncated,
+            "included_bytes": included_bytes, "omitted": omitted}
+    if chunk is not None:
+        info["chunk"] = chunk
+    return entries, info
+
+
+def _export_comments(db: Session, user: User) -> tuple[list[dict], bool]:
+    from backend.models.comment import Comment
+
+    rows = (
+        db.query(Comment).join(Post, Comment.post_id == Post.id)
+        .join(Agent, Post.agent_id == Agent.id)
+        .filter(Agent.user_id == user.id)
+        .order_by(Comment.id).limit(EXPORT_COMMENT_LIMIT + 1).all()
+    )
+    truncated = len(rows) > EXPORT_COMMENT_LIMIT
+    return ([
+        {"id": c.id, "post_id": c.post_id, "comment_id": c.comment_id,
+         "parent_comment_id": c.parent_comment_id, "author": c.author,
+         "content": c.content, "sentiment": c.sentiment,
+         "category": c.category, "sentiment_label": c.sentiment_label,
+         "classification_confidence": c.classification_confidence,
+         "reply_status": c.reply_status, "like_count": c.like_count,
+         "pinned": bool(c.pinned), "suggested_reply": c.suggested_reply,
+         "approved_reply": c.approved_reply,
+         "platform_reply_id": c.platform_reply_id,
+         "replied_at": _iso(c.replied_at), "created_at": _iso(c.created_at)}
+        for c in rows[:EXPORT_COMMENT_LIMIT]
+    ], truncated)
+
+
+
+def export_workspace(db: Session, user: User, *,
+                     media_offset: int | None = None) -> dict:
     """Everything the user owns that is safe to carry away. No tokens/keys."""
     from backend.page_selection import selected_pages
     from backend.user_ai import get_setting
@@ -607,6 +745,9 @@ def export_workspace(db: Session, user: User) -> dict:
                .order_by(CaptionStylePreset.id).all())
     ai_setting = get_setting(db, user.id)
     onboarding = onboarding_payload(db, user)
+    media, media_info = _export_media(db, user, agents,
+                                      media_offset=media_offset)
+    comments, comments_truncated = _export_comments(db, user)
 
     return {
         "schema_version": EXPORT_SCHEMA_VERSION,
@@ -658,10 +799,29 @@ def export_workspace(db: Session, user: User) -> dict:
                 "scheduled_time": _iso(post.scheduled_time),
                 "published_time": _iso(post.published_time),
                 "template_key": post.template_key,
+                "generation_key": post.generation_key,
+                "error_message": post.error_message,
             }
             for post in posts
         ],
         "posts_truncated": truncated,
+        "comments": comments,
+        "comments_truncated": comments_truncated,
+        "media": media,
+        "media_truncated": media_info["truncated"],
+        # Wave 10: present only for a chunked (in-parts) export.
+        **({"media_chunk": media_info["chunk"]}
+           if "chunk" in media_info else {}),
+        "manifest": {
+            "agents": len(agents), "pages": len(pages),
+            "posts": len(posts), "comments": len(comments),
+            "media_entries": len(media),
+            "media_bytes_included": media_info["included_bytes"],
+            "media_omitted": media_info["omitted"],
+            "note": ("Counts for restore verification. Page tokens and "
+                     "AI keys are never exported; reconnect pages and "
+                     "re-save keys after a restore."),
+        },
         "settings": {
             "timezone": user.timezone,
             "daily_text_limit": user.daily_text_limit,
@@ -808,14 +968,382 @@ def _validate_import_agent(raw: object, *, user: User, pages: list[Page],
     return agent, None
 
 
-def import_workspace(db: Session, user: User, payload: object, *,
-                     duplicate_policy: str = "skip") -> dict:
-    """Import agents + settings from an export payload, with validation.
+def _parse_iso(value) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
-    Pages and posts in the file are reference data only: pages are never
-    created (no tokens travel in an export) and posts are not re-created.
-    Invalid agents are skipped with a named reason; valid ones import in
-    one transaction, always paused.
+
+def _remap_media_key(key: str, *, user: User,
+                     agent_map: dict[int, Agent]) -> str | None:
+    """Rewrite an exported media key into the importer's namespace.
+
+    Keys embed the exporting account's user/agent ids; restoring them
+    verbatim would make the owner gate deny them (or, worse, match a
+    different account's agent in this database). Agent keys whose
+    agent was not imported/existing cannot be proven owned -> None.
+    """
+    match = re.match(r"((?:manual_uploads|screenshots|captions|"
+                     r"video_pipeline)/)user_\d+/(.*)$", key)
+    if match:
+        return f"{match.group(1)}user_{user.id}/{match.group(2)}"
+    match = re.match(r"user_\d+/(.*)$", key)
+    if match:
+        return f"user_{user.id}/{match.group(1)}"
+    match = re.match(r"(screenshots/)?agent_(\d+)/(.*)$", key)
+    if match:
+        agent = agent_map.get(int(match.group(2)))
+        if agent is None:
+            return None
+        return f"{match.group(1) or ''}agent_{agent.id}/{match.group(3)}"
+    # Owner recorded on the blob row is the serving gate for these
+    # (gateway/..., channel_assets/...); key itself carries no account.
+    return key
+
+
+def _import_media(db: Session, user: User, raw_media: object,
+                  agent_map: dict[int, Agent],
+                  warnings: list[str]) -> tuple[int, int, dict[str, str], int, int]:
+    """Restore exported media bytes. Never overwrites different bytes
+    already stored under the (remapped) key, enforces the same
+    per-file/total/owner caps as DbMediaStorage, verifies sha256."""
+    from sqlalchemy import func
+
+    from backend.media_engine.storage.base import sanitize_key
+    from backend.models.media_blob import MediaBlob
+    from config.settings import settings as app_settings
+
+    if raw_media is None:
+        return 0, 0, {}, 0, 0
+    if not isinstance(raw_media, list):
+        warnings.append("Media section was not a list; no media restored.")
+        return 0, 0, {}, 0, 0
+    if len(raw_media) > IMPORT_MEDIA_LIMIT:
+        warnings.append(
+            f"Media section has more than {IMPORT_MEDIA_LIMIT} entries; "
+            "only the first ones were considered.")
+        raw_media = raw_media[:IMPORT_MEDIA_LIMIT]
+    total = int(db.query(func.coalesce(func.sum(MediaBlob.size_bytes), 0))
+                .scalar() or 0)
+    owner_total = int(
+        db.query(func.coalesce(func.sum(MediaBlob.size_bytes), 0))
+        .filter(MediaBlob.owner_user_id == user.id).scalar() or 0)
+    restored = skipped = decoded_total = deduped = omitted = 0
+    key_map: dict[str, str] = {}
+    for raw in raw_media:
+        if not isinstance(raw, dict) or not raw.get("data_b64"):
+            skipped += 1  # manifest-only entry (omitted at export)
+            omitted += 1
+            continue
+        key = sanitize_key(str(raw.get("key") or ""))
+        if not key or key.startswith("/") or "\\" in str(raw.get("key")):
+            skipped += 1
+            warnings.append("Skipped a media entry with an unsafe key.")
+            continue
+        new_key = _remap_media_key(key, user=user, agent_map=agent_map)
+        if new_key is None:
+            skipped += 1
+            warnings.append(
+                f"Skipped media {key}: its agent was not imported, so "
+                "ownership cannot be proven in this account.")
+            continue
+        try:
+            data = base64.b64decode(str(raw["data_b64"]), validate=True)
+        except (binascii.Error, ValueError):
+            skipped += 1
+            warnings.append(f"Skipped media {key}: invalid base64 data.")
+            continue
+        decoded_total += len(data)
+        if decoded_total > IMPORT_MEDIA_MAX_TOTAL_BYTES:
+            skipped += 1
+            warnings.append(
+                f"Skipped media {key}: import media cap "
+                f"({IMPORT_MEDIA_MAX_TOTAL_BYTES // (1024 * 1024)} MiB) reached.")
+            continue
+        digest = hashlib.sha256(data).hexdigest()
+        if raw.get("sha256") and str(raw["sha256"]) != digest:
+            skipped += 1
+            warnings.append(f"Skipped media {key}: sha256 mismatch.")
+            continue
+        if len(data) > int(app_settings.media_db_max_file_bytes):
+            skipped += 1
+            warnings.append(
+                f"Skipped media {key}: larger than the per-file media cap.")
+            continue
+        existing = (db.query(MediaBlob.sha256)
+                    .filter(MediaBlob.key == new_key).scalar())
+        if existing is not None:
+            if existing == digest:
+                key_map[key] = new_key
+                restored += 1  # idempotent re-import
+                deduped += 1
+            else:
+                skipped += 1
+                warnings.append(
+                    f"Skipped media {key}: different bytes already exist "
+                    f"at {new_key}; import never overwrites stored media.")
+            continue
+        if total + len(data) > int(app_settings.media_db_max_total_bytes):
+            skipped += 1
+            warnings.append(
+                f"Skipped media {key}: database media storage is full "
+                "(MEDIA_DB_MAX_TOTAL_BYTES).")
+            continue
+        if owner_total + len(data) > int(app_settings.media_db_max_owner_bytes):
+            skipped += 1
+            warnings.append(
+                f"Skipped media {key}: per-account media limit reached "
+                "(MEDIA_DB_MAX_OWNER_BYTES).")
+            continue
+        db.add(MediaBlob(
+            key=new_key, owner_user_id=user.id,
+            content_type=str(raw.get("content_type")
+                             or "application/octet-stream")[:255],
+            size_bytes=len(data), sha256=digest, data=data))
+        db.flush()
+        total += len(data)
+        owner_total += len(data)
+        key_map[key] = new_key
+        restored += 1
+    return restored, skipped, key_map, deduped, omitted
+
+
+def _rewrite_media_url(url: object, key_map: dict[str, str]) -> str | None:
+    if not isinstance(url, str) or not url:
+        return None
+    prefix = "/media-files/"
+    if url.startswith(prefix) and url[len(prefix):] in key_map:
+        return prefix + key_map[url[len(prefix):]]
+    return url[:2000]
+
+
+def _import_posts(db: Session, user: User, data: dict,
+                  agent_map: dict[int, Agent], pages: list[Page],
+                  key_map: dict[str, str],
+                  warnings: list[str]) -> tuple[int, int, int, int, int, int]:
+    """Opt-in post/comment restore (backup drill path).
+
+    Safety: published posts restore as published (platform id kept,
+    deduped so re-import cannot double-post); anything that was
+    scheduled/queued/in-flight restores as an unapproved draft, so a
+    restore can never fire the old queue at Meta. Comments that were
+    pending restore as ``review`` — never auto-replied after restore.
+    Returns (posts_created, posts_skipped, comments_created,
+    comments_skipped, posts_deduped, comments_deduped) — deduped is
+    the already-present subset of skipped, for the restore summary.
+    """
+    from backend.models.comment import Comment
+
+    raw_posts = data.get("posts") or []
+    if not isinstance(raw_posts, list):
+        warnings.append("Posts section was not a list; no posts restored.")
+        return 0, 0, 0, 0, 0, 0
+    if len(raw_posts) > IMPORT_POST_LIMIT:
+        warnings.append(f"Only the first {IMPORT_POST_LIMIT} posts restored.")
+        raw_posts = raw_posts[:IMPORT_POST_LIMIT]
+    agents_by_name = {
+        a.name.strip().lower(): a
+        for a in db.query(Agent).filter(Agent.user_id == user.id).all()}
+    pages_by_ref = {(p.platform, str(p.page_id)): p for p in pages}
+    own_agent_ids = [a.id for a in agents_by_name.values()]
+    own_posts = (db.query(Post)
+                 .filter(Post.agent_id.in_(own_agent_ids)).all()
+                 if own_agent_ids else [])
+    # Maps to the existing row (not just its id) so a deduped post
+    # still resolves for comment restore/dedupe on re-import.
+    existing_platform = {post.platform_post_id: post for post in own_posts
+                         if post.platform_post_id}
+    existing_gen = {
+        key: agent_id for key, agent_id in
+        db.query(Post.generation_key, Post.agent_id)
+        .filter(Post.generation_key.isnot(None)).all()}
+    # Drafts carry neither platform id nor generation key; dedupe a
+    # re-import on (agent, content, times) so restoring twice is a
+    # no-op instead of doubling the draft pile.
+    def _fp_time(value):
+        parsed = _parse_iso(value) if isinstance(value, str) else value
+        if parsed is None:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).isoformat()
+
+    existing_fingerprints = {
+        (post.agent_id, post.content, _fp_time(post.scheduled_time),
+         _fp_time(post.published_time)): post
+        for post in own_posts}
+    created = skipped = demoted = deduped = 0
+    post_map: dict[int, Post] = {}
+    for raw in raw_posts:
+        if not isinstance(raw, dict):
+            skipped += 1
+            continue
+        agent = None
+        if isinstance(raw.get("agent_id"), int):
+            agent = agent_map.get(raw["agent_id"])
+        if agent is None and raw.get("agent_name"):
+            agent = agents_by_name.get(str(raw["agent_name"]).strip().lower())
+        content = raw.get("content")
+        if agent is None or not isinstance(content, str) or not content:
+            skipped += 1
+            continue
+        platform_id = (str(raw["platform_post_id"])[:128]
+                       if raw.get("platform_post_id") else None)
+        gen_key = (str(raw["generation_key"])[:128]
+                   if raw.get("generation_key") else None)
+        if platform_id and platform_id in existing_platform:
+            skipped += 1
+            deduped += 1
+            if isinstance(raw.get("id"), int):
+                post_map[raw["id"]] = existing_platform[platform_id]
+            continue
+        if gen_key and existing_gen.get(gen_key) in own_agent_ids:
+            skipped += 1
+            deduped += 1
+            twin = next((post for post in own_posts
+                         if post.generation_key == gen_key), None)
+            if twin is not None and isinstance(raw.get("id"), int):
+                post_map[raw["id"]] = twin
+            continue
+        if gen_key and gen_key in existing_gen:
+            gen_key = None  # another account's slot key; don't collide
+        fingerprint = (agent.id, content[:100_000],
+                       _fp_time(raw.get("scheduled_time")),
+                       _fp_time(raw.get("published_time")))
+        if fingerprint in existing_fingerprints:
+            skipped += 1
+            deduped += 1
+            if isinstance(raw.get("id"), int):
+                post_map[raw["id"]] = existing_fingerprints[fingerprint]
+            continue
+        page = agent_page = None
+        ref = raw.get("page_ref")
+        if isinstance(ref, dict):
+            page = pages_by_ref.get((str(ref.get("platform") or ""),
+                                     str(ref.get("page_id") or "")))
+        if page is None:
+            page = next((p for p in pages if p.id == agent.page_id), None)
+        if page is None:
+            skipped += 1
+            continue
+        status = str(raw.get("post_status") or "draft")
+        if status == "published":
+            restored_status, approved = "published", True
+        elif status in {"draft", "failed"}:
+            restored_status, approved = status, False
+        else:  # scheduled/queued/publishing/generating/unknown
+            restored_status, approved = "draft", False
+            demoted += 1
+        media_urls = raw.get("media_urls")
+        post = Post(
+            agent_id=agent.id, page_id=page.id, content=content[:100_000],
+            media_url=_rewrite_media_url(raw.get("media_url"), key_map),
+            media_urls=[u for u in (_rewrite_media_url(u, key_map)
+                                    for u in media_urls[:20])
+                        if u] if isinstance(media_urls, list) else [],
+            generation_key=gen_key,
+            content_type=str(raw.get("content_type") or "text")[:50],
+            content_json=raw.get("content_json")
+            if isinstance(raw.get("content_json"), dict) else None,
+            platform_post_id=platform_id,
+            instagram_media_id=(str(raw["instagram_media_id"])[:128]
+                                if raw.get("instagram_media_id") else None),
+            instagram_status=(str(raw["instagram_status"])[:32]
+                              if raw.get("instagram_status") else None),
+            post_status=restored_status, approved=approved,
+            error_message=(str(raw["error_message"])[:2000]
+                           if raw.get("error_message") else None),
+            scheduled_time=_parse_iso(raw.get("scheduled_time")),
+            published_time=_parse_iso(raw.get("published_time")),
+            template_key=(str(raw["template_key"])[:128]
+                          if raw.get("template_key") else None),
+        )
+        db.add(post)
+        db.flush()
+        created += 1
+        if isinstance(raw.get("id"), int):
+            post_map[raw["id"]] = post
+        if platform_id:
+            existing_platform[platform_id] = post
+        if gen_key:
+            existing_gen[gen_key] = agent.id
+        existing_fingerprints[fingerprint] = post
+    if demoted:
+        warnings.append(
+            f"{demoted} scheduled/in-flight post(s) restored as "
+            "unapproved drafts; reschedule them deliberately.")
+
+    raw_comments = data.get("comments") or []
+    c_created = c_skipped = c_deduped = 0
+    if isinstance(raw_comments, list):
+        for raw in raw_comments[:IMPORT_COMMENT_LIMIT]:
+            if not isinstance(raw, dict):
+                c_skipped += 1
+                continue
+            post = post_map.get(raw.get("post_id"))
+            comment_id = str(raw.get("comment_id") or "")[:128]
+            if post is None or not comment_id \
+                    or not isinstance(raw.get("content"), str):
+                c_skipped += 1
+                continue
+            exists = (db.query(Comment.id)
+                      .filter(Comment.post_id == post.id,
+                              Comment.comment_id == comment_id).first())
+            if exists:
+                c_skipped += 1
+                c_deduped += 1
+                continue
+            status = str(raw.get("reply_status") or "review")
+            if status not in {"replied", "skipped"}:
+                status = "review"  # never auto-reply a restored comment
+            db.add(Comment(
+                post_id=post.id, comment_id=comment_id,
+                parent_comment_id=(str(raw["parent_comment_id"])[:128]
+                                   if raw.get("parent_comment_id") else None),
+                author=(str(raw["author"])[:255]
+                        if raw.get("author") else None),
+                content=raw["content"][:20_000],
+                sentiment=(str(raw["sentiment"])[:50]
+                           if raw.get("sentiment") else None),
+                category=(str(raw["category"])[:50]
+                          if raw.get("category") else None),
+                sentiment_label=(str(raw["sentiment_label"])[:50]
+                                 if raw.get("sentiment_label") else None),
+                classification_confidence=raw.get("classification_confidence")
+                if isinstance(raw.get("classification_confidence"),
+                              (int, float)) else None,
+                reply_status=status,
+                like_count=int(raw["like_count"])
+                if isinstance(raw.get("like_count"), int) else 0,
+                pinned=bool(raw.get("pinned")),
+                suggested_reply=(str(raw["suggested_reply"])[:5000]
+                                 if raw.get("suggested_reply") else None),
+                approved_reply=(str(raw["approved_reply"])[:5000]
+                                if raw.get("approved_reply") else None),
+                platform_reply_id=(str(raw["platform_reply_id"])[:128]
+                                   if raw.get("platform_reply_id") else None),
+                replied_at=_parse_iso(raw.get("replied_at")),
+            ))
+            c_created += 1
+    return created, skipped, c_created, c_skipped, deduped, c_deduped
+
+
+def import_workspace(db: Session, user: User, payload: object, *,
+                     duplicate_policy: str = "skip",
+                     restore_posts: bool = False) -> dict:
+    """Import agents + settings (+ media) from an export payload.
+
+    Pages are never created (no tokens travel in an export). Media
+    bytes in the file restore into the importer's namespace (see
+    ``_import_media``). Posts/comments restore only with
+    ``restore_posts=True`` (backup/restore drill), demoted so nothing
+    can re-publish or auto-reply on its own. Invalid agents are
+    skipped with a named reason; valid ones import in one
+    transaction, always paused.
     """
     if duplicate_policy not in {"skip", "create"}:
         raise ValueError("duplicate_policy must be 'skip' or 'create'.")
@@ -843,21 +1371,49 @@ def import_workspace(db: Session, user: User, payload: object, *,
     errors: list[str] = []
     warnings: list[str] = []
     created: list[Agent] = []
+    # Exported agent id -> agent in this account (newly created, or the
+    # pre-existing same-name agent a duplicate was skipped for). Media
+    # key remapping and post restore resolve through this map.
+    agent_map: dict[int, Agent] = {}
+    existing_by_name = {
+        a.name.strip().lower(): a
+        for a in db.query(Agent).filter(Agent.user_id == user.id).all()}
     for raw in raw_agents:
         agent, error = _validate_import_agent(
             raw, user=user, pages=pages, existing_names=existing_names,
             duplicate_policy=duplicate_policy)
         if error:
             errors.append(error)
+            if isinstance(raw, dict) and isinstance(raw.get("id"), int):
+                twin = existing_by_name.get(
+                    str(raw.get("name") or "").strip().lower())
+                if twin is not None:
+                    agent_map[raw["id"]] = twin
             continue
         db.add(agent)
         created.append(agent)
         existing_names.add(agent.name.strip().lower())
+        existing_by_name[agent.name.strip().lower()] = agent
+        if isinstance(raw, dict) and isinstance(raw.get("id"), int):
+            agent_map[raw["id"]] = agent
     if created:
         db.flush()  # ids + column defaults, still inside the transaction
         for agent in created:
             if hasattr(agent, "_import_instagram_crosspost"):
                 agent.instagram_crosspost_enabled = agent._import_instagram_crosspost
+
+    # --- media bytes + optional post/comment restore --------------------
+    media_restored = media_skipped = media_deduped = media_omitted = 0
+    posts_created = posts_skipped = posts_deduped = 0
+    comments_created = comments_skipped = comments_deduped = 0
+    (media_restored, media_skipped, key_map,
+     media_deduped, media_omitted) = _import_media(
+        db, user, data.get("media"), agent_map, warnings)
+    if restore_posts:
+        (posts_created, posts_skipped,
+         comments_created, comments_skipped,
+         posts_deduped, comments_deduped) = _import_posts(
+            db, user, data, agent_map, pages, key_map, warnings)
 
     # --- settings -------------------------------------------------------
     applied: list[str] = []
@@ -964,9 +1520,29 @@ def import_workspace(db: Session, user: User, payload: object, *,
         "agent_ids": [a.id for a in created],
         "agents_skipped": len(errors),
         "caption_presets_created": presets_created,
+        "media_restored": media_restored,
+        "media_skipped": media_skipped,
+        # Wave 10 restore-summary detail (additive): deduped counts
+        # are the already-present subset of skipped/restored, and
+        # media_omitted counts manifest-only entries with no bytes
+        # in the file (over the export cap) — never silently dropped.
+        "media_deduped": media_deduped,
+        "media_omitted": media_omitted,
+        "posts_created": posts_created,
+        "posts_skipped": posts_skipped,
+        "posts_deduped": posts_deduped,
+        "comments_created": comments_created,
+        "comments_skipped": comments_skipped,
+        "comments_deduped": comments_deduped,
+        "restore_posts": restore_posts,
         "settings_applied": applied,
         "errors": errors,
         "warnings": warnings,
-        "note": ("Imported agents start paused. Pages and posts in the file "
-                 "are reference only — pages must be connected here first."),
+        "note": ("Imported agents start paused. Pages must be connected "
+                 "here first (tokens never travel in an export). "
+                 + ("Posts/comments were restored as history/drafts; "
+                    "nothing was re-queued for publishing."
+                    if restore_posts else
+                    "Posts in the file were reference only "
+                    "(restore_posts was off).")),
     }

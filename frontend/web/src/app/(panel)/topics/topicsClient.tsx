@@ -195,7 +195,7 @@ export function TopicsClient() {
 
   async function deleteSource(sourceId: number) {
     if (!agentId) return;
-    if (!confirm("Delete this source? (Already-ingested topics will remain)")) return;
+    if (!confirm("Delete this source? Topics already collected from it will remain.")) return;
     setLoading(true);
     setErr(null);
     try {
@@ -240,7 +240,7 @@ export function TopicsClient() {
         e && typeof e === "object" && "message" in e
           ? String((e as { message: unknown }).message)
           : null;
-      setErr(msg || "Failed to seed topics");
+      setErr(msg || "Those starter topics could not be saved. Try again.");
     } finally {
       setLoading(false);
     }
@@ -261,7 +261,7 @@ export function TopicsClient() {
         e && typeof e === "object" && "message" in e
           ? String((e as { message: unknown }).message)
           : null;
-      setErr(msg || "Failed to ingest RSS");
+      setErr(msg || "Those feeds could not be read. Check the addresses and try again.");
     } finally {
       setLoading(false);
     }
@@ -305,11 +305,12 @@ export function TopicsClient() {
             tabs={[
               {
                 id: "seed",
-                label: "Seed topics",
+                label: "Starter topics",
                 content: (
           <div className="rounded-xl border border-stroke bg-inset p-3">
-            <div className="text-xs text-muted">Seed topics (one per line)</div>
+            <div className="text-xs text-muted">Starter topics (one per line)</div>
             <textarea
+              aria-label="Starter topics (one per line)"
               placeholder={"One topic per line, e.g.\nRisk management basics\nPosition sizing 101"}
               value={seedText}
               onChange={(e) => setSeedText(e.target.value)}
@@ -335,6 +336,7 @@ export function TopicsClient() {
           <div className="rounded-xl border border-stroke bg-inset p-3">
             <div className="text-xs text-muted">RSS feed URLs — paste as many as you like, one per line</div>
             <textarea
+              aria-label="RSS feed URLs (one per line)"
               placeholder={"https://example.com/feed.xml\nhttps://news.example.org/rss\nanother-site.com/atom.xml"}
               value={rssUrl}
               onChange={(e) => setRssUrl(e.target.value)}
@@ -345,7 +347,7 @@ export function TopicsClient() {
             <p className="mt-1 text-xs text-muted">
               {rssLines.length ? `${rssLines.length} feed${rssLines.length === 1 ? "" : "s"} ready. ` : ""}
               Duplicates are skipped automatically. A site URL without a feed path is
-              auto-discovered when ingesting.
+              found automatically when topics are fetched.
             </p>
             <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
@@ -362,7 +364,7 @@ export function TopicsClient() {
                 disabled={loading || !agentId}
                 className="min-h-11 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm font-medium text-success hover:bg-emerald-300/15 disabled:opacity-60"
               >
-                Ingest Now
+                Fetch topics now
               </button>
             </div>
             {rssResults.length ? (
@@ -381,7 +383,7 @@ export function TopicsClient() {
               </ul>
             ) : null}
             {ingestResults.length ? (
-              <ul className="mt-3 space-y-1" aria-label="RSS ingest results">
+              <ul className="mt-3 space-y-1" aria-label="Feed results">
                 {ingestResults.map((r) => (
                   <li key={r.source_id} className="rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-xs">
                     <span className={r.ok ? "text-success" : "text-danger"}>
@@ -408,7 +410,7 @@ export function TopicsClient() {
                 type="button"
                 onClick={() => void refresh()}
                 disabled={loading || !agentId}
-                className="rounded-lg border border-stroke bg-surface px-2 py-1 text-xs text-foreground/75 hover:bg-surface-2 disabled:opacity-60"
+                className="min-w-11 rounded-lg border border-stroke bg-surface px-3 py-1 text-xs text-foreground/75 hover:bg-surface-2 disabled:opacity-60"
               >
                 Refresh
               </button>
@@ -437,7 +439,7 @@ export function TopicsClient() {
                           {s.last_error ? <div className="mt-1 text-xs text-danger">{s.last_error}{s.consecutive_failures ? ` (${s.consecutive_failures} failed attempt${s.consecutive_failures === 1 ? "" : "s"})` : ""}</div> : null}
                           {!s.enabled && s.consecutive_failures ? <div className="mt-1 text-xs text-warning">Auto-disabled after repeated failures. Re-enable to retry.</div> : null}
                           {s.enabled && s.next_retry_at ? <div className="mt-1 text-xs text-muted-2">Next automatic retry: {new Date(s.next_retry_at).toLocaleString()}</div> : null}
-                          {s.last_success_at ? <div className="mt-1 text-xs text-muted-2">Last successful ingest: {new Date(s.last_success_at).toLocaleString()}</div> : null}
+                          {s.last_success_at ? <div className="mt-1 text-xs text-muted-2">Last fetched: {new Date(s.last_success_at).toLocaleString()}</div> : null}
                         </div>
                         <button type="button" onClick={() => void toggleSource(s)} disabled={loading || !agentId} className="min-h-11 shrink-0 rounded-lg border border-stroke bg-surface px-3 py-2 text-xs text-foreground/75 hover:bg-surface-2 disabled:opacity-60">{s.enabled ? "Disable" : "Enable"}</button>
                         <button
@@ -483,7 +485,7 @@ export function TopicsClient() {
               type="button"
               onClick={selectAllVisible}
               disabled={loading || !agentId || visibleTopics.length === 0}
-              className="rounded-lg border border-stroke bg-surface px-2 py-1 text-xs text-foreground/75 hover:bg-surface-2 disabled:opacity-60"
+              className="min-w-11 rounded-lg border border-stroke bg-surface px-3 py-1 text-xs text-foreground/75 hover:bg-surface-2 disabled:opacity-60"
             >
               Select all
             </button>
@@ -491,7 +493,7 @@ export function TopicsClient() {
               type="button"
               onClick={clearSelection}
               disabled={loading || selectedCount === 0}
-              className="rounded-lg border border-stroke bg-surface px-2 py-1 text-xs text-foreground/75 hover:bg-surface-2 disabled:opacity-60"
+              className="min-w-11 rounded-lg border border-stroke bg-surface px-3 py-1 text-xs text-foreground/75 hover:bg-surface-2 disabled:opacity-60"
             >
               Clear
             </button>
@@ -499,7 +501,7 @@ export function TopicsClient() {
               type="button"
               onClick={deleteSelected}
               disabled={loading || !agentId || selectedCount === 0}
-              className="rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-xs text-danger hover:bg-rose-300/15 disabled:opacity-60"
+              className="min-w-11 rounded-lg border border-rose-300/20 bg-rose-300/10 px-3 py-1 text-xs text-danger hover:bg-rose-300/15 disabled:opacity-60"
             >
               Delete selected
             </button>
@@ -522,6 +524,7 @@ export function TopicsClient() {
                   <td data-label="Selected" className="px-3 py-4">
                     <input
                       type="checkbox"
+                      aria-label={`Select topic: ${t.title}`}
                       checked={Boolean(selected[t.id])}
                       onChange={() => toggleOne(t.id)}
                     />
@@ -543,7 +546,7 @@ export function TopicsClient() {
                       type="button"
                       onClick={() => deleteOne(t.id)}
                       disabled={loading || !agentId}
-                      className="rounded-lg border border-rose-300/20 bg-rose-300/10 px-2 py-1 text-xs text-danger hover:bg-rose-300/15 disabled:opacity-60"
+                      className="min-w-11 rounded-lg border border-rose-300/20 bg-rose-300/10 px-3 py-1 text-xs text-danger hover:bg-rose-300/15 disabled:opacity-60"
                     >
                       Delete
                     </button>
@@ -553,7 +556,7 @@ export function TopicsClient() {
               {topics.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-5 py-10 text-sm text-muted">
-                    No topics yet. Seed topics or add an RSS feed, then ingest.
+                    No topics yet. Add starter topics or an RSS feed above, then fetch topics.
                   </td>
                 </tr>
               ) : null}

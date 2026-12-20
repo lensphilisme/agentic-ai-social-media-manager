@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 
 
-class FacebookGroupProbeRequest(BaseModel):
+class FacebookGroupProbeRequest(StrictBaseModel):
     """
     Probe basic group read capabilities (harmless):
     - Read group object fields
@@ -39,37 +40,37 @@ class FacebookGroupProbeRequest(BaseModel):
     )
 
 
-class FacebookListGroupsRequest(BaseModel):
+class FacebookListGroupsRequest(StrictBaseModel):
     user_access_token: str = Field(..., description="User access token (not stored).")
     limit: int = Field(default=25, description="Max groups to return (best-effort).")
 
 
-class FacebookGroupInfo(BaseModel):
+class FacebookGroupInfo(StrictBaseModel):
     id: str
     name: str | None = None
     privacy: str | None = None
     administrator: bool | None = None
 
 
-class FacebookListGroupsResponse(BaseModel):
+class FacebookListGroupsResponse(StrictBaseModel):
     ok: bool
     groups: list[FacebookGroupInfo] = Field(default_factory=list)
     error: FacebookProbeError | None = None
 
 
-class FacebookGroupProbeBatchRequest(BaseModel):
+class FacebookGroupProbeBatchRequest(StrictBaseModel):
     user_id: int = Field(..., description="Owner user id (MVP: no auth yet)")
-    group_ids: list[str] = Field(..., description="Group IDs to probe")
+    group_ids: list[str] = Field(..., max_length=50, description="Group IDs to probe")
     user_access_token: str = Field(..., description="User access token (not stored).")
-    limit: int = Field(default=10, description="Max groups to probe from group_ids")
+    limit: int = Field(default=10, ge=1, le=50, description="Max groups to probe from group_ids")
 
 
-class FacebookGroupProbeBatchResponse(BaseModel):
+class FacebookGroupProbeBatchResponse(StrictBaseModel):
     ok: bool
     results: list[FacebookGroupProbeResponse] = Field(default_factory=list)
 
 
-class FacebookProbeError(BaseModel):
+class FacebookProbeError(StrictBaseModel):
     http_status: int | None = None
     error_type: str | None = None
     error_code: int | None = None
@@ -78,7 +79,7 @@ class FacebookProbeError(BaseModel):
     raw: dict | None = None
 
 
-class FacebookGroupProbeResponse(BaseModel):
+class FacebookGroupProbeResponse(StrictBaseModel):
     ok: bool
     group_id: str
     token_source: str

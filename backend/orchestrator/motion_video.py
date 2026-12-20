@@ -23,14 +23,19 @@ everything motion/video-specific:
   (``backend/manual/video_service.py:generate_ai_video`` — script,
   voice, edit, its own judge). Motion templates build a FRESH
   composition from a generated script
-  (``motion_design.render_motion_script``, mindsetvibrations first);
-  the shipped example composition is never published. Motion
-  templates without a script builder yet are EXCLUDED from the
-  autonomous rotation (logged once per template per process, never
-  retry-failed every tick): they stay Studio-manual, and an agent
-  that selected only unsupported motion falls back to normal
-  text/quote content instead of failure spam. A direct render call
-  for one still fails clearly.
+  (``motion_design.render_motion_script``); the shipped example
+  composition is never published. Since wave 4 every motion
+  template has a supply: script templates from beats alone,
+  colored-pencil/storyboard-film from gateway art under the owner's
+  user_id, product-video/raw_footage from the owner's uploaded
+  media pools. Pool templates below their pool minimum are
+  EXCLUDED from the autonomous rotation (logged once per template
+  per process, never retry-failed every tick): an agent that
+  selected only pool-short motion falls back to normal text/quote
+  content instead of failure spam, and the picker shows the
+  upload reason + CTA. A direct render call for one fails clearly
+  with the same reason. AI art never stands in for a product or
+  for footage.
 - **Durable media**: a rendered file is ingested through the media
   storage factory (``agent_<id>/motion_video/...`` ->
   ``/media-files/...``) before it can be queued, so the post never
@@ -131,20 +136,55 @@ def _family_ids() -> tuple[set[str], set[str]]:
 _UNSUPPORTED_LOGGED: set[str] = set()
 
 
-def supported_motion_ids() -> frozenset[str]:
-    """Motion templates with a fresh-script autonomous builder."""
-    try:
-        from backend.video_pipeline.motion_design import SCRIPT_RENDER_TEMPLATES
+def supported_motion_ids(pool_counts: dict | None = None) -> frozenset[str]:
+    """Motion templates eligible for autonomous rotation.
 
-        return frozenset(SCRIPT_RENDER_TEMPLATES)
+    Script + gateway-art templates always; pool templates
+    (product-video, raw_footage_topic_video) only when the agent
+    owner's media pool meets its minimum — ``pool_counts`` is
+    ``{"product": n, "footage": n}`` for that owner. Unknown counts
+    (None) keep pool templates OUT: never assume uploads exist.
+    """
+    try:
+        from backend.video_pipeline.motion_design import (
+            GATEWAY_ART_TEMPLATES,
+            POOL_MIN_ITEMS,
+            POOL_TEMPLATES,
+            SCRIPT_RENDER_TEMPLATES,
+        )
+
+        eligible = set(SCRIPT_RENDER_TEMPLATES) | set(GATEWAY_ART_TEMPLATES)
+        counts = pool_counts or {}
+        for key, kind in POOL_TEMPLATES.items():
+            if int(counts.get(kind) or 0) >= POOL_MIN_ITEMS[kind]:
+                eligible.add(key)
+        return frozenset(eligible)
     except Exception:  # registry is local data; never widen on failure
         return frozenset({"mindsetvibrations"})
 
 
-def unsupported_motion_selected(preferred_templates) -> list[str]:
-    """Selected motion ids with no autonomous builder (Studio-manual)."""
+def pool_counts_for(db, user_id) -> dict:
+    """Owner pool counts for rotation; {} on any failure (pool
+    templates stay out rather than failing the tick)."""
+    try:
+        from backend.media_pools import pool_counts
+
+        return pool_counts(db, int(user_id))
+    except Exception:
+        logger.warning("media pool count lookup failed", exc_info=True)
+        return {}
+
+
+def unsupported_motion_selected(preferred_templates,
+                                pool_counts: dict | None = None) -> list[str]:
+    """Selected motion ids not eligible for autonomous rotation.
+
+    That is pool templates whose owner's pool is below its minimum
+    (upload more media to enable them) — every motion template has
+    a builder since wave 4, so nothing is Studio-only any more.
+    """
     motion_ids, _video_ids = _family_ids()
-    supported = supported_motion_ids()
+    supported = supported_motion_ids(pool_counts)
     out: list[str] = []
     for tid in preferred_templates or []:
         tid = str(tid)
@@ -153,23 +193,26 @@ def unsupported_motion_selected(preferred_templates) -> list[str]:
             if tid not in _UNSUPPORTED_LOGGED:
                 _UNSUPPORTED_LOGGED.add(tid)
                 logger.info(
-                    "Motion template %s has no autonomous script "
-                    "renderer yet; excluded from autonomous "
-                    "rotation (Studio-manual only)", tid,
+                    "Motion template %s excluded from autonomous "
+                    "rotation: its media pool is below the minimum "
+                    "(upload product/footage media to enable it)",
+                    tid,
                 )
     return out
 
 
-def selected_motion_video(preferred_templates) -> list[tuple[str, str]]:
+def selected_motion_video(preferred_templates,
+                          pool_counts: dict | None = None
+                          ) -> list[tuple[str, str]]:
     """Autonomously-runnable picker-selected (family, key) pairs.
 
-    Unsupported motion templates are excluded (logged once per
-    template per process) so autonomous selection never picks and
-    retry-fails them every tick; video templates and supported
-    motion (mindsetvibrations) stay in the rotation.
+    Pool templates below their pool minimum are excluded (logged
+    once per template per process) so autonomous selection never
+    picks and retry-fails them every tick; video templates and
+    eligible motion stay in the rotation.
     """
     motion_ids, video_ids = _family_ids()
-    supported = supported_motion_ids()
+    supported = supported_motion_ids(pool_counts)
     picked: list[tuple[str, str]] = []
     for tid in preferred_templates or []:
         tid = str(tid)
@@ -179,9 +222,9 @@ def selected_motion_video(preferred_templates) -> list[tuple[str, str]]:
                 if tid not in _UNSUPPORTED_LOGGED:
                     _UNSUPPORTED_LOGGED.add(tid)
                     logger.info(
-                        "Motion template %s has no autonomous script "
-                        "renderer yet; excluded from autonomous "
-                        "rotation (Studio-manual only)", tid,
+                        "Motion template %s excluded from autonomous "
+                        "rotation: its media pool is below the "
+                        "minimum (upload media to enable it)", tid,
                     )
                 continue
             pair = ("motion", tid)
@@ -197,6 +240,7 @@ def selected_motion_video(preferred_templates) -> list[tuple[str, str]]:
 
 def choose_template_for_slot(
     preferred_templates, *, agent_id: int, page_id: int, slot_iso: str,
+    pool_counts: dict | None = None,
 ) -> tuple[str, str] | None:
     """Deterministic rotation: is this slot a motion/video slot?
 
@@ -210,13 +254,15 @@ def choose_template_for_slot(
     only unsupported motion leaves no motion/video pick, so every
     slot falls back to normal content (no failure spam).
     """
-    unsupported = set(unsupported_motion_selected(preferred_templates))
+    unsupported = set(unsupported_motion_selected(
+        preferred_templates, pool_counts))
     selected = [str(t) for t in (preferred_templates or [])]
     selected = [t for t in dict.fromkeys(selected) if t not in unsupported]
     if not selected:
         return None
     motion_video = dict(
-        (key, family) for family, key in selected_motion_video(selected)
+        (key, family) for family, key in
+        selected_motion_video(selected, pool_counts)
     )
     if not motion_video:
         return None
@@ -262,15 +308,18 @@ def approval_required(agent) -> bool:
     )
 
 
-def _reserve_render_quota(agent) -> None:
-    """Charge the one image-quota unit a render attempt costs.
+def _reserve_render_quota(agent, amount: int = 1) -> None:
+    """Charge the image-quota units a render attempt costs.
 
     Mirrors the Studio AI-video job route (reserve at enqueue). The
     script's text quota is reserved inside the content engine.
+    Gateway-art templates (colored-pencil/storyboard-film) pass the
+    actual capped image count they will spend (see
+    ``motion_design.gateway_art_image_count``) instead of the flat 1.
     """
     from backend.security.quotas import reserve_generation
 
-    reserve_generation(agent.user_id, "image")
+    reserve_generation(agent.user_id, "image", max(1, int(amount)))
 
 
 
@@ -378,26 +427,49 @@ def _render_video_template(agent, topic: str, template_key: str, db) -> RenderOu
 
 
 def _render_motion_template(agent, topic: str, template_key: str, db) -> RenderOutcome:
-    """Motion template: fresh script -> judge -> HyperFrames render."""
+    """Motion template: fresh script -> judge -> render.
+
+    Supply by template (wave 4): script templates from beats alone;
+    colored-pencil/storyboard-film from gateway art requested under
+    the agent owner's user_id; product-video/raw_footage from the
+    owner's uploaded media pools. Pool shortfall fails BEFORE any
+    script/quota work with the upload reason — publishing the
+    shipped example or fake AI art is never the fallback.
+    """
     from backend.video_pipeline.motion_design import (
-        SCRIPT_EXCLUDED_TEMPLATES,
-        SCRIPT_RENDER_TEMPLATES,
+        AUTONOMOUS_TEMPLATES,
+        POOL_MIN_ITEMS,
+        POOL_TEMPLATES,
         MotionDesignError,
         render_motion_script,
     )
 
-    if template_key not in SCRIPT_RENDER_TEMPLATES:
-        # Fail before any script/quota work: publishing the shipped
-        # example composition is never the fallback. Keep the message
-        # under safe_error_message's 240-char limit (the supported-key
-        # list outgrew it in wave 3) so the honest reason survives
-        # into the failure notification.
-        reason = SCRIPT_EXCLUDED_TEMPLATES.get(template_key)
-        detail = f": it {reason}" if reason else " yet"
+    if template_key not in AUTONOMOUS_TEMPLATES:
         raise MotionDesignError(
             f"Motion template {template_key!r} has no autonomous "
-            f"script renderer{detail}. Studio-manual only."
+            "builder yet. Studio-manual only."
         )
+
+    pool_items: list = []
+    pool_kind = POOL_TEMPLATES.get(template_key)
+    if pool_kind:
+        from backend.media_pools import pick_pool_items
+
+        # Product: up to 3 screenshots (hero/closeup/feature).
+        # Footage: exactly the 2 comparison sides.
+        want = 3 if pool_kind == "product" else 2
+        try:
+            pool_items = pick_pool_items(
+                db, user_id=agent.user_id, kind=pool_kind,
+                limit=want) if db is not None else []
+        except Exception:
+            pool_items = []
+        if len(pool_items) < POOL_MIN_ITEMS[pool_kind]:
+            from backend.video_pipeline.motion_design import (
+                _pool_shortfall,
+            )
+
+            raise _pool_shortfall(template_key, len(pool_items))
 
     from backend.content_engine.engine import ContentGenerationEngine
     from backend.content_engine.models import ContentRequest, ViralPostSpec
@@ -429,12 +501,22 @@ def _render_motion_template(agent, topic: str, template_key: str, db) -> RenderO
         raise RuntimeError("The motion script came back empty — no render started.")
 
     # Self-judge BEFORE rendering: a held script costs no render and
-    # no image quota, and is never queued.
+    # no image quota, and is never queued. Wave 6: the karaoke cues
+    # the template will draw go to the judge, so caption readability
+    # deducts (soft) instead of never being measured; the render
+    # itself hard-fails only egregious cues (motion_design gate).
+    from backend.video_pipeline.motion_design import motion_caption_cues
+
     judge = score_draft(
         narration,
         guardrails=dict(agent.guardrails or {}),
         topic=topic,
         topic_noun=derive_topic_noun(topic),
+        caption_cues=motion_caption_cues(script_lines),
+        # Template owns its caption colours — contrast unmeasured,
+        # never faked as white-on-black.
+        caption_fg=None,  # type: ignore[arg-type]
+        caption_bg=None,  # type: ignore[arg-type]
     )
     if not judge.get("passed"):
         return RenderOutcome(
@@ -444,7 +526,10 @@ def _render_motion_template(agent, topic: str, template_key: str, db) -> RenderO
             error="Script failed the self-judge gate — not rendered or queued.",
         )
 
-    _reserve_render_quota(agent)
+    from backend.video_pipeline.motion_design import gateway_art_image_count
+
+    _reserve_render_quota(
+        agent, amount=gateway_art_image_count(template_key, script_lines) or 1)
     from config.settings import settings
 
     out_dir = (
@@ -452,9 +537,28 @@ def _render_motion_template(agent, topic: str, template_key: str, db) -> RenderO
         / f"{agent.id}-{uuid.uuid4().hex[:12]}"
     )
     out_dir.mkdir(parents=True, exist_ok=True)
+    pool_media = None
+    pool_labels = None
+    if pool_items:
+        from backend.media_pools import materialize_pool_items
+
+        pool_media = materialize_pool_items(
+            pool_items, out_dir / "pool")
+        pool_labels = [
+            item.label or item.filename for item in pool_items]
     result = render_motion_script(
         template_key, script_lines, out_dir, title=hook or topic,
+        user_id=getattr(agent, "user_id", None),
+        pool_media=pool_media, pool_labels=pool_labels,
     )
+    if pool_items and result.get("video_path"):
+        # Rotate the pool: used items go to the back of the queue.
+        try:
+            from backend.media_pools import mark_pool_items_used
+
+            mark_pool_items_used(db, pool_items)
+        except Exception:
+            logger.warning("pool use marking failed", exc_info=True)
     if not result.get("video_path"):
         raise RuntimeError("Motion render returned no video file.")
     from backend.video_pipeline.visuals import analyze_video_visuals
@@ -466,7 +570,10 @@ def _render_motion_template(agent, topic: str, template_key: str, db) -> RenderO
                      "skipped": "video file not local",
                      "frames": [], "reasons": []}
     judge = {**judge, "visual_qa": visual_qa,
-             "visual_layer": visual_qa.get("visual_layer")}
+             "visual_layer": visual_qa.get("visual_layer"),
+             # Wave 6 gate verdict from the render (warn rides along
+             # into the queued draft's judge record, never dropped).
+             "caption_readability_gate": result.get("caption_readability")}
     if not visual_qa.get("passed"):
         return RenderOutcome(
             status="judge_failed", family="motion",
@@ -585,6 +692,7 @@ def render_slot(
                 ),
                 target_id=template_key,
                 detail={
+                    "actor": f"agent:{agent.id}",
                     "family": family,
                     "template_key": template_key,
                     "judge_score": outcome.judge.get("score"),

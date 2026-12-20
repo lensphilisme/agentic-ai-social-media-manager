@@ -53,6 +53,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
       engagement_points: number;
       engagement_rate: number;
       impressions: number;
+      measured?: boolean;
       likes?: number;
       comments?: number;
       shares?: number;
@@ -79,7 +80,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
     }[];
   };
   type BestTypes = {
-    buckets: { content_type: string; avg_engagement_points: number; posts: number }[];
+    buckets: { content_type: string; avg_engagement_points: number | null; posts: number; posts_measured?: number }[];
   };
 
   type ABPerformance = {
@@ -191,10 +192,11 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
     ? followerSource.followers_series.map((point) => ({ x: point.day, y: point.followers_count }))
     : null;
 
-  const er = (engagement?.series || [])
-    .filter((x) => Boolean(x.published_time))
-    .slice()
-    .reverse();
+  const allPublished = (engagement?.series || []).filter((x) => Boolean(x.published_time));
+  // Charts and totals use measured posts only — an unmeasured post is
+  // not a zero-engagement post.
+  const er = allPublished.filter((x) => x.measured !== false).slice().reverse();
+  const unmeasuredCount = allPublished.length - er.length;
 
   const engagementRateSeries = er.map((p) => ({
     x: p.published_time as string,
@@ -289,7 +291,9 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
               >
                 <span className="font-medium text-foreground/85">{b.content_type}</span>
                 <span className="text-xs text-muted-2">
-                  average {Number(b.avg_engagement_points || 0).toFixed(1)} points · {b.posts} posts
+                  {b.avg_engagement_points == null
+                    ? `not measured yet · ${b.posts} posts`
+                    : `average ${b.avg_engagement_points.toFixed(1)} points · ${b.posts_measured ?? b.posts} of ${b.posts} posts measured`}
                 </span>
               </div>
             ))}
@@ -313,9 +317,12 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
       <section id="engagement" className="grid scroll-mt-20 grid-cols-1 gap-4 lg:grid-cols-2">
         {engagementFailed ? <div className="lg:col-span-2">{sectionError("Engagement numbers")}</div> : (
           <div className="rounded-2xl border border-stroke bg-surface p-5 text-sm text-muted lg:col-span-2">
-            Latest measured posts: <span className="font-medium text-foreground">{totalLikes} likes</span> and{" "}
+{er.length ? (<>
+            Latest {er.length} measured post{er.length === 1 ? "" : "s"}: <span className="font-medium text-foreground">{totalLikes} likes</span> and{" "}
             <span className="font-medium text-foreground">{totalComments} comments</span> in total.
             Likes and comments are counted even when view counts are unavailable.
+            {unmeasuredCount ? ` ${unmeasuredCount} published post${unmeasuredCount === 1 ? " is" : "s are"} not measured yet and ${unmeasuredCount === 1 ? "is" : "are"} left out, not counted as zero.` : ""}
+            </>) : "No measured posts yet — publish, then refresh analytics from the Dashboard. Unmeasured posts are never shown as zero engagement."}
           </div>
         )}
         <MetricLineChart
@@ -397,14 +404,14 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
                 )}
                 {postInsights.post.stale && postInsights.post.measured_at ? (
                   <p className="mt-3 text-sm text-muted">
-                    These numbers are stale as of {formatWhen(postInsights.post.measured_at, accountTimezone)} — refresh analytics for current numbers.
+                    These numbers were last checked {formatWhen(postInsights.post.measured_at, accountTimezone)} — refresh for current numbers.
                   </p>
                 ) : postInsights.post.measured_at ? (
                   <p className="mt-3 text-xs text-muted-2">Measured {formatWhen(postInsights.post.measured_at, accountTimezone)}.</p>
                 ) : null}
                 <h3 className="mt-5 text-sm font-medium text-foreground/80">How its numbers grew</h3>
                 {postInsights.history.length === 0 ? (
-                  <p className="mt-2 text-sm text-muted">No measurement history yet.</p>
+                  <p className="mt-2 text-sm text-muted">No measurement history yet. Refresh the numbers from the Dashboard after publishing, and each check will be recorded here.</p>
                 ) : (
                   <ul className="mt-2 divide-y divide-stroke text-sm">
                     {postInsights.history.map((h, i) => (
@@ -454,9 +461,9 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
                       <span>Not measured yet</span>
                     ) : (
                       <>
-                        {p.engagement_points} points · {(Number(p.engagement_rate || 0) * 100).toFixed(2)}% of viewers reacted
+                        {p.engagement_points} points · {p.impressions ? `${(Number(p.engagement_rate || 0) * 100).toFixed(2)}% of viewers reacted` : "no view count"}
                         {p.stale && p.measured_at ? (
-                          <span className="mt-1 block">Stale as of {formatWhen(p.measured_at, accountTimezone)}</span>
+                          <span className="mt-1 block">Last checked {formatWhen(p.measured_at, accountTimezone)} — refresh for current numbers</span>
                         ) : null}
                       </>
                     )}

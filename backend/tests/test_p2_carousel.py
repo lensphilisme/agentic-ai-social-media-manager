@@ -292,8 +292,8 @@ class KeywordActionTests(unittest.TestCase):
             create_keyword_action(db, agent_id=1, keyword="GUIDE", dm_text="guide")
             agent = db.get(Agent, 1)
             ready, reason = check_keyword_reply_ready(db, agent=agent)
-            self.assertFalse(ready)  # page + token present but no DM sender wired
-            self.assertIn("no live DM sender", reason)
+            self.assertFalse(ready)  # DM automation default OFF (wave 4)
+            self.assertIn("DM automation is OFF", reason)
             with self.assertRaises(RuntimeError):
                 attempt_keyword_reply(db, agent=agent, keyword="GUIDE")
 
@@ -308,7 +308,7 @@ class KeywordActionTests(unittest.TestCase):
             agent.auto_reply_enabled = False
             with self.assertRaises(RuntimeError) as ctx:
                 attempt_keyword_reply(db, agent=agent, keyword="GUIDE")
-            self.assertIn("auto_reply_enabled", str(ctx.exception))
+            self.assertIn("DM automation is OFF", str(ctx.exception))
 
 
 # ---------------------------------------------------------------------------

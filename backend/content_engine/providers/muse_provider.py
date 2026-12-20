@@ -40,7 +40,7 @@ class MuseGatewayProvider(LLMProvider):
 
         text = (done.response_text or "").strip()
         if not text:
-            raise RuntimeError("gateway returned an empty response (timeout-class failure)")
+            raise RuntimeError(gateway.USER_MESSAGES["failed"] + " (timeout)")
         # Muse is instructed to return a JSON object; tolerate code fences.
         if text.startswith("```"):
             text = text.strip("`")
@@ -50,7 +50,8 @@ class MuseGatewayProvider(LLMProvider):
         try:
             parsed = json.loads(text)
         except ValueError as exc:
-            raise RuntimeError(f"gateway non-JSON response: {text[:500]}") from exc
+            # Never echo the raw answer: it can carry prompt content.
+            raise RuntimeError(gateway.USER_MESSAGES["failed"]) from exc
         if not isinstance(parsed, dict):
-            raise RuntimeError("gateway response was not a JSON object")
+            raise RuntimeError(gateway.USER_MESSAGES["failed"])
         return parsed

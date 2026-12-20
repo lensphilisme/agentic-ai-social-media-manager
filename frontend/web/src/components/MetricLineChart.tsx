@@ -73,7 +73,7 @@ export function MetricLineChart(props: {
       </div>
 
       <div className="mt-4 overflow-hidden rounded-xl border border-stroke bg-inset">
-        <svg viewBox={`0 0 ${w} ${h}`} className="h-[220px] w-full">
+        <svg viewBox={`0 0 ${w} ${h}`} className="h-[220px] w-full" role="img" aria-label={`${props.title} line chart, ${pts.length} points from ${pts[0].x} (${fmt(pts[0].y)}) to ${last.x} (${fmt(last.y)}), range ${fmt(minY)} to ${fmt(maxY)}`}>
           <defs>
             <linearGradient id="metric-line" x1="0" x2="0" y1="0" y2="1">
               <stop offset="0%" style={{ stopColor: "var(--chart-line)" }} stopOpacity="0.9" />

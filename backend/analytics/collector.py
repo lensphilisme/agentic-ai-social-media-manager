@@ -14,6 +14,7 @@ from backend.engagement.scoring import engagement_points
 from backend.integrations.facebook.service import build_facebook_mcp_client
 from backend.models.agent import Agent
 from backend.models.analytics import Analytics
+from backend.models.instagram_metric import InstagramMetric
 from backend.models.page import Page
 from backend.models.page_metric import PageMetric
 from backend.models.post import Post
@@ -58,6 +59,8 @@ class CollectorResult:
     pages_sampled: int
     posts_sampled: int
     analytics_rows_written: int
+    instagram_posts_sampled: int = 0
+    instagram_rows_written: int = 0
 
 
 def _utcnow() -> datetime:
@@ -214,11 +217,92 @@ def collect_post_metrics(*, db: Session, lookback_days: int = 7, limit: int = 50
     return posts_sampled, rows_written
 
 
+
+def collect_instagram_metrics(*, db: Session, lookback_days: int = 7, limit: int = 50,
+                              user_id: int | None = None, transport=None) -> tuple[int, int]:
+    """Persist Instagram insights snapshots — permission-gated, honest.
+
+    For each Page, ``check_capability`` verifies the token really carries
+    ``instagram_manage_insights`` before any fetch; a Page without it is
+    skipped entirely (no rows, no zero-filled metrics). A metric Meta
+    omits is stored NULL. Fetch/write failures skip that post only.
+    ``transport`` is injectable for tests (mocked Graph).
+    """
+    from backend.analytics import instagram_insights
+
+    now = _utcnow()
+    since = now - timedelta(days=lookback_days)
+    last_sample = (select(func.max(InstagramMetric.timestamp))
+                   .where(InstagramMetric.post_id == Post.id)
+                   .correlate(Post).scalar_subquery())
+    q = db.query(Post)
+    if user_id is not None:
+        q = q.join(Agent, Agent.id == Post.agent_id).filter(Agent.user_id == user_id)
+    posts = (
+        q.filter(Post.post_status == "published")
+        .filter(Post.instagram_media_id.isnot(None))
+        .filter((Post.instagram_status.is_(None)) | (Post.instagram_status == "published"))
+        .filter(Post.published_time.isnot(None), Post.published_time >= since)
+        .order_by(last_sample.asc().nullsfirst(), Post.published_time.desc())
+        .limit(max(1, min(int(limit), 500)))
+        .all()
+    )
+    posts = sorted(posts, key=lambda p: p.id)  # id-order writes (deadlock-safe)
+    capable: dict[int, bool] = {}
+    sampled = rows_written = 0
+    for post in posts:
+        page = db.get(Page, post.page_id)
+        if not page or page.platform != "facebook" or page.credential_issue_at:
+            continue
+        if page.id not in capable:
+            capable[page.id] = bool(
+                instagram_insights.check_capability(page, transport=transport).get("capable"))
+            if not capable[page.id]:
+                logger.info("Instagram insights unmeasured for page %s "
+                            "(permission not verified); skipping", page.id)
+        if not capable[page.id]:
+            continue
+        try:
+            metrics = instagram_insights.fetch_media_insights(
+                page, str(post.instagram_media_id), transport=transport)
+        except Exception as exc:
+            logger.warning("Instagram insights fetch failed for post %s (%s)",
+                           post.id, type(exc).__name__)
+            continue
+
+        def _stage(post_id=post.id, page_id=page.id, media_id=str(post.instagram_media_id),
+                   metrics=metrics):
+            db.add(InstagramMetric(
+                post_id=post_id, page_id=page_id, instagram_media_id=media_id,
+                reach=metrics.get("reach"), likes=metrics.get("likes"),
+                comments=metrics.get("comments"), shares=metrics.get("shares"),
+                saved=metrics.get("saved")))
+
+        try:
+            _commit_with_deadlock_retry(db, _stage)
+        except Exception as exc:
+            logger.warning("Instagram metric write failed for post %s (%s)",
+                           post.id, type(exc).__name__)
+            continue
+        sampled += 1
+        rows_written += 1
+    return sampled, rows_written
+
+
 def run_collector(user_id: int | None = None) -> CollectorResult:
     db = SessionLocal()
     try:
         pages_sampled = collect_page_fans(db=db, user_id=user_id)
         posts_sampled, rows_written = collect_post_metrics(db=db, user_id=user_id)
+        # Instagram insights: persists snapshots only where the Page token
+        # verifiably carries instagram_manage_insights; elsewhere this is
+        # a no-op and Instagram stays honestly unmeasured. Best-effort.
+        ig_sampled = ig_rows = 0
+        try:
+            ig_sampled, ig_rows = collect_instagram_metrics(db=db, user_id=user_id)
+        except Exception as exc:  # noqa: BLE001 - collector must not fail on IG
+            db.rollback()
+            logger.warning("Instagram metrics collection failed (%s)", type(exc).__name__)
         # P3 learning loop: fold freshly collected Analytics rows into
         # A/B results for template-stamped posts. Additive only — a sync
         # failure must never break collection.
@@ -228,10 +312,21 @@ def run_collector(user_id: int | None = None) -> CollectorResult:
             _commit_with_deadlock_retry(db, lambda: sync_ab_results_from_analytics(db))
         except Exception as exc:  # noqa: BLE001 - collector must not fail on sync
             logger.warning("A/B results sync failed (%s)", type(exc).__name__)
+        # Competitor tracking: daily public-metrics snapshot per tracked
+        # Page (official Graph API; blocked/insufficient states recorded
+        # honestly). Best-effort — never break collection.
+        try:
+            from backend.analytics.competitors import refresh_due_competitors
+
+            refresh_due_competitors(db)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Competitor refresh failed (%s)", type(exc).__name__)
         return CollectorResult(
             pages_sampled=pages_sampled,
             posts_sampled=posts_sampled,
             analytics_rows_written=rows_written,
+            instagram_posts_sampled=ig_sampled,
+            instagram_rows_written=ig_rows,
         )
     finally:
         db.close()

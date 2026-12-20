@@ -590,3 +590,26 @@ indexed, never loaded into a render.
   trigger / picker is a later round. The Studio AI-video picker
   deliberately does not list motion templates (different render family —
   a motion key would misroute to the AI-video prompt registry).
+
+## Autonomous supply modes (wave 4, local)
+
+All 12 motion templates now have an autonomous supply; none fakes
+its subject:
+
+- **Script** (8): fresh composition from script beats alone.
+- **Gateway-art** (`colored-pencil`, `storyboard-film`): one Muse
+  gateway image per beat/shot (cap 6), requested under the agent
+  owner's `user_id`. Storyboard panels carry a burned-in
+  "AI STORYBOARD" label + beat caption. Gateway failure fails the
+  render honestly — placeholder/example art is never substituted.
+- **Pool** (`product-video`, `raw_footage_topic_video`): render
+  only from the user's own uploads in the media pools
+  (`backend/media_pools.py`, Templates → Media pools; bytes in
+  durable media storage, ownership-scoped). Product needs ≥1
+  screenshot, raw footage ≥2 clips. Below the minimum the
+  template is excluded from autonomous rotation and the picker
+  badges it "Needs upload" with the reason + upload CTA. AI art
+  never stands in for a product or for footage.
+
+Proof renders (fixture supply, frame-QA'd):
+`~/workspace/agentic-template-qa/wave4/<template>/`.

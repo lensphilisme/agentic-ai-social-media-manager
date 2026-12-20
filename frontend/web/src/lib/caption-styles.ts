@@ -118,19 +118,10 @@ export function normaliseOverride(override: CaptionStyleOverride | null | undefi
 }
 
 /**
- * Pull the plain `detail` string out of an API error thrown by the
- * frontend api helpers ("API 400: {\"detail\": \"...\"}"), same pattern as
- * the page-connect flow. Falls back to `fallback` when unparseable.
+ * The frontend api helpers throw plain-language messages, so the
+ * message itself is the detail. Falls back when there is none.
  */
 export function apiErrorDetail(cause: unknown, fallback: string): string {
-  if (!(cause instanceof Error)) return fallback;
-  const payload = cause.message.match(/^API \d+: ([\s\S]*)$/)?.[1];
-  if (!payload) return fallback;
-  try {
-    const { detail } = JSON.parse(payload) as { detail?: unknown };
-    if (typeof detail !== "string") return fallback;
-    return detail.slice(0, 500);
-  } catch {
-    return fallback;
-  }
+  if (!(cause instanceof Error) || !cause.message.trim()) return fallback;
+  return cause.message.slice(0, 500);
 }

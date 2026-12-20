@@ -10,11 +10,16 @@ export type PickerTemplate = {
   name: string;
   description: string;
   preview_path: string;
-  /** Motion family only: true when the template has an autonomous
-   * fresh-script builder (backend SCRIPT_RENDER_TEMPLATES). */
+  /** Motion family only: true when the template can auto-render
+   * for this user today (script, gateway-art, or ready pool). */
   autonomous?: boolean;
-  /** Why a motion template stays Studio-only, when it does. */
+  /** Supply mode: script | gateway-art | pool. */
+  autonomous_mode?: string | null;
+  /** Why a motion template cannot auto-render yet (pool upload). */
   autonomous_note?: string | null;
+  pool_kind?: string | null;
+  pool_count?: number | null;
+  pool_min_items?: number | null;
 };
 export type PickerFamily = { id: string; label: string; templates: PickerTemplate[] };
 
@@ -163,7 +168,7 @@ export function TemplatePicker({
     <div className="space-y-2">
       <p className="text-xs text-muted">
         {selected.length
-          ? `${selected.length} template${selected.length === 1 ? "" : "s"} selected. Picks guide autonomous posts — video picks and motion templates badged "Auto-renders" render and schedule on their own; motion templates badged "Studio only" never auto-post. Leave a family empty for defaults.`
+          ? `${selected.length} template${selected.length === 1 ? "" : "s"} selected. Picks guide autonomous posts — video picks and motion templates badged "Auto-renders" are made and scheduled for you; motion templates badged "Needs upload" post automatically only after you add media in Templates → Media pools. Leave a family empty for defaults.`
           : "Nothing selected — autonomous posts use default quote/carousel/story templates. Select video templates (or motion templates badged \"Auto-renders\") to have them rendered and scheduled automatically."}
       </p>
       {shortcutRow("★ Favourites", favorites)}
@@ -190,9 +195,9 @@ export function TemplatePicker({
             {open ? (
               <div className="space-y-2 px-3 pb-3">
                 {family.id === "video" ? (
-                  <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">Autonomous templates — selected picks are rendered, judged and scheduled automatically (one render per tick). You can also create one by hand in Content Studio.</p>
+                  <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">Automatic templates — selected picks are made, quality-checked and scheduled for you, one at a time. You can also create one by hand in Content Studio.</p>
                 ) : family.id === "motion" ? (
-                  <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">{motionAuto} of {motionTemplates.length} motion templates render autonomously today (fresh script each post, one render per tick) — look for the "Auto-renders" badge. The rest are Studio only because they need assets an autonomous post cannot supply (real footage, product screenshots, or generated art) — selecting them does not auto-post; create them by hand in Content Studio.</p>
+                  <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">{motionAuto} of {motionTemplates.length} motion templates make themselves for you today (a fresh script each post, one at a time) — look for the "Auto-renders" badge. Product videos and raw footage use only your own uploads (Templates → Media pools) and are badged "Needs upload" until media is ready; AI art never stands in for your product or footage.</p>
                 ) : null}
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -237,12 +242,23 @@ export function TemplatePicker({
                           <span className="min-w-0">
                             <span className="block font-medium text-foreground">{t.name}</span>
                             {family.id === "motion" ? (
+                              <>
                               <span
                                 className="mt-0.5 inline-block rounded-full border border-stroke px-1.5 py-0.5 text-[10px] font-medium text-muted"
-                                title={t.autonomous ? "Renders autonomously from a fresh script each post" : t.autonomous_note ? `Studio only — it ${t.autonomous_note}` : "Studio only"}
+                                title={t.autonomous ? (t.autonomous_mode === "pool" ? "Auto-renders from your uploaded media pool" : t.autonomous_mode === "gateway-art" ? "Auto-renders with AI-generated art per beat" : "Renders autonomously from a fresh script each post") : t.autonomous_note ? `Needs upload — it ${t.autonomous_note}` : "Needs upload"}
                               >
-                                {t.autonomous ? "Auto-renders" : "Studio only"}
+                                {t.autonomous ? "Auto-renders" : "Needs upload"}
                               </span>
+                              {!t.autonomous && t.pool_kind ? (
+                                <a
+                                  href="/templates"
+                                  className="ml-1 mt-0.5 inline-block rounded-full border border-emerald-400/60 bg-emerald-400/10 px-1.5 py-0.5 text-[10px] font-medium text-foreground"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  Upload {t.pool_kind} media
+                                </a>
+                              ) : null}
+                              </>
                             ) : null}
                             <span className="mt-0.5 line-clamp-2 block text-muted">
                               {cleanDescription(t.description || "")}

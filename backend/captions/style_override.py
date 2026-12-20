@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import re
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
+
+from backend.validation import StrictBaseModel
 
 _HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
@@ -49,7 +51,7 @@ def validate_hex(value: str, *, field: str) -> str:
     return value.strip().upper()
 
 
-class GradientSpec(BaseModel):
+class GradientSpec(StrictBaseModel):
     """A two-colour linear gradient for a caption fill or stroke.
 
     ``color1`` is the start (top for vertical, left for horizontal,
@@ -58,6 +60,14 @@ class GradientSpec(BaseModel):
     """
 
     enabled: bool = False
+
+    @field_validator("enabled", mode="before")
+    @classmethod
+    def _enabled_is_bool(cls, value):
+        # Inside caption_styles dicts (wave 12): 0/1 is not a boolean.
+        if not isinstance(value, bool):
+            raise ValueError("gradient enabled must be true or false")
+        return value
     color1: str = "#FFFFFF"
     color2: str = "#000000"
     direction: str = "vertical"  # vertical | horizontal | diagonal
@@ -77,7 +87,7 @@ class GradientSpec(BaseModel):
         return value
 
 
-class CaptionStyleOverride(BaseModel):
+class CaptionStyleOverride(StrictBaseModel):
     """User overrides for one template's caption style.
 
     Every field is optional: ``None`` keeps the AI/template default for

@@ -10,6 +10,7 @@ import { KeyboardShortcuts } from "@/components/KeyboardShortcuts";
 import { PwaManager } from "@/components/PwaManager";
 import { NotificationBell } from "@/components/NotificationBell";
 import { GlobalSearch } from "@/components/GlobalSearch";
+import { RouteFocus } from "@/components/RouteFocus";
 
 export default async function PanelLayout({ children }: { children: React.ReactNode }) {
   const user = await currentSessionUser();
@@ -18,6 +19,7 @@ export default async function PanelLayout({ children }: { children: React.ReactN
     <div className="grain bg-atmosphere min-h-screen">
       <a className="skip-link" href="#main-content">Skip to content</a>
       <ScrollToTop />
+      <RouteFocus />
       <KeyboardShortcuts />
       <PwaManager />
       <MobileNav />
@@ -28,6 +30,7 @@ export default async function PanelLayout({ children }: { children: React.ReactN
         </div>
         <main
           id="main-content"
+          tabIndex={-1}
           className="min-w-0 px-4 py-3 pb-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+3rem)] md:px-8 md:py-8"
         >
           {/* Compact on mobile: email hidden (it is in Account), just

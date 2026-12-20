@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -191,10 +193,10 @@ def draw_watermark(
     bright = sum(corner) > 382
     fill = (15, 20, 25, alpha) if bright else (255, 255, 255, alpha)
     font = _bundled_font("sans", font_size, weight=600)
-    label = (text or "").strip()
+    label = strip_unsupported_glyphs(text or "", font)
     tw = th = 0
     if label:
-        bbox = od.textbbox((0, 0), label, font=font)
+        bbox = text_bbox_mixed(od, (0, 0), label, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
     logo_w = 0
     logo_img = None
@@ -226,33 +228,480 @@ def draw_watermark(
         overlay.paste(logo_img, (x, y), logo_img)
         x += logo_w + 12
     if label:
-        od.text((x, y), label, font=font, fill=fill)
+        draw_text_mixed(od, (x, y), label, font=font, fill=fill)
     img.paste(Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB"), (0, 0))
     return img
 
 
-# Bundled fonts have no colour-emoji / pictograph glyphs: an emoji in
-# copy rendered as a tofu box on every template (QA 2026-12-17). Strip
-# pictographs (and joiners/variation selectors) before drawing; the
-# words around them carry the meaning. Arrows like → are in Montserrat
-# and stay.
-_UNSUPPORTED_GLYPHS = re.compile(
-    "[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u20E3]"
+# Bundled fonts cover Latin incl. Haitian Creole / Spanish diacritics
+# (è ò á ñ ü ¡ ¿ — verified per-font, QA round 7) but have NO colour
+# emoji, Arabic or Hebrew glyphs, and Pillow does no font fallback:
+# those characters rendered as tofu boxes (emoji QA 2026-12-17; RTL
+# QA round 7, every template incl. handles/watermarks/attributions).
+#
+# Wave 11 (bundle-free RTL): font binaries cannot ride the text-only
+# push, and no runtime download is allowed to block a render, so RTL
+# runs are drawn per-run with SYSTEM fonts discovered at runtime.
+# The Docker image already installs Debian ``fonts-noto-core``
+# (backend/Dockerfile), which ships Noto Sans Arabic + Noto Sans
+# Hebrew (Regular/Bold) under /usr/share/fonts — the same package
+# libass uses for burned captions. Pillow's wheel bundles libraqm,
+# which shapes/joins Arabic and orders bidi runs; Hebrew also works
+# without raqm (non-joining: clusters are reversed manually).
+# ``AGENTIC_SYSTEM_FONT_DIRS`` (os.pathsep-separated) overrides the
+# search dirs, e.g. for a host with fonts elsewhere.
+#
+# Honest fallback: when no usable system font (or, for Arabic, no
+# raqm) is present, RTL runs are stripped exactly as in Wave 10 —
+# surrounding copy keeps its layout, nothing crashes, no tofu ships.
+# Callers that cannot draw mixed runs (FFmpeg drawtext watermark,
+# gradient caption block) pass ``keep_rtl=False`` to force that strip
+# even when fonts exist. Burned ASS captions keep RTL via libass.
+# With ``font`` given, any other character the font lacks (e.g. →
+# in Caveat/Oswald, ♥/★ in most faces) is dropped per-font by
+# comparing its mask to the font's .notdef mask; supported symbols
+# (→ in Montserrat, ✓ in IBM Plex Mono) stay. See docs/RTL-TEXT.md.
+_EMOJI_GLYPHS = re.compile(
+    "[\U0001F000-\U0001FAFF\uFE0F\u20E3]"
 )
+# Bidi controls / marks / isolates + zero-width + BOM: never drawn —
+# they reorder or hide surrounding copy (layout spoofing) in any path.
+# ZWNJ/ZWJ are the exception BETWEEN Arabic letters, where they are
+# real joining controls (Persian/Urdu words), not spoofing.
+_BIDI_CONTROLS = set(
+    chr(c) for c in (
+        list(range(0x200B, 0x2010)) + list(range(0x202A, 0x202F))
+        + list(range(0x2060, 0x2065)) + list(range(0x2066, 0x206A))
+        + [0xFEFF, 0x00AD]
+    )
+)
+_JOINERS = {"\u200C", "\u200D"}
+# Hebrew, Arabic (+ supplements/presentation forms): no bundled glyphs.
+_RTL_GLYPHS = re.compile(
+    "[\u0590-\u05FF\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF"
+    "\uFB1D-\uFDFF\uFE70-\uFEFF]"
+)
+# Dingbats/misc symbols: unsupported in bundled faces except a few
+# (mono ✓); stripped when no font is given to check against.
+_SYMBOL_GLYPHS = re.compile("[\u2600-\u27BF]")
+
+_RTL_FONT_CANDIDATES = {
+    "arabic": ("NotoSansArabic", "NotoNaskhArabic", "NotoKufiArabic"),
+    "hebrew": ("NotoSansHebrew", "NotoSerifHebrew", "NotoRashiHebrew"),
+}
+_RTL_SAMPLE = {"arabic": "\u0645", "hebrew": "\u05E9"}  # م / ש
+_rtl_font_path_cache: dict = {}
+_rtl_font_cache: dict = {}
 
 
-def strip_unsupported_glyphs(text: str) -> str:
-    cleaned = _UNSUPPORTED_GLYPHS.sub("", text or "")
-    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+def _script_of(ch: str) -> str | None:
+    o = ord(ch)
+    if 0x0590 <= o <= 0x05FF or 0xFB1D <= o <= 0xFB4F:
+        return "hebrew"
+    if (0x0600 <= o <= 0x06FF or 0x0750 <= o <= 0x077F
+            or 0x08A0 <= o <= 0x08FF or 0xFB50 <= o <= 0xFDFF
+            or 0xFE70 <= o <= 0xFEFF):
+        return "arabic"
+    return None
+
+
+def _raqm_available() -> bool:
+    try:
+        from PIL import features
+
+        return bool(features.check("raqm"))
+    except Exception:
+        return False
+
+
+def _system_font_dirs() -> tuple[Path, ...]:
+    override = os.environ.get("AGENTIC_SYSTEM_FONT_DIRS")
+    if override is not None:
+        return tuple(Path(p) for p in override.split(os.pathsep) if p)
+    home = Path.home()
+    return (
+        Path("/usr/share/fonts"),
+        Path("/usr/local/share/fonts"),
+        home / ".local" / "share" / "fonts",
+        home / ".fonts",
+    )
+
+
+def _font_has_glyph(path: Path, ch: str) -> bool:
+    try:
+        font = ImageFont.truetype(str(path), size=32)
+        mask = font.getmask(ch)
+        notdef = font.getmask("\uFFFD")
+        return (mask.size, bytes(mask)) != (notdef.size, bytes(notdef))
+    except Exception:
+        return False
+
+
+def _find_system_font(script: str, bold: bool = False) -> Path | None:
+    """Runtime-discovered Noto Arabic/Hebrew face, or None.
+
+    Never downloads and never raises: a missing font means the
+    honest strip fallback, not a failed render.
+    """
+    dirs = _system_font_dirs()
+    key = (dirs, script, bold)
+    if key in _rtl_font_path_cache:
+        return _rtl_font_path_cache[key]
+    found: Path | None = None
+    styles = ("Bold", "Regular") if bold else ("Regular", "Bold")
+    for family in _RTL_FONT_CANDIDATES.get(script, ()):
+        for style in styles:
+            for d in dirs:
+                if not d.is_dir():
+                    continue
+                for pattern in (f"**/{family}-{style}.ttf",
+                                f"**/{family}-{style}.otf",
+                                f"**/{family}.ttf", f"**/{family}.otf"):
+                    for candidate in sorted(d.glob(pattern)):
+                        if _font_has_glyph(candidate, _RTL_SAMPLE[script]):
+                            found = candidate
+                            break
+                    if found:
+                        break
+                if found:
+                    break
+            if found:
+                break
+        if found:
+            break
+    _rtl_font_path_cache[key] = found
+    return found
+
+
+def _clear_rtl_font_cache() -> None:
+    """Test hook: forget discovered fonts (env/dir changes)."""
+    _rtl_font_path_cache.clear()
+    _rtl_font_cache.clear()
+
+
+def rtl_font_support() -> dict:
+    """What RTL the Pillow path can really draw on this host.
+
+    ``arabic`` needs a system Arabic font AND libraqm (joining);
+    ``hebrew`` needs only the font. Font values are basenames only.
+    """
+    arabic = _find_system_font("arabic")
+    hebrew = _find_system_font("hebrew")
+    raqm = _raqm_available()
+    return {
+        "arabic": bool(arabic and raqm),
+        "hebrew": bool(hebrew),
+        "raqm": raqm,
+        "arabic_font": arabic.name if arabic else None,
+        "hebrew_font": hebrew.name if hebrew else None,
+    }
+
+
+def _rtl_supported(script: str | None) -> bool:
+    if script == "arabic":
+        return _raqm_available() and _find_system_font("arabic") is not None
+    if script == "hebrew":
+        return _find_system_font("hebrew") is not None
+    return False
+
+
+def _contains_rtl(text: str) -> bool:
+    return bool(_RTL_GLYPHS.search(text or ""))
+
+
+def strip_unsupported_glyphs(text: str, font=None, *, keep_rtl: bool = True) -> str:
+    # NFC first: decomposed è (e + combining grave) must compose to
+    # the precomposed glyph every bundled font carries.
+    cleaned = unicodedata.normalize("NFC", text or "")
+    cleaned = cleaned.replace("\u00A0", " ")
+    cleaned = _EMOJI_GLYPHS.sub("", cleaned)
+    kept_chars: list[str] = []
+    for i, ch in enumerate(cleaned):
+        if ch in _JOINERS:
+            prev = cleaned[i - 1] if i else ""
+            nxt = cleaned[i + 1] if i + 1 < len(cleaned) else ""
+            if (_script_of(prev) == "arabic"
+                    and _script_of(nxt) == "arabic"):
+                kept_chars.append(ch)
+            continue
+        if ch in _BIDI_CONTROLS:
+            continue
+        script = _script_of(ch)
+        if script is not None and not (keep_rtl and _rtl_supported(script)):
+            continue  # no usable system font: honest strip, no tofu
+        kept_chars.append(ch)
+    cleaned = "".join(kept_chars)
+    if font is not None:
+        try:
+            notdef = font.getmask("\uFFFD")
+            notdef_sig = (notdef.size, bytes(notdef))
+        except Exception:
+            notdef_sig = None
+        if notdef_sig is not None:
+            kept: list[str] = []
+            cache: dict[str, bool] = {}
+            for ch in cleaned:
+                # Kept RTL/joiners are drawn with the system font,
+                # not ``font`` — never .notdef-check them against it.
+                if ch in " \t\n" or ch in _JOINERS or _script_of(ch):
+                    kept.append(ch)
+                    continue
+                ok = cache.get(ch)
+                if ok is None:
+                    try:
+                        mask = font.getmask(ch)
+                        ok = (mask.size, bytes(mask)) != notdef_sig
+                    except Exception:
+                        ok = False
+                    cache[ch] = ok
+                if ok:
+                    kept.append(ch)
+                elif ch == "\u2192":  # → missing (Caveat/Oswald): ASCII arrow
+                    kept.append("->")
+            cleaned = "".join(kept)
+    else:
+        cleaned = _SYMBOL_GLYPHS.sub("", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r" +([,.!?;:])", r"\1", cleaned)
+    return cleaned.strip()
+
+
+def bidi_runs(text: str) -> list[tuple[str, str, str | None]]:
+    """Visual-order runs: ``[(run_text, "ltr"|"rtl", script|None)]``.
+
+    Simplified UAX #9 for card copy: strong L/R/AL set direction,
+    European digits are an LTR run, Arabic-Indic digits stay in the
+    Arabic run (the Latin face lacks them), combining marks attach
+    to the previous character, and neutrals (spaces/punctuation)
+    take the surrounding direction when both sides agree, else the
+    paragraph base direction (first strong character). An RTL-base
+    line's runs are reversed into visual order; each RTL run is
+    then shaped/ordered by libraqm (or cluster-reversed Hebrew).
+    """
+    if not text:
+        return []
+    # Classify: (direction|None for neutral, script|None)
+    classes: list[tuple[str | None, str | None]] = []
+    for ch in text:
+        script = _script_of(ch)
+        if script:
+            classes.append(("rtl", script))
+        elif ch in _JOINERS or unicodedata.combining(ch):
+            classes.append(classes[-1] if classes else (None, None))
+        elif ch.isdigit():
+            classes.append(("ltr", None))
+        elif unicodedata.category(ch).startswith("L"):
+            classes.append(("ltr", None))
+        else:
+            classes.append((None, None))
+    base = next((d for d, _ in classes if d), "ltr")
+    base_script = next((s for d, s in classes if d == "rtl"), None)
+    resolved: list[tuple[str, str | None]] = []
+    for i, (direction, script) in enumerate(classes):
+        if direction:
+            resolved.append((direction, script))
+            continue
+        prev = next((classes[j] for j in range(i - 1, -1, -1)
+                     if classes[j][0]), (None, None))
+        nxt = next((classes[j] for j in range(i + 1, len(classes))
+                    if classes[j][0]), (None, None))
+        if prev[0] and prev[0] == nxt[0]:
+            resolved.append((prev[0], prev[1] or nxt[1]))
+        elif base == "rtl":
+            resolved.append(("rtl", prev[1] or nxt[1] or base_script))
+        else:
+            resolved.append(("ltr", None))
+    runs: list[list] = []
+    for ch, (direction, script) in zip(text, resolved):
+        if runs and runs[-1][1] == direction and runs[-1][2] == script:
+            runs[-1][0] += ch
+        else:
+            runs.append([ch, direction, script])
+    ordered = [(t, d, s) for t, d, s in runs]
+    if base == "rtl":
+        ordered.reverse()
+    return ordered
+
+
+def _run_font(base_font, script: str | None):
+    if script is None:
+        return base_font
+    size = int(getattr(base_font, "size", 32) or 32)
+    bold = False
+    try:
+        bold = "bold" in (base_font.getname()[1] or "").lower()
+    except Exception:
+        pass
+    path = _find_system_font(script, bold=bold)
+    if path is None:
+        return base_font
+    key = (str(path), size)
+    if key not in _rtl_font_cache:
+        try:
+            _rtl_font_cache[key] = ImageFont.truetype(str(path), size=size)
+        except Exception:
+            return base_font
+    return _rtl_font_cache[key]
+
+
+def _run_draw_text(run: str, direction: str, script: str | None):
+    """(text, kwargs) for one run; Hebrew reverses without raqm."""
+    if direction != "rtl":
+        return run, {}
+    if _raqm_available():
+        return run, {"direction": "rtl",
+                     "language": "ar" if script == "arabic" else "he"}
+    # Hebrew is non-joining: reverse base+combining-mark clusters.
+    clusters: list[str] = []
+    for ch in run:
+        if clusters and (unicodedata.combining(ch) or ch in _JOINERS):
+            clusters[-1] += ch
+        else:
+            clusters.append(ch)
+    return "".join(reversed(clusters)), {}
+
+
+def _ascent(font) -> int:
+    try:
+        return int(font.getmetrics()[0])
+    except Exception:
+        return int(getattr(font, "size", 32) or 32)
+
+
+_glyph_support_cache: dict = {}
+
+
+def _font_supports(font, ch: str) -> bool:
+    try:
+        key = (font.getname(), getattr(font, "size", None), ch)
+    except Exception:
+        return True
+    if key not in _glyph_support_cache:
+        try:
+            mask = font.getmask(ch)
+            notdef = font.getmask("\uFFFD")
+            _glyph_support_cache[key] = (
+                (mask.size, bytes(mask)) != (notdef.size, bytes(notdef)))
+        except Exception:
+            _glyph_support_cache[key] = False
+    return _glyph_support_cache[key]
+
+
+def _mixed_runs(text: str, font) -> list[tuple[str, str, str | None, object]]:
+    cleaned = strip_unsupported_glyphs(text or "", font)
+    runs = []
+    for run, direction, script in bidi_runs(cleaned):
+        run_font = _run_font(font, script)
+        if script is None or run_font is font:
+            runs.append((run, direction, script, run_font))
+            continue
+        # Neutrals absorbed into an RTL run (ASCII comma/period/…)
+        # may not exist in the Noto RTL face — that was a tofu box
+        # in QA. Split glyphs the RTL font lacks into Latin-font
+        # segments at the same visual position.
+        segments: list[tuple[str, str, str | None, object]] = []
+        segment = ""
+        segment_ok: bool | None = None
+        for ch in run:
+            ok = ch in _JOINERS or _font_supports(run_font, ch)
+            if segment_ok is None or ok == segment_ok:
+                segment += ch
+                segment_ok = ok
+            else:
+                segments.append((segment, direction,
+                                 script if segment_ok else None,
+                                 run_font if segment_ok else font))
+                segment, segment_ok = ch, ok
+        if segment:
+            segments.append((segment, direction,
+                             script if segment_ok else None,
+                             run_font if segment_ok else font))
+        # Segments were split in logical order; an RTL run is laid
+        # out right-to-left, so its segments reverse visually.
+        if direction == "rtl":
+            segments.reverse()
+        runs.extend(segments)
+    return runs
+
+
+def text_length_mixed(draw, text: str, font=None) -> float:
+    """``draw.textlength`` that measures RTL runs in their own font.
+
+    Pure-LTR text takes the exact old path (no stripping)."""
+    if not _contains_rtl(text or ""):
+        return draw.textlength(text, font=font)
+    total = 0.0
+    for run, direction, script, run_font in _mixed_runs(text, font):
+        draw_text, kwargs = _run_draw_text(run, direction, script)
+        total += draw.textlength(draw_text, font=run_font, **kwargs)
+    return total
+
+
+def text_bbox_mixed(draw, xy, text: str, font=None, **kwargs) -> tuple:
+    """``draw.textbbox`` union over per-run fonts (LTR: exact old)."""
+    if not _contains_rtl(text or ""):
+        return draw.textbbox(xy, text, font=font, **kwargs)
+    x, y = xy
+    cursor = float(x)
+    boxes = []
+    for run, direction, script, run_font in _mixed_runs(text, font):
+        draw_text, run_kwargs = _run_draw_text(run, direction, script)
+        y_off = _ascent(font) - _ascent(run_font)
+        box = draw.textbbox((cursor, y + y_off), draw_text,
+                            font=run_font, **run_kwargs)
+        boxes.append(box)
+        cursor += draw.textlength(draw_text, font=run_font, **run_kwargs)
+    if not boxes:
+        return (x, y, x, y)
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+            max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+def draw_text_mixed(draw, xy, text: str, font=None, fill=None, **kwargs) -> float:
+    """``draw.text`` with per-run Arabic/Hebrew system-font drawing.
+
+    Pure-LTR text takes the exact old path. Mixed text is stripped
+    of emoji/bidi controls/unsupported runs first, split into
+    visual-order bidi runs, and each RTL run is drawn in its Noto
+    system font at the same size, baseline-aligned to ``font``.
+    Returns the total advance width. Only the default (``la``)
+    anchor plus horizontal ``m``/``r`` anchors are honoured.
+    """
+    if not _contains_rtl(text or ""):
+        draw.text(xy, text, font=font, fill=fill, **kwargs)
+        try:
+            return float(draw.textlength(text, font=font))
+        except Exception:
+            return 0.0
+    anchor = kwargs.pop("anchor", None)
+    runs = _mixed_runs(text, font)
+    widths = []
+    for run, direction, script, run_font in runs:
+        draw_text, run_kwargs = _run_draw_text(run, direction, script)
+        widths.append(draw.textlength(draw_text, font=run_font, **run_kwargs))
+    total = sum(widths)
+    x, y = xy
+    if anchor and anchor[0] == "m":
+        x -= total / 2
+    elif anchor and anchor[0] == "r":
+        x -= total
+    cursor = float(x)
+    for (run, direction, script, run_font), width in zip(runs, widths):
+        draw_text, run_kwargs = _run_draw_text(run, direction, script)
+        y_off = _ascent(font) - _ascent(run_font)
+        draw.text((cursor, y + y_off), draw_text, font=run_font,
+                  fill=fill, **run_kwargs, **kwargs)
+        cursor += width
+    return total
 
 
 def _wrap_text(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont, max_width: int) -> list[str]:
-    words = re.split(r"\s+", strip_unsupported_glyphs(text))
+    words = re.split(r"\s+", strip_unsupported_glyphs(text, font))
     lines: list[str] = []
     current: list[str] = []
 
     def _fits(s: str) -> bool:
-        return draw.textbbox((0, 0), s, font=font)[2] <= max_width
+        return text_bbox_mixed(draw, (0, 0), s, font=font)[2] <= max_width
 
     for w in words:
         if not w:

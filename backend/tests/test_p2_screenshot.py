@@ -347,9 +347,12 @@ class ManualScreenshotRouteTests(P2ScreenshotTestBase):
 
     def test_rejects_private_and_file_urls(self):
         client = self.api_client()
-        for url in ("http://127.0.0.1:8000/post", "http://localhost/post", "file:///tmp/x.html"):
+        for url in ("http://127.0.0.1:8000/post", "http://localhost/post"):
             resp = self._post(client, url=url)
             self.assertEqual(resp.status_code, 400, url)
+        # Wave 11: non-http(s) scheme is schema-invalid -> 422 before fetch.
+        resp = self._post(client, url="file:///tmp/x.html")
+        self.assertEqual(resp.status_code, 422)
 
     def test_empty_caption_rejected(self):
         client = self.api_client()

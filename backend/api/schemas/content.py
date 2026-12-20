@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from backend.content_engine.models import ContentResponse, ContentType, Platform, ViralPostSpec
-from pydantic import BaseModel
+from backend.validation import StrictBaseModel
 
 
-class ContentGenerateRequest(BaseModel):
+class ContentGenerateRequest(StrictBaseModel):
     agent_id: int
     platform: Platform = "facebook"
     content_type: ContentType = "text_post"

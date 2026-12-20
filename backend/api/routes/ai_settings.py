@@ -29,7 +29,10 @@ def _owner_id(db: Session) -> int:
 
 
 def _event(db: Session, user_id: int, kind: str) -> None:
-    db.add(SecurityEvent(user_id=user_id, event_type=kind))
+    # Owner-only surface (/account/ai-settings); actor == owner,
+    # named anyway for audit completeness (wave 8 sweep).
+    db.add(SecurityEvent(user_id=user_id, event_type=kind,
+                         detail=f"actor={user_id}"))
     db.commit()
 
 

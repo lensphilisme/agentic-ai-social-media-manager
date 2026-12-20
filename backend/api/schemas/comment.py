@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import Field, field_serializer
+from backend.validation import StrictBaseModel
 from typing import Literal
 from backend.api.schemas.post import as_utc
 
 
-class CommentResponse(BaseModel):
+class CommentResponse(StrictBaseModel):
     id: int
     post_id: int
     agent_id: int | None = None
@@ -37,63 +38,63 @@ class CommentResponse(BaseModel):
         return value.isoformat() if value else None
 
 
-class SuggestReplyResponse(BaseModel):
+class SuggestReplyResponse(StrictBaseModel):
     comment_id: int
     suggested_reply: str
 
 
-class SuggestReplyJobRequest(BaseModel):
+class SuggestReplyJobRequest(StrictBaseModel):
     comment_id: int = Field(gt=0)
 
 
-class ApproveReplyRequest(BaseModel):
+class ApproveReplyRequest(StrictBaseModel):
     reply: str | None = Field(default=None, max_length=5000)
     replace: bool = False
 
 
-class SuggestRepliesBatchRequest(BaseModel):
+class SuggestRepliesBatchRequest(StrictBaseModel):
     comment_ids: list[int] = Field(max_length=25)
     regenerate: bool = False
 
 
-class SuggestRepliesBatchResponse(BaseModel):
+class SuggestRepliesBatchResponse(StrictBaseModel):
     results: list[SuggestReplyResponse]
 
 
-class ReplyReconcileRequest(BaseModel):
+class ReplyReconcileRequest(StrictBaseModel):
     checked_on_facebook: Literal[True]
     outcome: Literal['replied', 'not_replied']
     platform_reply_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
-class BulkCommentActionRequest(BaseModel):
+class BulkCommentActionRequest(StrictBaseModel):
     comment_ids: list[int] = Field(min_length=1, max_length=50)
     action: Literal['approve', 'ignore']
 
 
-class BulkCommentResult(BaseModel):
+class BulkCommentResult(StrictBaseModel):
     comment_id: int
     ok: bool
     detail: str
 
 
-class BulkCommentActionResponse(BaseModel):
+class BulkCommentActionResponse(StrictBaseModel):
     results: list[BulkCommentResult]
     sent: int = 0
     ignored: int = 0
     failed: int = 0
 
 
-class QuietHours(BaseModel):
+class QuietHours(StrictBaseModel):
     start: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     end: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     timezone: str = "UTC"
 
 
-class AutoReplyRules(BaseModel):
+class AutoReplyRules(StrictBaseModel):
     enabled: bool = False
     categories: list[Literal['positive', 'question', 'criticism', 'spam', 'general']] = Field(
-        default_factory=lambda: ['positive', 'question'])
+        default_factory=lambda: ['positive', 'question'], max_length=5)
     keywords: list[str] = Field(default_factory=list, max_length=50)
     exclude_keywords: list[str] = Field(default_factory=list, max_length=50)
     min_confidence: float = Field(default=0.7, ge=0.0, le=1.0)
@@ -101,13 +102,13 @@ class AutoReplyRules(BaseModel):
     max_per_hour: int | None = Field(default=None, ge=1, le=500)
 
 
-class AutoReplyRulesResponse(BaseModel):
+class AutoReplyRulesResponse(StrictBaseModel):
     agent_id: int
     auto_reply_enabled: bool
     rules: AutoReplyRules
 
 
-class CommentAuditEntry(BaseModel):
+class CommentAuditEntry(StrictBaseModel):
     id: int
     agent_id: int
     comment_id: int | None = None

@@ -2,17 +2,18 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 
 
-class TopicSourceCreateRequest(BaseModel):
+class TopicSourceCreateRequest(StrictBaseModel):
     agent_id: int
     kind: str = Field(..., description="seed|rss")
     config: dict = Field(default_factory=dict)
     enabled: bool = True
 
 
-class TopicSourceResponse(BaseModel):
+class TopicSourceResponse(StrictBaseModel):
     id: int
     agent_id: int
     kind: str
@@ -25,22 +26,22 @@ class TopicSourceResponse(BaseModel):
     next_retry_at: datetime | None = None
 
 
-class TopicSourceUpdateRequest(BaseModel):
+class TopicSourceUpdateRequest(StrictBaseModel):
     enabled: bool
 
 
-class TopicCreateRequest(BaseModel):
+class TopicCreateRequest(StrictBaseModel):
     agent_id: int
     title: str
     url: str | None = None
 
 
-class SeedTopicsRequest(BaseModel):
+class SeedTopicsRequest(StrictBaseModel):
     agent_id: int
-    topics: list[str] = Field(default_factory=list)
+    topics: list[str] = Field(default_factory=list, max_length=100)
 
 
-class TopicResponse(BaseModel):
+class TopicResponse(StrictBaseModel):
     id: int
     agent_id: int
     source_id: int | None = None
@@ -51,12 +52,12 @@ class TopicResponse(BaseModel):
     created_at: datetime
 
 
-class BulkDeleteTopicsRequest(BaseModel):
+class BulkDeleteTopicsRequest(StrictBaseModel):
     agent_id: int
-    topic_ids: list[int] = Field(default_factory=list)
+    topic_ids: list[int] = Field(default_factory=list, max_length=100)
 
 
-class BulkRssSourcesRequest(BaseModel):
+class BulkRssSourcesRequest(StrictBaseModel):
     """Paste-many RSS add: one result per input URL, never all-or-nothing."""
 
     agent_id: int
@@ -64,7 +65,7 @@ class BulkRssSourcesRequest(BaseModel):
     enabled: bool = True
 
 
-class BulkRssSourceResult(BaseModel):
+class BulkRssSourceResult(StrictBaseModel):
     input_url: str
     # created | duplicate | error
     status: str
@@ -73,7 +74,7 @@ class BulkRssSourceResult(BaseModel):
     error: str | None = None
 
 
-class BulkRssSourcesResponse(BaseModel):
+class BulkRssSourcesResponse(StrictBaseModel):
     ok: bool = True
     created: int = 0
     duplicates: int = 0
@@ -81,17 +82,17 @@ class BulkRssSourcesResponse(BaseModel):
     results: list[BulkRssSourceResult] = Field(default_factory=list)
 
 
-class DiscoverRssRequest(BaseModel):
+class DiscoverRssRequest(StrictBaseModel):
     url: str
 
 
-class DiscoverRssCandidate(BaseModel):
+class DiscoverRssCandidate(StrictBaseModel):
     url: str
     entries: int = 0
     title: str | None = None
 
 
-class DiscoverRssResponse(BaseModel):
+class DiscoverRssResponse(StrictBaseModel):
     input_url: str
     best_url: str | None = None
     candidates: list[DiscoverRssCandidate] = Field(default_factory=list)

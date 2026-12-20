@@ -102,11 +102,40 @@ export function EngagementQueueClient({ agents }: { agents: { id: number; name: 
   }
 
   const bulk = (action: string) => run("Bulk action", async () => {
-    const out = await apiPostJson<{ changed: number; failed: number; results: { task_id: number; ok: boolean; detail: string }[] }>(
-      "/engagement/tasks/bulk",
-      { task_ids: [...selected], action, priority: action === "priority" ? bulkPriority : null });
-    const failures = out.results.filter((r) => !r.ok).map((r) => "#" + r.task_id + ": " + r.detail).join(" · ");
-    return out.changed + " updated" + (out.failed ? ", " + out.failed + " could not change — " + failures : "") + ".";
+    // The backend caps task_ids at 100 per request and the queue can
+    // hold up to 200 selected tasks, so send sequential batches of at
+    // most 100 and aggregate. A batch that throws stops the rest: the
+    // notice reports what landed and what was not confirmed, never a
+    // blanket success.
+    const ids = [...selected];
+    const BATCH_SIZE = 100;
+    let changed = 0;
+    let failed = 0;
+    let processed = 0;
+    const failures: string[] = [];
+    let batchError = "";
+    for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) {
+      const batch = ids.slice(offset, offset + BATCH_SIZE);
+      try {
+        const out = await apiPostJson<{ changed: number; failed: number; results: { task_id: number; ok: boolean; detail: string }[] }>(
+          "/engagement/tasks/bulk",
+          { task_ids: batch, action, priority: action === "priority" ? bulkPriority : null });
+        changed += out.changed;
+        failed += out.failed;
+        processed += batch.length;
+        failures.push(...out.results.filter((r) => !r.ok).map((r) => "#" + r.task_id + ": " + r.detail));
+      } catch (cause) {
+        batchError = cause instanceof Error ? cause.message : "Bulk action failed.";
+        break;
+      }
+    }
+    const unconfirmed = ids.length - processed;
+    return changed + " of " + ids.length + " updated" +
+      (failed ? ", " + failed + " could not change — " + failures.join(" · ") : "") +
+      (unconfirmed
+        ? ". " + unconfirmed + " of " + ids.length + " selected were not confirmed as updated because a batch failed: " +
+          batchError + " The refreshed queue shows the current state — check it before retrying the rest"
+        : "") + ".";
   });
 
   const selectable = tasks.filter((t) => openStatuses.has(t.status));

@@ -80,10 +80,11 @@
   --chart-line: #d97706;
   --chart-line-2: #059669;
 
-  --accent: #b45309;
+  /* amber-800: 6.29:1 on --background (amber-700 was 4.45:1, under AA for small text) */
+  --accent: #92400e;
   --accent-2: #059669;
   --success: #047857;
-  --warning: #b45309;
+  --warning: #92400e;
   --danger: #be123c;
 }
 
@@ -158,10 +159,18 @@ main,.grid>*{min-width:0}
 input,select,textarea{max-width:100%}
 button,a,input,select,textarea,summary{transition:background-color 160ms,opacity 160ms,transform 160ms}
 button,a[role="button"],summary,select,input:not([type="checkbox"]):not([type="radio"]){min-height:44px}
+/* Inline prose links (legal pages, "see Scheduler", connect-page legal
+   row): expand the tap area to >=44px tall/wide with padding cancelled
+   by negative margins, so line layout and text position do not move.
+   Wave 7 sweep: these were the only sub-44 targets left (h=19-20). */
+a.underline{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:.75rem .5rem;margin:-.75rem -.5rem}
 /* Button labels never wrap mid-word: mobile body overflow-wrap:anywhere
    (below, for long URLs/emails in prose) otherwise inherits into buttons
    squeezed beside inputs — "Sear/ch", "Refres/h" in the 2026-12-12 audit. */
 button,.action,[role="tab"]{white-space:normal;overflow-wrap:break-word;word-break:normal;max-width:100%;min-width:0;text-align:center}
+/* Unlayered min-width:0 above beats Tailwind's layered min-w-11, so
+   restate it unlayered: flex rows were shrinking Clear to 42px. */
+button.min-w-11,a.min-w-11{min-width:2.75rem}
 .action{flex-shrink:0}
 /* Checkboxes/radios: 20px visual, and the wrapping label is a >=44px
    tap target (audit found 13-16px boxes with tiny hit areas). */
@@ -171,7 +180,16 @@ button:not(:disabled),summary{cursor:pointer}
 button:disabled{opacity:.5;cursor:not-allowed}
 input:disabled,select:disabled,textarea:disabled{opacity:.45;cursor:not-allowed}
 .field:disabled{background:var(--inset-2)}
-button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--accent-2)!important;outline-offset:3px}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="tab"]:focus-visible,[role="button"]:focus-visible,[role="option"]:focus-visible,[role="combobox"]:focus-visible,[role="checkbox"]:focus-visible,[role="switch"]:focus-visible,[role="menuitem"]:focus-visible,[tabindex="-1"]:focus-visible{outline:2px solid var(--accent-2)!important;outline-offset:3px}
+/* Skip-link target receives programmatic focus; a full-page outline helps no one. */
+main#main-content:focus{outline:none!important}
+/* Date/time inputs focus an internal segment; Chrome does not always
+   match :focus-visible on the host, leaving keyboard users with no
+   visible indicator — outline on plain :focus for these types. */
+input[type="date"]:focus,input[type="time"]:focus,input[type="datetime-local"]:focus,input[type="month"]:focus,input[type="week"]:focus{outline:2px solid var(--accent-2)!important;outline-offset:3px}
+/* Placeholder is not a label, but it still has to be readable (browser default is ~54% grey). */
+::placeholder{color:var(--muted-2);opacity:1}
+@media(forced-colors:active){button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="tab"]:focus-visible{outline:2px solid Highlight!important}.skip-link{border:2px solid ButtonText}}
 input,select,textarea{accent-color:var(--accent-2)}
 /* Native date/time picker icons render near-black by default and were
    almost invisible on the dark fields (2026-12-12 audit, Scheduler). */

@@ -8,7 +8,9 @@ import {MediaPreview} from "@/components/MediaPreview";
 import {localInputToUtc} from "@/lib/display-time";
 import Link from "next/link";
 
-import { mediaPreviewUrl, apiPostJson } from "@/lib/api";
+import { mediaPreviewUrl, apiPatchJson, apiPostJson } from "@/lib/api";
+import { HookLibrary } from "@/components/HookLibrary";
+import { BatchLimitsNote } from "@/components/GatewayHealth";
 import { WizardDone, WizardNav, WizardProgress, type WizardStepDef } from "@/components/Wizard";
 import type { WorkspaceAgent, WorkspacePage } from "@/lib/workspace";
 
@@ -38,6 +40,26 @@ type MediaAssetResponse = {
   provider: string;
   prompt: string;
   url?: string | null;
+};
+
+type CaptionABVariant = {
+  id: string;
+  label: string;
+  change: string;
+  text: string;
+  judge_score: number;
+  judge_passed: boolean;
+  judge_reasons: string[];
+  hook_score: number;
+  hook_grade: string;
+  rank: number;
+};
+
+type CaptionABResponse = {
+  variants: CaptionABVariant[];
+  recommended_id: string | null;
+  margin: number | null;
+  note: string;
 };
 
 type PostResponse = {
@@ -125,6 +147,13 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
   const [quoteBackgroundPrompt, setQuoteBackgroundPrompt] = useState<string>("");
   const [alsoShareToStory, setAlsoShareToStory] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [captionAB, setCaptionAB] = useState<CaptionABResponse | null>(null);
+  const [captionABLoading, setCaptionABLoading] = useState(false);
+  const [captionABErr, setCaptionABErr] = useState<string | null>(null);
+  // Wave 7 caption A/B auto-apply: opt-in per agent, default OFF.
+  const [captionAutoApply, setCaptionAutoApply] = useState<boolean | null>(null);
+  const [captionAutoApplyBusy, setCaptionAutoApplyBusy] = useState(false);
+  const [captionAutoApplyNote, setCaptionAutoApplyNote] = useState<string | null>(null);
   const [created, setCreated] = useState<PostResponse | null>(null);
 
   const selectedAgent = useMemo(() => {
@@ -136,6 +165,17 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
   const selectedPage = pages.find((page) => page.id === pageId);
   const timezone = selectedAgent?.posting_schedule?.timezone || accountZone;
   const unsaved = draft.trim() && created?.content !== draft.trim();
+
+  const captionAutoApplyAgentRef = useRef<number | null>(null);
+  useEffect(() => {
+    // Sync from the agent's guardrails once per agent selection; a
+    // toggle in this panel is newer than the (stale) prop snapshot.
+    if (!selectedAgent || captionAutoApplyAgentRef.current === selectedAgent.id) return;
+    captionAutoApplyAgentRef.current = selectedAgent.id;
+    const guardrails = (selectedAgent as { guardrails?: Record<string, unknown> }).guardrails;
+    setCaptionAutoApply(guardrails?.caption_ab_auto_apply === true);
+    setCaptionAutoApplyNote(null);
+  }, [selectedAgent]);
 
   useEffect(() => {
     if (!unsaved) return;
@@ -184,6 +224,68 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
       setErr(msg || "Failed to generate");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function compareCaptionAB() {
+    if (!draft.trim()) return;
+    setCaptionABLoading(true);
+    setCaptionABErr(null);
+    try {
+      const res = await apiPostJson<CaptionABResponse>("/workspace/caption-ab", {
+        caption: draft,
+        topic: topic.trim() || undefined,
+        agent_id: agentId ? Number(agentId) : undefined,
+      });
+      setCaptionAB(res);
+    } catch (e: unknown) {
+      const msg =
+        e && typeof e === "object" && "message" in e
+          ? String((e as { message: unknown }).message)
+          : null;
+      setCaptionABErr(msg || "Caption comparison failed");
+    } finally {
+      setCaptionABLoading(false);
+    }
+  }
+
+  async function toggleCaptionAutoApply(enabled: boolean) {
+    if (!agentId) return;
+    setCaptionAutoApplyBusy(true);
+    setCaptionAutoApplyNote(null);
+    try {
+      const res = await apiPatchJson<{ caption_ab_auto_apply: boolean }>(
+        "/workspace/caption-ab/auto-apply/opt-in",
+        { agent_id: Number(agentId), enabled },
+      );
+      setCaptionAutoApply(res.caption_ab_auto_apply);
+      setCaptionAutoApplyNote(
+        res.caption_ab_auto_apply
+          ? "Auto-apply is on for this agent: when a stronger opening line wins the quality check, it can replace the caption. Every change is recorded in Activity."
+          : "Auto-apply off: captions are never rewritten automatically.",
+      );
+    } catch (e: unknown) {
+      setCaptionAutoApplyNote(e instanceof Error ? e.message : "Could not update auto-apply.");
+    } finally {
+      setCaptionAutoApplyBusy(false);
+    }
+  }
+
+  async function autoApplyCaption() {
+    if (!agentId || draft.trim().length < 20) return;
+    setCaptionAutoApplyBusy(true);
+    setCaptionAutoApplyNote(null);
+    try {
+      const res = await apiPostJson<{ applied: boolean; caption: string; reason: string }>(
+        "/workspace/caption-ab/auto-apply",
+        { agent_id: Number(agentId), caption: draft, topic: topic.trim() || undefined },
+      );
+      if (res.applied) setDraft(res.caption);
+      setCaptionAutoApplyNote(res.reason);
+    } catch (e: unknown) {
+      setCaptionAutoApplyNote(e instanceof Error ? e.message : "Auto-apply failed.");
+    } finally {
+      setCaptionAutoApplyBusy(false);
     }
   }
 
@@ -566,6 +668,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                 {media?.url ? "Regenerate Image" : "Generate Image"}
               </button>
             ) : null}
+            <BatchLimitsNote kind="image" />
 
             {out ? <p className="text-xs text-success">Draft ready — continue to review it.</p> : null}
             {!agentId ? (
@@ -582,12 +685,94 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
               <div className="text-sm text-muted">Review &amp; media</div>
               <div className="mt-2 text-xs text-muted-2">Post text (editable)</div>
               <textarea
+                aria-label="Post text (editable)"
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 rows={10}
                 className="mt-2 w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                 placeholder="Generate a draft to start editing..."
               />
+
+              <div className="mt-3">
+                <HookLibrary
+                  currentText={draft}
+                  target={contentType === "reel_script" ? "script" : "caption"}
+                  onApplied={(next) => setDraft(next)}
+                />
+              </div>
+
+              <div className="mt-3 rounded-xl border border-stroke bg-inset p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs text-muted-2">
+                    Caption A/B — different versions of your text, scored for quality
+                  </div>
+                  <button
+                    type="button"
+                    onClick={compareCaptionAB}
+                    disabled={captionABLoading || draft.trim().length < 20}
+                    className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-2 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
+                  >
+                    {captionABLoading ? "Comparing..." : "Compare caption A/B"}
+                  </button>
+                </div>
+                {draft.trim().length < 20 ? (
+                  <div className="mt-2 text-xs text-muted">Write at least 20 characters to compare variants.</div>
+                ) : null}
+                {captionABErr ? <div className="mt-2 text-xs text-warning">{captionABErr}</div> : null}
+                {captionAB ? (
+                  <div className="mt-3 space-y-2">
+                    {captionAB.variants.map((v) => (
+                      <div key={v.id} className="rounded-xl border border-stroke bg-inset-2 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-medium text-foreground/85">
+                            #{v.rank} {v.label}
+                            {captionAB.recommended_id === v.id ? " — recommended" : ""}
+                          </span>
+                          <span className="text-muted">
+                            Judge {v.judge_score}/100{v.judge_passed ? "" : " (held)"} · Hook {v.hook_score}/100 ({v.hook_grade})
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-muted">{v.change}</p>
+                        <p className="mt-2 whitespace-pre-wrap break-words text-sm text-foreground/85">{v.text}</p>
+                        {!v.judge_passed && v.judge_reasons.length ? (
+                          <p className="mt-1 text-xs text-warning">{v.judge_reasons.join(" ")}</p>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => setDraft(v.text)}
+                          disabled={draft === v.text}
+                          className="mt-2 min-h-11 rounded-xl border border-stroke bg-surface px-3 py-2 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
+                        >
+                          {draft === v.text ? "In use" : "Use this caption"}
+                        </button>
+                      </div>
+                    ))}
+                    <p className="text-xs text-muted">{captionAB.note}</p>
+                  </div>
+                ) : null}
+                <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-stroke pt-3">
+                  <label className="flex min-h-11 items-center gap-2 text-xs text-foreground/70">
+                    <input
+                      type="checkbox"
+                      checked={captionAutoApply === true}
+                      disabled={!agentId || captionAutoApplyBusy || captionAutoApply === null}
+                      onChange={(e) => void toggleCaptionAutoApply(e.target.checked)}
+                    />
+                    Auto-apply the winning opening line for this agent (off by default)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void autoApplyCaption()}
+                    disabled={!agentId || captionAutoApplyBusy || captionAutoApply !== true || draft.trim().length < 20}
+                    className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-2 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
+                  >
+                    {captionAutoApplyBusy ? "Working…" : "Auto-apply winner now"}
+                  </button>
+                </div>
+                {captionAutoApplyNote ? (
+                  <div className="mt-2 text-xs text-muted">{captionAutoApplyNote}</div>
+                ) : null}
+              </div>
 
               <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="flex items-center gap-2 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-xs text-foreground/70">
@@ -645,6 +830,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                 <div className="text-xs text-muted-2">Template</div>
                 <div className="flex gap-2">
                   <select
+                    aria-label="Template"
                     value={quoteTemplate}
                     onChange={(e) => setQuoteTemplate(e.target.value)}
                     className="min-w-0 flex-1 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"

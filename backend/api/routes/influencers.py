@@ -16,7 +16,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from backend.errors import safe_error_message
 from backend.validation import unwrap_query_default
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from backend.api.schemas.influencer import (
     InfluencerCreateRequest,
@@ -35,6 +35,7 @@ from backend.models.orchestrator_run import OrchestratorRun
 from backend.models.page import Page
 from backend.models.post import Post
 from backend.security.auth import require_user
+from backend.security.roles import effective_owner_id
 
 from backend.template_catalog import unknown_template_ids
 
@@ -122,9 +123,10 @@ def _validate_pages(page_ids: list[int], user_id: int, db: Session) -> list[Page
 @router.post("", response_model=InfluencerResponse)
 def create_influencer(payload: InfluencerCreateRequest, request: Request, db: Session = Depends(get_db)) -> InfluencerResponse:
     user = require_user(request)
-    if payload.user_id != user.id:
+    owner_id = effective_owner_id(request, user.id)
+    if payload.user_id != owner_id:
         raise HTTPException(status_code=403, detail="user_id does not match the signed-in user")
-    pages = _validate_pages(list(dict.fromkeys(payload.page_ids)), user.id, db)
+    pages = _validate_pages(list(dict.fromkeys(payload.page_ids)), owner_id, db)
     from backend.media_engine.providers.phase2_templates import TEMPLATES
 
     unknown = unknown_template_ids(list(payload.preferred_templates))
@@ -141,7 +143,7 @@ def create_influencer(payload: InfluencerCreateRequest, request: Request, db: Se
         if get_niche(niche) is not None:
             ensure_bank_pacing(db)
     agent = Agent(
-        user_id=user.id,
+        user_id=owner_id,
         page_id=int(pages[0].id),
         name=payload.name.strip(),
         description=payload.description or "",
@@ -172,14 +174,17 @@ def create_influencer(payload: InfluencerCreateRequest, request: Request, db: Se
 @router.get("", response_model=list[InfluencerResponse])
 def list_influencers(request: Request, db: Session = Depends(get_db)) -> list[InfluencerResponse]:
     user = require_user(request)
-    agents = db.query(Agent).filter(Agent.user_id == user.id).order_by(Agent.id.asc()).all()
+    owner_id = effective_owner_id(request, user.id)
+    agents = (db.query(Agent).options(selectinload(Agent.pages))  # Wave 6: was N+1 lazy pages
+              .filter(Agent.user_id == owner_id).order_by(Agent.id.asc()).all())
     return [_to_response(a, db) for a in agents]
 
 
 @router.get("/{agent_id}", response_model=InfluencerResponse)
 def get_influencer(agent_id: int, request: Request, db: Session = Depends(get_db)) -> InfluencerResponse:
     user = require_user(request)
-    return _to_response(_get_owned(agent_id, user.id, db), db)
+    owner_id = effective_owner_id(request, user.id)
+    return _to_response(_get_owned(agent_id, owner_id, db), db)
 
 
 @router.get("/{agent_id}/caption-styles")
@@ -201,7 +206,8 @@ def get_caption_styles(agent_id: int, request: Request, db: Session = Depends(ge
     from backend.video_pipeline.video_templates import VIDEO_TEMPLATES
 
     user = require_user(request)
-    agent = _get_owned(agent_id, user.id, db)
+    owner_id = effective_owner_id(request, user.id)
+    agent = _get_owned(agent_id, owner_id, db)
     styles = resolve_caption_styles(getattr(agent, "caption_styles", None) or {})
 
     def _shape(tpl) -> dict:
@@ -240,11 +246,12 @@ def get_caption_styles(agent_id: int, request: Request, db: Session = Depends(ge
 @router.patch("/{agent_id}", response_model=InfluencerResponse)
 def update_influencer(agent_id: int, payload: InfluencerUpdateRequest, request: Request, db: Session = Depends(get_db)) -> InfluencerResponse:
     user = require_user(request)
-    agent = _get_owned(agent_id, user.id, db)
+    owner_id = effective_owner_id(request, user.id)
+    agent = _get_owned(agent_id, owner_id, db)
     data = payload.model_dump(exclude_unset=True)
     new_pages = None
     if "page_ids" in data and data["page_ids"] is not None:
-        new_pages = _validate_pages(list(dict.fromkeys(data["page_ids"])), user.id, db)
+        new_pages = _validate_pages(list(dict.fromkeys(data["page_ids"])), owner_id, db)
         del data["page_ids"]
     if data.get("status") == "active":
         from backend.models.user import User
@@ -290,7 +297,8 @@ def update_influencer(agent_id: int, payload: InfluencerUpdateRequest, request: 
 @router.delete("/{agent_id}")
 def delete_influencer(agent_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    agent = _get_owned(agent_id, user.id, db)
+    owner_id = effective_owner_id(request, user.id)
+    agent = _get_owned(agent_id, owner_id, db)
     from backend.models.post import Post as _Post
     from backend.models.topic import Topic as _Topic
 
@@ -310,8 +318,9 @@ def delete_influencer(agent_id: int, request: Request, db: Session = Depends(get
 @router.post("/{agent_id}/pages", response_model=InfluencerResponse)
 def set_influencer_pages(agent_id: int, payload: PageSelectionRequest, request: Request, db: Session = Depends(get_db)) -> InfluencerResponse:
     user = require_user(request)
-    agent = _get_owned(agent_id, user.id, db)
-    pages = _validate_pages(list(dict.fromkeys(payload.page_ids)), user.id, db)
+    owner_id = effective_owner_id(request, user.id)
+    agent = _get_owned(agent_id, owner_id, db)
+    pages = _validate_pages(list(dict.fromkeys(payload.page_ids)), owner_id, db)
     agent.pages = pages
     agent.page_id = int(pages[0].id)
     db.commit()
@@ -324,7 +333,8 @@ def set_influencer_templates(agent_id: int, payload: TemplatesRequest, request: 
     from backend.media_engine.providers.phase2_templates import TEMPLATES
 
     user = require_user(request)
-    agent = _get_owned(agent_id, user.id, db)
+    owner_id = effective_owner_id(request, user.id)
+    agent = _get_owned(agent_id, owner_id, db)
     unknown = unknown_template_ids(list(payload.preferred_templates))
     if unknown:
         raise HTTPException(status_code=400, detail=safe_error_message(unknown, "Unknown templates."))
@@ -337,7 +347,8 @@ def set_influencer_templates(agent_id: int, payload: TemplatesRequest, request: 
 @router.post("/{agent_id}/schedule", response_model=InfluencerResponse)
 def set_influencer_schedule(agent_id: int, payload: ScheduleRequest, request: Request, db: Session = Depends(get_db)) -> InfluencerResponse:
     user = require_user(request)
-    agent = _get_owned(agent_id, user.id, db)
+    owner_id = effective_owner_id(request, user.id)
+    agent = _get_owned(agent_id, owner_id, db)
     if payload.posting_frequency is not None:
         agent.posting_frequency = int(payload.posting_frequency)
     if payload.posting_schedule is not None:
@@ -351,7 +362,8 @@ def set_influencer_schedule(agent_id: int, payload: ScheduleRequest, request: Re
 def influencer_runs(agent_id: int, request: Request, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=100000), db: Session = Depends(get_db)) -> dict:
     limit, offset = unwrap_query_default(limit), unwrap_query_default(offset)
     user = require_user(request)
-    _get_owned(agent_id, user.id, db)
+    owner_id = effective_owner_id(request, user.id)
+    _get_owned(agent_id, owner_id, db)
     rows = (
         db.query(OrchestratorRun)
         .filter(OrchestratorRun.agent_id == agent_id)
@@ -375,7 +387,8 @@ def influencer_runs(agent_id: int, request: Request, limit: int = Query(50, ge=1
 def influencer_assets(agent_id: int, request: Request, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0, le=100000), db: Session = Depends(get_db)) -> dict:
     limit, offset = unwrap_query_default(limit), unwrap_query_default(offset)
     user = require_user(request)
-    _get_owned(agent_id, user.id, db)
+    owner_id = effective_owner_id(request, user.id)
+    _get_owned(agent_id, owner_id, db)
     rows = (
         db.query(ChannelAsset)
         .filter(ChannelAsset.agent_id == agent_id)
@@ -405,7 +418,8 @@ def influencer_ingest(agent_id: int, request: Request, db: Session = Depends(get
     from backend.topics.service import ingest_for_influencer
 
     user = require_user(request)
-    _get_owned(agent_id, user.id, db)
+    owner_id = effective_owner_id(request, user.id)
+    _get_owned(agent_id, owner_id, db)
     try:
         return ingest_for_influencer(db=db, agent_id=agent_id)
     except ValueError as exc:
@@ -429,7 +443,8 @@ def influencer_screenshot(agent_id: int, payload: ScreenshotRequest, request: Re
     from backend.manual.service import screenshot_repost as screenshot_repost_flow
 
     user = require_user(request)
-    agent = _get_owned(agent_id, user.id, db)
+    owner_id = effective_owner_id(request, user.id)
+    agent = _get_owned(agent_id, owner_id, db)
     selected = list(getattr(agent, "pages", None) or [])
     if not selected and agent.page_id:
         primary = db.get(Page, agent.page_id)

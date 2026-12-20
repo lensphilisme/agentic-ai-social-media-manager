@@ -21,13 +21,15 @@ All endpoints reuse the services the orchestrator uses (see
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from backend.errors import safe_error_message
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 from sqlalchemy.orm import Session
 
 from backend.api.routes.posts import post_response  # reuse the Post serializer
@@ -37,7 +39,11 @@ from backend.media_engine.storage import get_media_storage
 from backend.models.agent import Agent
 from backend.orchestrator.ab_select import record_post_template
 from backend.security.auth import require_user
-from backend.validation import validate_scheduled_time
+from backend.security.roles import effective_owner_id
+from backend.validation import (
+    StrictBaseModel, optional_http_url, optional_media_url,
+    validate_http_url, validate_media_url, validate_scheduled_time,
+)
 
 router = APIRouter()
 
@@ -45,42 +51,85 @@ router = APIRouter()
 MAX_UPLOAD_BYTES = 16 * 1024 * 1024 - 64 * 1024
 ALLOWED_UPLOAD_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp4", ".mov", ".webm"}
 
+_UPLOAD_MIME = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".gif": "image/gif", ".webp": "image/webp",
+    ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+}
+
+
+def _upload_magic_ok(suffix: str, data: bytes) -> bool:
+    """Suffix alone is not proof: check the container magic bytes so a
+    renamed HTML/script/other file is rejected instead of stored and
+    later handed to Facebook/Instagram as an image/video."""
+    if suffix in {".jpg", ".jpeg"}:
+        return data.startswith(b"\xff\xd8\xff")
+    if suffix == ".png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if suffix == ".gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if suffix == ".webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if suffix in {".mp4", ".mov"}:
+        return len(data) >= 12 and data[4:8] == b"ftyp"
+    if suffix == ".webm":
+        return data.startswith(b"\x1a\x45\xdf\xa3")
+    return False
+
 
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
 
-class ManualPostRequest(BaseModel):
+class ManualPostRequest(StrictBaseModel):
     agent_id: int
-    page_ids: list[int] | None = None
+    page_ids: list[int] | None = Field(default=None, max_length=100)
     text: str
     template_id: str | None = None
+    # Invalid/huge media references are a 422 here, never a stored
+    # broken post or a downstream fetch hang (wave 11). Blank = omitted.
     media_url: str | None = None
-    media_urls: list[str] | None = None
+    media_urls: list[str] | None = Field(default=None, max_length=10)
+    _media_url = field_validator('media_url')(optional_media_url)
+    _media_urls = field_validator('media_urls')(
+        lambda urls: [validate_media_url(u) for u in urls] if urls else urls)
     content_type: str = "text_post"
     scheduled_time: datetime | None = None
     _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
     publish_now: bool = False
     # Per-post Story cross-post: None = agent default, True/False explicit.
     story_share: bool | None = None
+    # Caller-generated per submit: repeat submits return the original
+    # posts instead of double-posting (see create_posts_for_pages).
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=128)
 
 
-class DraftRequest(BaseModel):
+# Matches ContentRequest's literal: an unknown content_type used to
+# raise pydantic ValidationError inside the handler -> bare 500.
+_DraftContentType = Literal[
+    "text_post", "image_post", "meme_post", "quote_image",
+    "carousel_post", "story_image", "reel_script", "hashtags",
+    "caption", "comment_reply", "outreach_comment"]
+
+
+class DraftRequest(StrictBaseModel):
     agent_id: int
     topic: str
-    content_type: str = "text_post"
+    content_type: _DraftContentType = "text_post"
 
 
-class LinkDraftRequest(BaseModel):
+class LinkDraftRequest(StrictBaseModel):
     agent_id: int
     url: str
-    content_type: str = "text_post"
+    _url = field_validator('url')(validate_http_url)
+    content_type: _DraftContentType = "text_post"
 
 
-class ScreenshotRepostRequest(BaseModel):
+class ScreenshotRepostRequest(StrictBaseModel):
     agent_id: int
-    page_ids: list[int] | None = None
+    page_ids: list[int] | None = Field(default=None, max_length=100)
     url: str
+    _url = field_validator('url')(validate_http_url)
     caption: str
     # Author handle, only needed when it cannot be derived from the URL
     # (e.g. a bare example.com link). Derived handles win over this.
@@ -90,10 +139,11 @@ class ScreenshotRepostRequest(BaseModel):
     publish_now: bool = False
 
 
-class AiVideoRequest(BaseModel):
+class AiVideoRequest(StrictBaseModel):
     agent_id: int
     prompt: str | None = None
     url: str | None = None
+    _url = field_validator('url')(optional_http_url)
     # None means "no choice" — generate_ai_video resolves it from the
     # template's pipeline caption (proposal 2 follow-up: the old default
     # "hormozi_classic" was a sentinel with this same meaning; None says
@@ -127,7 +177,7 @@ class AiVideoRequest(BaseModel):
     ab_test_id: int | None = None
 
 
-class AiVideoJobRequest(BaseModel):
+class AiVideoJobRequest(StrictBaseModel):
     """Enqueue a background AI-video job (proposal 1).
 
     Same fields as AiVideoRequest, plus an optional ``provider`` engine
@@ -140,6 +190,7 @@ class AiVideoJobRequest(BaseModel):
     agent_id: int
     prompt: str | None = None
     url: str | None = None
+    _url = field_validator('url')(optional_http_url)
     # None = no choice; the job resolves it from the template's pipeline
     # caption (same sentinel as AiVideoRequest — see there).
     template_key: str | None = None
@@ -150,30 +201,31 @@ class AiVideoJobRequest(BaseModel):
     provider: str | None = None
 
 
-class LongToShortsRequest(BaseModel):
+class LongToShortsRequest(StrictBaseModel):
     agent_id: int | None = None
     source_url: str | None = None
+    _source_url = field_validator('source_url')(optional_http_url)
     source_path: str | None = None
     own_or_licensed: bool = False
     topic: str | None = None
     top_n: int = Field(default=3, ge=1, le=10)
 
 
-class CarouselIdea(BaseModel):
+class CarouselIdea(StrictBaseModel):
     heading: str
     body: str = ""
 
 
-class CarouselSlideIn(BaseModel):
+class CarouselSlideIn(StrictBaseModel):
     role: str = "body"
     heading: str
     body: str = ""
 
 
-class CarouselRequest(BaseModel):
+class CarouselRequest(StrictBaseModel):
     agent_id: int
     topic: str
-    ideas: list[CarouselIdea | str] | None = None
+    ideas: list[CarouselIdea | str] | None = Field(default=None, max_length=10)
     style: str = "general"
     keyword: str | None = None
     hook_formula: str = "numbered"
@@ -182,26 +234,27 @@ class CarouselRequest(BaseModel):
     typed: bool = False
     # Edited draft slides: used verbatim (publish-the-draft), never rebuilt
     # from the formula. caption overrides the generated caption/intro.
-    slides: list[CarouselSlideIn] | None = None
+    slides: list[CarouselSlideIn] | None = Field(default=None, max_length=10)
     caption: str | None = None
     # Per-post Story cross-post: None = agent default.
     story_share: bool | None = None
     # save_draft: persist draft Post rows (content_json) for page_ids
     # without publishing, so edits survive and publish uses the draft.
     save_draft: bool = False
-    page_ids: list[int] | None = None
+    page_ids: list[int] | None = Field(default=None, max_length=100)
     scheduled_time: datetime | None = None
     _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
     publish_now: bool = False
+    idempotency_key: str | None = Field(default=None, min_length=8, max_length=128)
 
 
-class CarouselAiWriteRequest(BaseModel):
+class CarouselAiWriteRequest(StrictBaseModel):
     agent_id: int
     topic: str
     count: int = Field(default=7, ge=2, le=10)
 
 
-class CarouselAiRewriteRequest(BaseModel):
+class CarouselAiRewriteRequest(StrictBaseModel):
     agent_id: int
     topic: str = ""
     kind: str = "slide"  # slide | intro
@@ -210,15 +263,15 @@ class CarouselAiRewriteRequest(BaseModel):
     caption: str = ""
 
 
-class CarouselPublishDraftRequest(BaseModel):
+class CarouselPublishDraftRequest(StrictBaseModel):
     agent_id: int
-    post_ids: list[int]
+    post_ids: list[int] = Field(min_length=1, max_length=100)
     publish_now: bool = False
     scheduled_time: datetime | None = None
     _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
 
 
-class ShortsDraftRequest(BaseModel):
+class ShortsDraftRequest(StrictBaseModel):
     """One long-to-shorts clip -> one draft post (item 3)."""
     agent_id: int
     page_id: int
@@ -226,13 +279,13 @@ class ShortsDraftRequest(BaseModel):
     caption: str | None = Field(default=None, max_length=2200)
 
 
-class CarouselDraftUpdate(BaseModel):
-    slides: list[CarouselSlideIn]
+class CarouselDraftUpdate(StrictBaseModel):
+    slides: list[CarouselSlideIn] = Field(min_length=1, max_length=10)
     caption: str | None = None
     story_share: bool | None = None
 
 
-class KeywordActionRequest(BaseModel):
+class KeywordActionRequest(StrictBaseModel):
     agent_id: int
     keyword: str
     reply_text: str = "Sent! Check your DMs."
@@ -241,7 +294,7 @@ class KeywordActionRequest(BaseModel):
     post_id: int | None = None
 
 
-class KeywordActionUpdate(BaseModel):
+class KeywordActionUpdate(StrictBaseModel):
     reply_text: str | None = None
     dm_text: str | None = None
     action: str | None = None
@@ -321,7 +374,8 @@ def _pages_response(agent: Agent, db: Session) -> dict:
 @router.get("/pages")
 def manual_pages(agent_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    agent = manual.get_owned_agent(db, agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, agent_id, owner_id)
     return _pages_response(agent, db)
 
 
@@ -332,15 +386,16 @@ def manual_pages(agent_id: int, request: Request, db: Session = Depends(get_db))
 @router.post("/typed")
 def manual_typed(payload: ManualPostRequest, request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
-    pages = manual.validate_page_selection(db, agent, payload.page_ids, user.id)
-    media_url, content_type = _resolve_manual_media(agent, user.id, payload)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
+    pages = manual.validate_page_selection(db, agent, payload.page_ids, owner_id)
+    media_url, content_type = _resolve_manual_media(agent, owner_id, payload)
     posts = manual.create_posts_for_pages(
         db, agent=agent, pages=pages, content=payload.text,
         content_type=content_type, media_url=media_url,
         media_urls=payload.media_urls,
         scheduled_time=payload.scheduled_time, publish_now=payload.publish_now,
-        story_share=payload.story_share,
+        story_share=payload.story_share, idempotency_key=payload.idempotency_key,
     )
     return {
         "ok": True, "judged": False, "judge": None,
@@ -356,7 +411,8 @@ def manual_typed(payload: ManualPostRequest, request: Request, db: Session = Dep
 @router.post("/draft")
 def manual_draft(payload: DraftRequest, request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
     try:
         return {"ok": True, **manual.draft_from_prompt(agent=agent, topic=payload.topic, content_type=payload.content_type)}
     except RuntimeError as exc:
@@ -368,7 +424,8 @@ def manual_draft_approve(payload: ManualPostRequest, request: Request, db: Sessi
     """Approve a (possibly edited) AI draft. The text is re-judged here; a
     failing draft returns 422 with its score/reasons and nothing is created."""
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
     result = manual.judge_text(agent, payload.text)
     if not result["passed"]:
         raise HTTPException(
@@ -379,14 +436,14 @@ def manual_draft_approve(payload: ManualPostRequest, request: Request, db: Sessi
                 "reasons": result["reasons"],
             },
         )
-    pages = manual.validate_page_selection(db, agent, payload.page_ids, user.id)
-    media_url, content_type = _resolve_manual_media(agent, user.id, payload)
+    pages = manual.validate_page_selection(db, agent, payload.page_ids, owner_id)
+    media_url, content_type = _resolve_manual_media(agent, owner_id, payload)
     posts = manual.create_posts_for_pages(
         db, agent=agent, pages=pages, content=payload.text,
         content_type=content_type, media_url=media_url,
         media_urls=payload.media_urls,
         scheduled_time=payload.scheduled_time, publish_now=payload.publish_now,
-        story_share=payload.story_share,
+        story_share=payload.story_share, idempotency_key=payload.idempotency_key,
     )
     return {
         "ok": True, "judged": True, "judge": result,
@@ -401,7 +458,8 @@ def manual_draft_approve(payload: ManualPostRequest, request: Request, db: Sessi
 @router.post("/link")
 def manual_link(payload: LinkDraftRequest, request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
     try:
         return {"ok": True, **manual.draft_from_link(agent=agent, url=payload.url, content_type=payload.content_type)}
     except RuntimeError as exc:
@@ -423,8 +481,9 @@ def manual_screenshot_repost(payload: ScreenshotRepostRequest, request: Request,
     credit line preview so the frontend can show them before posting.
     """
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
-    pages = manual.validate_page_selection(db, agent, payload.page_ids, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
+    pages = manual.validate_page_selection(db, agent, payload.page_ids, owner_id)
     try:
         result = manual.screenshot_repost(
             db,
@@ -461,7 +520,8 @@ def manual_screenshot_publish_draft(payload: CarouselPublishDraftRequest, reques
     regeneration, no duplicate draft left behind (item 1).
     """
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
     if not payload.publish_now and payload.scheduled_time is None:
         raise HTTPException(status_code=400, detail="Choose publish now or a scheduled time")
     posts = manual.publish_draft_posts(
@@ -479,7 +539,8 @@ def manual_screenshot_publish_draft(payload: CarouselPublishDraftRequest, reques
 @router.post("/ai-video")
 def manual_ai_video(payload: AiVideoRequest, request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
     source_text = None
     if payload.url:
         try:
@@ -496,7 +557,7 @@ def manual_ai_video(payload: AiVideoRequest, request: Request, db: Session = Dep
             # Validate the page selection up front (400 on unknown /
             # not-selected pages) — generate_ai_video re-checks before
             # rendering, but the route owns the HTTP error mapping.
-            manual.validate_page_selection(db, agent, [payload.page_id], user.id)
+            manual.validate_page_selection(db, agent, [payload.page_id], owner_id)
         elif payload.ab_test_id is not None:
             raise HTTPException(
                 status_code=400,
@@ -535,8 +596,43 @@ def manual_ai_video(payload: AiVideoRequest, request: Request, db: Session = Dep
 # ---------------------------------------------------------------------------
 
 # A pending/running job untouched this long is interrupted (worker died /
-# deploy restarted it): renders run 15-30 min, so 45 min of silence is dead.
-AI_VIDEO_INTERRUPTED_AFTER_S = 45 * 60
+# deploy restarted it / OOM-killed). Live renders heartbeat updated_at
+# every 30s (backend/workers/ai_video_tasks.py), so 10 min of silence
+# is dead — fail it at poll/enqueue and refund its quota reservation
+# instead of leaving it "running" and blocking new work with 429s.
+AI_VIDEO_INTERRUPTED_AFTER_S = 10 * 60
+
+
+def _fail_stale_ai_video_jobs(db, user_id: int) -> int:
+    """Fail this user's silent pending/running jobs + refund quota."""
+    from datetime import timedelta as _td
+
+    from backend.models.ai_video_job import AiVideoJob
+    from backend.security.quotas import refund_generation
+
+    stale_before = datetime.now(timezone.utc) - _td(
+        seconds=AI_VIDEO_INTERRUPTED_AFTER_S)
+    stale = db.query(AiVideoJob).filter(
+        AiVideoJob.user_id == user_id,
+        AiVideoJob.status.in_(["pending", "running"]),
+        AiVideoJob.updated_at < stale_before,
+    ).all()
+    failed = 0
+    for job in stale:
+        claimed = db.query(AiVideoJob).filter(
+            AiVideoJob.id == job.id,
+            AiVideoJob.status.in_(["pending", "running"]),
+            AiVideoJob.updated_at < stale_before,
+        ).update(
+            {AiVideoJob.status: "failed",
+             AiVideoJob.error: "Render interrupted (server restarted) — resume or re-run."},
+            synchronize_session=False)
+        if claimed:
+            failed += 1
+            refund_generation(user_id, "image")
+    if failed:
+        db.commit()
+    return failed
 
 
 def _ai_video_job_interrupted(job, *, now=None) -> bool:
@@ -602,7 +698,14 @@ def _dispatch_ai_video_job(job_id: int) -> None:
     the frontend proxy timeout on real renders."""
     from config.settings import settings as _settings
 
-    if _settings.celery_always_eager:
+    if _settings.celery_always_eager and str(
+            _settings.database_url or "").startswith("sqlite"):
+        # Dev/test (sqlite): run inline — a thread racing the
+        # request's session/tmp dirs corrupts sqlite and loses work.
+        from backend.workers.ai_video_tasks import run_ai_video_job
+
+        run_ai_video_job(job_id)
+    elif _settings.celery_always_eager:
         import threading
 
         from backend.workers.ai_video_tasks import run_ai_video_job
@@ -624,7 +727,8 @@ def manual_ai_video_enqueue(payload: AiVideoJobRequest, request: Request, db: Se
     from backend.workers.ai_video_tasks import ai_video_task
 
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
     source_text = None
     if payload.url:
         try:
@@ -635,7 +739,7 @@ def manual_ai_video_enqueue(payload: AiVideoJobRequest, request: Request, db: Se
         if page.title:
             source_text = f"{page.title}. {source_text}"
     if payload.page_id is not None:
-        manual.validate_page_selection(db, agent, [payload.page_id], user.id)
+        manual.validate_page_selection(db, agent, [payload.page_id], owner_id)
     elif payload.ab_test_id is not None:
         raise HTTPException(
             status_code=400,
@@ -662,12 +766,15 @@ def manual_ai_video_enqueue(payload: AiVideoJobRequest, request: Request, db: Se
     # itself runs in a worker, outside any in-request generation slot).
     from backend.security.quotas import check_generation_concurrency, reserve_generation
 
+    # Crashed renders (host OOM/restart) leave jobs "running" forever
+    # and would block enqueueing; stale ones are failed honestly first.
+    _fail_stale_ai_video_jobs(db, owner_id)
     active = db.query(AiVideoJob).filter(
-        AiVideoJob.user_id == user.id,
+        AiVideoJob.user_id == owner_id,
         AiVideoJob.status.in_(["pending", "running"]),
     ).count()
     check_generation_concurrency(active)
-    reserve_generation(user.id, "image")
+    reserve_generation(owner_id, "image")
     job_request = {
         "prompt": payload.prompt,
         "source_text": source_text,
@@ -678,7 +785,7 @@ def manual_ai_video_enqueue(payload: AiVideoJobRequest, request: Request, db: Se
         "ab_test_id": payload.ab_test_id,
     }
     job = AiVideoJob(
-        user_id=user.id,
+        user_id=owner_id,
         agent_id=agent.id,
         status="pending",
         progress=0,
@@ -703,9 +810,12 @@ def manual_ai_video_job_status(job_id: int, request: Request, db: Session = Depe
     from backend.models.ai_video_job import AiVideoJob
 
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
+    _fail_stale_ai_video_jobs(db, owner_id)
     job = db.get(AiVideoJob, job_id)
-    if job is None or job.user_id != user.id:
+    if job is None or job.user_id != owner_id:
         raise HTTPException(status_code=404, detail="AI video job not found")
+    db.expire(job)
     return {"ok": True, **_ai_video_job_payload(job)}
 
 
@@ -720,9 +830,11 @@ def manual_ai_video_job_list(request: Request, agent_id: int | None = None,
     from backend.models.ai_video_job import AiVideoJob
 
     user = require_user(request)
-    query = db.query(AiVideoJob).filter(AiVideoJob.user_id == user.id)
+    owner_id = effective_owner_id(request, user.id)
+    _fail_stale_ai_video_jobs(db, owner_id)
+    query = db.query(AiVideoJob).filter(AiVideoJob.user_id == owner_id)
     if agent_id is not None:
-        manual.get_owned_agent(db, agent_id, user.id)
+        manual.get_owned_agent(db, agent_id, owner_id)
         query = query.filter(AiVideoJob.agent_id == agent_id)
     jobs = query.order_by(AiVideoJob.id.desc()).limit(max(1, min(int(limit), 100))).all()
     return {"ok": True, "jobs": [_ai_video_job_payload(j) for j in jobs]}
@@ -742,8 +854,9 @@ def manual_ai_video_job_resume(job_id: int, request: Request, db: Session = Depe
     from backend.workers.ai_video_tasks import ai_video_task
 
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     job = db.get(AiVideoJob, job_id)
-    if job is None or job.user_id != user.id:
+    if job is None or job.user_id != owner_id:
         raise HTTPException(status_code=404, detail="AI video job not found")
     if not (job.status == "failed" or _ai_video_job_interrupted(job)):
         raise HTTPException(
@@ -754,7 +867,7 @@ def manual_ai_video_job_resume(job_id: int, request: Request, db: Session = Depe
     # their own (or another job's) resume.
     active = sum(
         1 for other in db.query(AiVideoJob).filter(
-            AiVideoJob.user_id == user.id,
+            AiVideoJob.user_id == owner_id,
             AiVideoJob.status.in_(["pending", "running"]),
             AiVideoJob.id != job.id,
         ).all()
@@ -767,7 +880,7 @@ def manual_ai_video_job_resume(job_id: int, request: Request, db: Session = Depe
     # the winner, and a quota rejection releases the claim.
     old_status, old_error, old_updated = job.status, job.error, job.updated_at
     claimed = db.query(AiVideoJob).filter(
-        AiVideoJob.id == job.id, AiVideoJob.user_id == user.id,
+        AiVideoJob.id == job.id, AiVideoJob.user_id == owner_id,
         AiVideoJob.status == old_status,
         AiVideoJob.updated_at == old_updated,
     ).update(
@@ -783,7 +896,7 @@ def manual_ai_video_job_resume(job_id: int, request: Request, db: Session = Depe
             detail=f"Job {job_id} changed while resuming — refresh before retrying",
         )
     try:
-        reserve_generation(user.id, "image")
+        reserve_generation(owner_id, "image")
     except Exception:
         db.query(AiVideoJob).filter(
             AiVideoJob.id == job.id, AiVideoJob.status == "pending",
@@ -806,8 +919,9 @@ def manual_ai_video_job_resume(job_id: int, request: Request, db: Session = Depe
 @router.post("/long-to-shorts", status_code=202)
 def manual_long_to_shorts(payload: LongToShortsRequest, request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     if payload.agent_id is not None:
-        manual.get_owned_agent(db, payload.agent_id, user.id)
+        manual.get_owned_agent(db, payload.agent_id, owner_id)
     if bool(payload.source_url) == bool(payload.source_path):
         raise HTTPException(status_code=422, detail="Provide exactly one of source_url or source_path")
     if payload.source_url and not payload.own_or_licensed:
@@ -818,14 +932,14 @@ def manual_long_to_shorts(payload: LongToShortsRequest, request: Request, db: Se
         )
     from backend.video_pipeline.job_tracking import enqueue_long_to_shorts
 
-    job = enqueue_long_to_shorts(db, user_id=user.id, payload={
+    job = enqueue_long_to_shorts(db, user_id=owner_id, payload={
         "source_url": payload.source_url,
         "source_path": payload.source_path,
         "own_or_licensed": payload.own_or_licensed,
         "topic": payload.topic,
         "top_n": payload.top_n,
         # Caller scope for source_path validation in the worker.
-        "user_id": user.id,
+        "user_id": owner_id,
         "agent_id": payload.agent_id,
     })
     return {"ok": True, "task_id": job.id}
@@ -834,13 +948,14 @@ def manual_long_to_shorts(payload: LongToShortsRequest, request: Request, db: Se
 @router.get("/long-to-shorts/{task_id}")
 def manual_long_to_shorts_status(task_id: str, request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     from backend.video_pipeline.job_tracking import (
         owned_long_to_shorts_job,
         sync_long_to_shorts_status,
     )
 
     # Ownership first: another user's task id is a 404, never a result.
-    job = owned_long_to_shorts_job(db, task_id=task_id, user_id=user.id)
+    job = owned_long_to_shorts_job(db, task_id=task_id, user_id=owner_id)
     return sync_long_to_shorts_status(db, job)
 
 
@@ -861,9 +976,10 @@ def manual_long_to_shorts_draft(task_id: str, payload: ShortsDraftRequest,
     )
 
     user = require_user(request)
-    job = owned_long_to_shorts_job(db, task_id=task_id, user_id=user.id)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
-    pages = manual.validate_page_selection(db, agent, [payload.page_id], user.id)
+    owner_id = effective_owner_id(request, user.id)
+    job = owned_long_to_shorts_job(db, task_id=task_id, user_id=owner_id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
+    pages = manual.validate_page_selection(db, agent, [payload.page_id], owner_id)
     status = sync_long_to_shorts_status(db, job)
     result = status.get("result") or (job.result if isinstance(job.result, dict) else None) or {}
     clips = result.get("clips") or []
@@ -873,7 +989,7 @@ def manual_long_to_shorts_draft(task_id: str, payload: ShortsDraftRequest,
     if not clip.get("path"):
         raise HTTPException(status_code=400, detail=f"Clip {payload.clip_index} failed to render and cannot become a draft")
     post = clip_to_draft_post(
-        db, user_id=user.id, agent=agent, page=pages[0],
+        db, user_id=owner_id, agent=agent, page=pages[0],
         clip=clip, caption=payload.caption,
         topic=(job.payload or {}).get("topic") if isinstance(job.payload, dict) else None,
     )
@@ -888,7 +1004,8 @@ def manual_long_to_shorts_draft(task_id: str, payload: ShortsDraftRequest,
 @router.post("/carousel")
 def manual_carousel(payload: CarouselRequest, request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
     ideas = [
         ({"heading": i.heading, "body": i.body} if isinstance(i, CarouselIdea) else str(i))
         for i in (payload.ideas or [])
@@ -903,7 +1020,7 @@ def manual_carousel(payload: CarouselRequest, request: Request, db: Session = De
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
-    slides = manual.render_carousel_slides(agent, user.id, drafted["carousel"])
+    slides = manual.render_carousel_slides(agent, owner_id, drafted["carousel"])
     content_json = {
         "kind": "carousel",
         "topic": drafted["topic"],
@@ -944,13 +1061,14 @@ def manual_carousel(payload: CarouselRequest, request: Request, db: Session = De
                 "reasons": judge.get("reasons"),
             },
         )
-    pages = manual.validate_page_selection(db, agent, payload.page_ids, user.id)
+    pages = manual.validate_page_selection(db, agent, payload.page_ids, owner_id)
     media_urls = [sl["media_url"] for sl in slides if sl.get("media_url")]
     posts = manual.create_posts_for_pages(
         db, agent=agent, pages=pages, content=drafted["caption"],
         content_type="carousel", media_urls=media_urls,
         scheduled_time=payload.scheduled_time, publish_now=payload.publish_now,
         content_json=content_json, story_share=payload.story_share,
+        idempotency_key=payload.idempotency_key,
     )
     # P3 learning loop: stamp each post with the cover-hook formula that
     # rendered it, so later Analytics rows can feed A/B selection.
@@ -964,7 +1082,8 @@ def manual_carousel(payload: CarouselRequest, request: Request, db: Session = De
 def manual_carousel_ai_write(payload: CarouselAiWriteRequest, request: Request, db: Session = Depends(get_db)) -> dict:
     """AI-write all slides for a topic (provider-agnostic, gateway included)."""
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
     slides = manual.ai_write_carousel_slides(agent=agent, topic=payload.topic, count=payload.count)
     return {"ok": True, "slides": slides}
 
@@ -973,7 +1092,8 @@ def manual_carousel_ai_write(payload: CarouselAiWriteRequest, request: Request, 
 def manual_carousel_ai_rewrite(payload: CarouselAiRewriteRequest, request: Request, db: Session = Depends(get_db)) -> dict:
     """AI-rewrite one slide (kind=slide) or the intro/caption (kind=intro)."""
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
     if payload.kind not in ("slide", "intro"):
         raise HTTPException(status_code=400, detail="kind must be slide or intro")
     result = manual.ai_rewrite_carousel_text(
@@ -987,7 +1107,8 @@ def manual_carousel_ai_rewrite(payload: CarouselAiRewriteRequest, request: Reque
 def manual_carousel_publish_draft(payload: CarouselPublishDraftRequest, request: Request, db: Session = Depends(get_db)) -> dict:
     """Publish/schedule saved carousel drafts exactly as saved."""
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
     if not payload.publish_now and payload.scheduled_time is None:
         raise HTTPException(status_code=400, detail="Choose publish now or a scheduled time")
     posts = manual.publish_draft_posts(
@@ -1007,10 +1128,11 @@ def manual_carousel_update_draft(post_id: int, payload: CarouselDraftUpdate, req
     from backend.models.post import Post
 
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     post = db.get(Post, post_id)
     if post is None:
         raise HTTPException(status_code=404, detail="Post not found")
-    agent = manual.get_owned_agent(db, post.agent_id, user.id)
+    agent = manual.get_owned_agent(db, post.agent_id, owner_id)
     if post.content_type != "carousel":
         raise HTTPException(status_code=400, detail="Only carousel posts have editable slides")
     if post.post_status not in ("draft", "scheduled") or post.platform_post_id:
@@ -1026,7 +1148,7 @@ def manual_carousel_update_draft(post_id: int, payload: CarouselDraftUpdate, req
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
-    slides = manual.render_carousel_slides(agent, user.id, drafted["carousel"])
+    slides = manual.render_carousel_slides(agent, owner_id, drafted["carousel"])
     post.content = drafted["caption"]
     post.media_urls = [sl["media_url"] for sl in slides if sl.get("media_url")]
     post.content_json = {
@@ -1061,7 +1183,8 @@ def manual_keyword_create(payload: KeywordActionRequest, request: Request, db: S
     )
 
     user = require_user(request)
-    agent = manual.get_owned_agent(db, payload.agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, payload.agent_id, owner_id)
     try:
         row = create_keyword_action(
             db, agent_id=agent.id, keyword=payload.keyword,
@@ -1082,7 +1205,8 @@ def manual_keyword_list(agent_id: int, request: Request, active_only: bool = Fal
     )
 
     user = require_user(request)
-    agent = manual.get_owned_agent(db, agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, agent_id, owner_id)
     rows = list_keyword_actions(db, agent_id=agent.id, active_only=active_only)
     return {"ok": True, "agent_id": agent.id,
             "keywords": [keyword_action_to_dict(r) for r in rows]}
@@ -1101,7 +1225,8 @@ def manual_keyword_live(agent_id: int, request: Request, db: Session = Depends(g
     )
 
     user = require_user(request)
-    agent = manual.get_owned_agent(db, agent_id, user.id)
+    owner_id = effective_owner_id(request, user.id)
+    agent = manual.get_owned_agent(db, agent_id, owner_id)
     ready, reason = check_keyword_reply_ready(db, agent=agent)
     return {
         "ok": True, "agent_id": agent.id,
@@ -1121,11 +1246,12 @@ def manual_keyword_update(action_id: int, payload: KeywordActionUpdate, request:
     from backend.models.keyword_action import KeywordAction
 
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     # The agent is resolved through the row's owner, not the payload.
     row = db.get(KeywordAction, action_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Keyword action not found")
-    agent = manual.get_owned_agent(db, row.agent_id, user.id)
+    agent = manual.get_owned_agent(db, row.agent_id, owner_id)
     row = get_keyword_action(db, action_id=action_id, agent_id=agent.id)
     if row is None:
         raise HTTPException(status_code=404, detail="Keyword action not found")
@@ -1145,7 +1271,15 @@ def manual_keyword_update(action_id: int, payload: KeywordActionUpdate, request:
 @router.post("/upload")
 async def manual_upload(request: Request, file: UploadFile = File(...)) -> dict:
     user = require_user(request)
-    filename = Path(file.filename or "upload").name
+    owner_id = effective_owner_id(request, user.id)
+    # Sanitise the client filename before it reaches a storage key:
+    # Path().name strips POSIX dirs but not backslash traversal
+    # ("..\\..\\evil.png" survived verbatim into the key), spaces,
+    # control chars, or unbounded length. Same rule as media pools.
+    filename = re.sub(
+        r"[^A-Za-z0-9._-]+", "-",
+        Path((file.filename or "upload").replace("\\", "/")).name,
+    ).strip(".-")[:120] or "upload"
     suffix = Path(filename).suffix.lower()
     if suffix not in ALLOWED_UPLOAD_SUFFIXES:
         raise HTTPException(
@@ -1157,11 +1291,16 @@ async def manual_upload(request: Request, file: UploadFile = File(...)) -> dict:
         raise HTTPException(status_code=413, detail="Uploaded file exceeds the 16 MB cap")
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
+    if not _upload_magic_ok(suffix, data):
+        raise HTTPException(
+            status_code=400,
+            detail=f"File content does not match its {suffix} type — upload a real image or video file",
+        )
     storage = get_media_storage()
-    content_type = "video/mp4" if suffix in {".mp4", ".mov", ".webm"} else f"image/{suffix.lstrip('.')}"
+    content_type = _UPLOAD_MIME[suffix]
     try:
         url = storage.put_bytes(
-            key=f"manual_uploads/user_{user.id}/{uuid.uuid4().hex[:12]}-{filename}",
+            key=f"manual_uploads/user_{owner_id}/{uuid.uuid4().hex[:12]}-{filename}",
             data=data,
             content_type=content_type,
         )

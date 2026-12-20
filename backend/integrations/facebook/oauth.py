@@ -18,6 +18,10 @@ Flow, driven by the authenticated API routes in backend/api/routes/pages.py:
 
 The long-lived user token itself is never stored: Page tokens derived from
 a long-lived user token do not expire, so only the Page tokens are kept.
+The one user-level datum kept is the app-scoped Facebook user id (GET /me),
+stored on each connected Page: Meta's data-deletion callback identifies
+the person by exactly that id, so without it a deletion request could not
+be mapped to the connection it must delete.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ import requests
 
 from backend.integrations.facebook.graph import (
     FacebookManagedPage,
+    fetch_app_scoped_user_id,
     graph_version,
     list_managed_pages,
 )
@@ -255,13 +260,30 @@ def exchange_code_for_long_lived_token(code: str) -> str:
     )
 
 
-def complete_login(code: str) -> list[FacebookManagedPage]:
-    """Exchange the code and discover every connectable Page.
+@dataclass(frozen=True)
+class CompletedLogin:
+    pages: list[FacebookManagedPage]
+    # App-scoped Facebook user id of the person who just logged in; stored
+    # on each Page they connect so a Meta data-deletion callback for this
+    # person can find (and delete) the connection.
+    facebook_user_id: str
+
+
+def complete_login_with_user_id(code: str) -> CompletedLogin:
+    """Exchange the code, identify the person, discover connectable Pages.
 
     Pages without an access token (the user lacks the needed Page role or
     permission) are dropped: they could be listed but never connected.
+    Fails closed when the app-scoped user id cannot be read: connecting
+    Pages we could never map to a data-deletion request is exactly the
+    gap the callback prerequisite exists to close.
     """
     long_lived = exchange_code_for_long_lived_token(code)
+    facebook_user_id = fetch_app_scoped_user_id(user_access_token=long_lived)
+    if not facebook_user_id:
+        raise FacebookOAuthError(
+            "Could not confirm your Facebook account. Try connecting again."
+        )
     try:
         discovered = list_managed_pages(
             user_access_token=long_lived, include_instagram=True
@@ -270,7 +292,14 @@ def complete_login(code: str) -> list[FacebookManagedPage]:
         raise FacebookOAuthError(
             "Could not discover your Facebook Pages. Try connecting again."
         ) from None
-    return [page for page in discovered if page.page_access_token]
+    return CompletedLogin(
+        pages=[page for page in discovered if page.page_access_token],
+        facebook_user_id=facebook_user_id,
+    )
+
+
+def complete_login(code: str) -> list[FacebookManagedPage]:
+    return complete_login_with_user_id(code).pages
 
 
 # ---------------------------------------------------------------------------
@@ -292,6 +321,7 @@ class _PendingConnection:
     user_id: int
     expires_at: float  # time.monotonic() deadline
     pages: tuple[FacebookManagedPage, ...]
+    facebook_user_id: str | None = None
 
 
 class PendingConnectionStore:
@@ -307,7 +337,12 @@ class PendingConnectionStore:
             oldest = min(self._entries, key=lambda h: self._entries[h].expires_at)
             del self._entries[oldest]
 
-    def put(self, user_id: int, pages: list[FacebookManagedPage]) -> str:
+    def put(
+        self,
+        user_id: int,
+        pages: list[FacebookManagedPage],
+        facebook_user_id: str | None = None,
+    ) -> str:
         handle = secrets.token_urlsafe(32)
         with self._lock:
             self._prune(time.monotonic())
@@ -315,14 +350,16 @@ class PendingConnectionStore:
                 user_id=user_id,
                 expires_at=time.monotonic() + HANDLE_TTL_SECONDS,
                 pages=tuple(pages),
+                facebook_user_id=facebook_user_id,
             )
         return handle
 
     def consume(
         self, handle: str, user_id: int, page_ids: list[str] | None
-    ) -> list[FacebookManagedPage]:
-        """Return the selected Pages (all of them when page_ids is None)
-        and burn the handle. Unknown, expired, already-used, and
+    ) -> tuple[list[FacebookManagedPage], str | None]:
+        """Return (selected Pages, app-scoped Facebook user id) — all Pages
+        when page_ids is None — and burn the handle. Unknown, expired,
+        already-used, and
         another account's handles all raise the same error, and a foreign
         attempt does not burn the owner's handle."""
         unknown = UnknownConnectionHandle(
@@ -339,9 +376,24 @@ class PendingConnectionStore:
                 raise unknown
             del self._entries[handle]
         if page_ids is None:
-            return list(entry.pages)
+            return list(entry.pages), entry.facebook_user_id
         selected = {page_id.strip() for page_id in page_ids}
-        return [page for page in entry.pages if page.page_id in selected]
+        return (
+            [page for page in entry.pages if page.page_id in selected],
+            entry.facebook_user_id,
+        )
+
+    def purge_facebook_user(self, facebook_user_id: str) -> int:
+        """Drop parked discoveries for a person whose data Meta asked us
+        to delete, so their Page tokens cannot be connected afterwards."""
+        with self._lock:
+            doomed = [
+                h for h, e in self._entries.items()
+                if e.facebook_user_id == facebook_user_id
+            ]
+            for handle in doomed:
+                del self._entries[handle]
+        return len(doomed)
 
     def clear(self) -> None:
         with self._lock:

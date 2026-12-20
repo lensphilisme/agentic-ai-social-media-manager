@@ -3,6 +3,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { apiGetJson } from "@/lib/server-api";
 import Link from "next/link";
 import { DisconnectPageButton } from "@/components/DisconnectPageButton";
+import { PageLanguageSelect } from "@/components/PageLanguageSelect";
 import { formatWhen, DEFAULT_TIMEZONE } from "@/lib/display-time";
 
 type PageConn = {
@@ -17,6 +18,16 @@ type PageConn = {
    * problem, absent (older backend) = unknown. No expiry date is stored,
    * so there is no honest "expiring soon" state to show. */
   credential_issue_at?: string | null;
+  caption_language?: string | null;
+};
+
+type PageHealth = {
+  page_id: number;
+  score: number | null;
+  status: string;
+  summary: string;
+  window_days: number;
+  components: { key: string; label: string; score: number | null; status: string; detail: string }[];
 };
 
 function healthBadge(page: PageConn) {
@@ -32,6 +43,13 @@ function healthBadge(page: PageConn) {
 export default async function PagesPage() {
   const userId = Number(process.env.NEXT_PUBLIC_DEMO_USER_ID || 1);
   const connections = await apiGetJson<PageConn[]>(`/pages?user_id=${userId}`);
+  // Health scores are best-effort: an older backend / transient failure
+  // shows "insufficient data", never a made-up score.
+  const healthByPage = new Map<number, PageHealth>();
+  try {
+    const health = await apiGetJson<{ pages: PageHealth[] }>(`/pages/health?user_id=${userId}`);
+    for (const entry of health.pages) healthByPage.set(entry.page_id, entry);
+  } catch { /* card below renders the honest insufficient-data state */ }
   const pages = connections.filter((connection) => connection.platform === "facebook");
   const retired = connections.filter((connection) => connection.platform === "facebook_group").length;
 
@@ -75,6 +93,38 @@ export default async function PagesPage() {
                   </Link>
                 </div>
               ) : null}
+              {(() => {
+                const health = healthByPage.get(page.id);
+                return (
+                  <section aria-label="Page health" className="mt-4 rounded-xl border border-stroke bg-inset p-3">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <h3 className="text-sm font-medium">Page health</h3>
+                      {health && health.score != null ? (
+                        <p className="text-sm">
+                          <span className="text-xl font-semibold">{Math.round(health.score)}</span>
+                          <span className="text-muted"> / 100 · {health.status.replace("_", " ")} · last {health.window_days} days</span>
+                        </p>
+                      ) : (
+                        <p className="text-sm text-muted">Insufficient data</p>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-muted">
+                      {health?.summary ?? "Not enough measured data yet to score this Page honestly."}
+                    </p>
+                    {health ? (
+                      <ul className="mt-2 space-y-1">
+                        {health.components.map((component) => (
+                          <li key={component.key} className="flex flex-wrap justify-between gap-2 text-xs text-muted">
+                            <span>{component.label}</span>
+                            <span>{component.score != null ? `${Math.round(component.score)} / 100` : "insufficient data"}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </section>
+                );
+              })()}
+              <PageLanguageSelect pageId={page.id} initial={page.caption_language} />
               <DisconnectPageButton pageId={page.id} pageName={page.page_name || "this Page"} />
             </li>
           ))}

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 
 
-class VisionImageInput(BaseModel):
+class VisionImageInput(StrictBaseModel):
     """
     Gemini vision input.
 
@@ -21,7 +22,7 @@ class CaptionImageRequest(VisionImageInput):
     prompt: str = Field(default="Caption this image.", description="Instruction to Gemini")
 
 
-class CaptionImageResponse(BaseModel):
+class CaptionImageResponse(StrictBaseModel):
     caption: str
     raw_text: str
 
@@ -37,12 +38,12 @@ class ObjectDetectRequest(VisionImageInput):
     )
 
 
-class DetectedObject(BaseModel):
+class DetectedObject(StrictBaseModel):
     label: str
     box_2d: list[int]
 
 
-class ObjectDetectResponse(BaseModel):
+class ObjectDetectResponse(StrictBaseModel):
     items: list[DetectedObject]
 
 
@@ -57,12 +58,12 @@ class SegmentationRequest(VisionImageInput):
     )
 
 
-class SegmentationMask(BaseModel):
+class SegmentationMask(StrictBaseModel):
     label: str
     box_2d: list[int]
     mask: str
 
 
-class SegmentationResponse(BaseModel):
+class SegmentationResponse(StrictBaseModel):
     items: list[SegmentationMask]
 

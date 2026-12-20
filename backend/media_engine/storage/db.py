@@ -272,9 +272,16 @@ class DbMediaStorage(MediaStorage):
                 if meta is None:
                     return None
                 total, ct = int(meta[0]), meta[1] or "application/octet-stream"
+                # Clamp here, not just in the HTTP range parser: substring
+                # semantics diverge by dialect for out-of-range args
+                # (Postgres errors on negative length and treats start<1
+                # specially; SQLite counts negative start from the end).
+                start = max(0, int(start))
                 if start >= total:
                     return b"", ct, total
-                stop = total - 1 if end is None else min(end, total - 1)
+                stop = total - 1 if end is None else min(int(end), total - 1)
+                if stop < start:
+                    return b"", ct, total
                 # SQL substring is 1-based: from start+1, length stop-start+1.
                 chunk = db.execute(
                     select(func.substring(MediaBlob.data, start + 1, stop - start + 1))

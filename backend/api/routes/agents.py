@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from backend.api.schemas.agent import AgentCreateRequest, AgentResponse, AgentUpdateRequest
 from backend.validation import unwrap_query_default
@@ -67,6 +67,8 @@ def create_agent(payload: AgentCreateRequest, db: Session = Depends(get_db)) -> 
         hashtags_per_post=payload.hashtags_per_post,
         engagement_style=payload.engagement_style,
         auto_reply_enabled=payload.auto_reply_enabled,
+        caption_language=getattr(payload, "caption_language", "en") or "en",
+        dm_automation_enabled=bool(getattr(payload, "dm_automation_enabled", False)),
         max_replies_per_hour=payload.max_replies_per_hour,
         autolike_enabled=payload.autolike_enabled,
         like_comments_enabled=payload.like_comments_enabled,
@@ -115,7 +117,7 @@ def create_agent(payload: AgentCreateRequest, db: Session = Depends(get_db)) -> 
         hashtag_bank=[str(x) for x in (agent.hashtag_bank or []) if str(x).strip()],
         hashtags_per_post=int(agent.hashtags_per_post or 0),
         engagement_style=agent.engagement_style,
-        auto_reply_enabled=bool(agent.auto_reply_enabled),
+        auto_reply_enabled=bool(agent.auto_reply_enabled), caption_language=getattr(agent, 'caption_language', 'en') or 'en', dm_automation_enabled=bool(getattr(agent, 'dm_automation_enabled', False)),
         max_replies_per_hour=int(agent.max_replies_per_hour),
         autolike_enabled=bool(agent.autolike_enabled),
         like_comments_enabled=bool(agent.like_comments_enabled),
@@ -140,13 +142,20 @@ def create_agent(payload: AgentCreateRequest, db: Session = Depends(get_db)) -> 
 
 @router.get("", response_model=list[AgentResponse])
 def list_agents(user_id: int, db: Session = Depends(get_db)) -> list[AgentResponse]:
-    agents = db.query(Agent).filter(Agent.user_id == user_id).all()
+    # Wave 6 perf: eager-load the pages M2M (was 1 lazy query per agent
+    # in selected_pages, plus a db.get per legacy agent with empty M2M).
+    agents = (db.query(Agent).options(selectinload(Agent.pages))
+              .filter(Agent.user_id == user_id).all())
+    _primary_ids = {int(a.page_id) for a in agents
+                    if a.page_id and int(a.page_id) not in {int(p.id) for p in (a.pages or [])}}
+    _primaries = ({int(p.id): p for p in db.query(Page).filter(Page.id.in_(_primary_ids)).all()}
+                  if _primary_ids else {})
     return [
         AgentResponse(
             id=a.id,
             user_id=a.user_id,
             page_id=a.page_id,
-            page_ids=[int(p.id) for p in selected_pages(db, a)],
+            page_ids=[int(p.id) for p in selected_pages(db, a, primary_map=_primaries)],
             name=a.name,
             description=a.description,
             niche=getattr(a, "niche", "") or "",
@@ -162,7 +171,7 @@ def list_agents(user_id: int, db: Session = Depends(get_db)) -> list[AgentRespon
             hashtag_bank=[str(x) for x in (a.hashtag_bank or []) if str(x).strip()],
             hashtags_per_post=int(a.hashtags_per_post or 0),
             engagement_style=a.engagement_style,
-            auto_reply_enabled=bool(a.auto_reply_enabled),
+            auto_reply_enabled=bool(a.auto_reply_enabled), caption_language=getattr(a, 'caption_language', 'en') or 'en', dm_automation_enabled=bool(getattr(a, 'dm_automation_enabled', False)),
             max_replies_per_hour=int(a.max_replies_per_hour),
             autolike_enabled=bool(a.autolike_enabled),
             like_comments_enabled=bool(a.like_comments_enabled),
@@ -275,7 +284,7 @@ def update_agent(agent_id: int, payload: AgentUpdateRequest, db: Session = Depen
         hashtag_bank=[str(x) for x in (agent.hashtag_bank or []) if str(x).strip()],
         hashtags_per_post=int(agent.hashtags_per_post or 0),
         engagement_style=agent.engagement_style,
-        auto_reply_enabled=bool(agent.auto_reply_enabled),
+        auto_reply_enabled=bool(agent.auto_reply_enabled), caption_language=getattr(agent, 'caption_language', 'en') or 'en', dm_automation_enabled=bool(getattr(agent, 'dm_automation_enabled', False)),
         max_replies_per_hour=int(agent.max_replies_per_hour),
         autolike_enabled=bool(agent.autolike_enabled),
         like_comments_enabled=bool(agent.like_comments_enabled),

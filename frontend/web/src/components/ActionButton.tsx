@@ -27,10 +27,10 @@ export function ActionButton({
     setError("");
     try {
       const result = await apiPostJson<{ task_id?: string; job_id?: string; mode?: string }>(endpoint, body ?? {});
-      setMessage(result?.mode === "eager" ? "Completed. Dashboard refreshed." : "Task accepted. Check Activity for progress.");
+      setMessage(result?.mode === "eager" ? "Completed. Dashboard refreshed." : "Started. Check Activity for progress.");
       router.refresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Task failed");
+      setError(e instanceof Error ? e.message : "That could not be started. Try again.");
     } finally {
       setBusy(false);
     }

@@ -90,9 +90,19 @@ export default function DataDeletionPage() {
 
       <LegalSection title="Option C: Remove the app in Facebook or Instagram settings">
         <p>
-          You can also revoke the app’s access on Meta’s side. This stops Meta from sharing
-          further data with {APP_NAME}. For complete removal, combine this with Option A or B
-          above so data already stored in the app is deleted too.
+          You can also revoke the app’s access on Meta’s side. When you remove the app in
+          Facebook and ask Meta to delete your data, Meta sends us a data-deletion request
+          through its callback, and we automatically delete the Facebook connection data for
+          the Pages you connected through Facebook Login: the stored Page access tokens, the
+          linked Instagram identifiers, the app-scoped Facebook user identifier we stored to
+          match the request, and the comments, analytics, and Page metrics we had fetched from
+          Meta for those Pages. Agents feeding those Pages are paused and their queued or
+          scheduled posts are cancelled. Meta shows you a confirmation code and a status link
+          for the request. This does not delete your {APP_NAME} account or content you created
+          in the app — use Option B for that — and content already published to Facebook or
+          Instagram stays on Meta’s platforms. If you connected a Page by pasting an access
+          token manually instead of through Facebook Login, Meta’s request cannot be matched
+          to that connection, so disconnect it with Option A (or use Option B) as well.
         </p>
         <LegalSteps
           items={[
@@ -106,7 +116,7 @@ export default function DataDeletionPage() {
               <strong className="text-foreground">Apps and websites</strong> (under website
               permissions / connected apps), find {APP_NAME}, and remove its access.
             </>,
-            "Meta then revokes the access tokens it issued to the app for your account.",
+            "Meta then revokes the access tokens it issued to the app for your account and, when you ask it to delete your data, sends us the deletion request described above.",
           ]}
         />
       </LegalSection>

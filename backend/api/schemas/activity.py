@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel
+from backend.validation import StrictBaseModel
 
 
-class AgentActivityItem(BaseModel):
+class AgentActivityItem(StrictBaseModel):
     id: int
     agent_id: int
     action_type: str

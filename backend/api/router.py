@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 from backend.security.auth import require_user, require_admin
+from backend.security.roles import enforce_workspace_role
 
 from backend.api.routes.health import router as health_router
 from backend.api.routes.pages import router as pages_router
@@ -11,9 +12,11 @@ from backend.api.routes.posts_list import router as posts_list_router
 from backend.api.routes.posts_bulk import router as posts_bulk_router
 from backend.api.routes.calendar import router as calendar_router
 from backend.api.routes.notifications import router as notifications_router
+from backend.api.routes.external_access import api_keys_router, webhooks_router
 from backend.api.routes.content import router as content_router
 from backend.api.routes.images import router as images_router
 from backend.api.routes.media import router as media_router
+from backend.api.routes.media_pools import router as media_pools_router
 from backend.api.routes.scheduler import router as scheduler_router
 from backend.api.routes.comments import router as comments_router
 from backend.api.routes.engagement import router as engagement_router
@@ -45,11 +48,15 @@ from backend.api.routes.ab import router as ab_router
 from backend.api.routes.niches import router as niches_router
 from backend.api.routes.workspace import router as workspace_router
 from backend.api.routes.ideas import router as ideas_router
+from backend.api.routes.series import router as series_router
 from backend.api.routes.wave4 import search_router, health_router as agent_health_router, evergreen_router
 from backend.api.routes.gateway import app_router as gateway_app_router
 from backend.security.quotas import guard_legacy_generation
+from backend.api.routes.feature_stack import (
+    competitors_router, dm_router, team_router,
+)
 
-api_router = APIRouter(dependencies=[Depends(require_user)])
+api_router = APIRouter(dependencies=[Depends(require_user), Depends(enforce_workspace_role)])
 api_router.include_router(account_router, prefix="/account", tags=["account"])
 api_router.include_router(ai_settings_router, prefix="/account/ai-settings", tags=["account"])
 api_router.include_router(gateway_app_router, prefix="/gateway", tags=["gateway"])
@@ -67,9 +74,12 @@ api_router.include_router(posts_list_router, prefix="/posts", tags=["posts"])
 api_router.include_router(posts_bulk_router, prefix="/posts", tags=["posts"])
 api_router.include_router(calendar_router, prefix="/calendar", tags=["calendar"])
 api_router.include_router(notifications_router, prefix="/notifications", tags=["notifications"])
+api_router.include_router(webhooks_router, prefix="/notifications/webhooks", tags=["webhooks"])
+api_router.include_router(api_keys_router, prefix="/account/api-keys", tags=["account"])
 api_router.include_router(content_router, prefix="/content", tags=["content"])
 api_router.include_router(images_router, prefix="/images", tags=["images"], dependencies=[Depends(guard_legacy_generation)])
 api_router.include_router(media_router, prefix="/media", tags=["media"])
+api_router.include_router(media_pools_router, prefix="/media-pools", tags=["media pools"])
 api_router.include_router(scheduler_router, prefix="/scheduler", tags=["scheduler"])
 api_router.include_router(comments_router, prefix="/comments", tags=["comments"])
 api_router.include_router(engagement_router, prefix="/engagement", tags=["engagement"])
@@ -93,6 +103,11 @@ api_router.include_router(ab_router, prefix="/ab", tags=["learning loop"])
 api_router.include_router(niches_router, prefix="/niches", tags=["niche bank"])
 api_router.include_router(workspace_router, prefix="/workspace", tags=["workspace"])
 api_router.include_router(ideas_router, prefix="/ideas", tags=["ideas"])
+api_router.include_router(series_router, prefix="/series", tags=["series"])
 api_router.include_router(search_router, prefix="/search", tags=["search"])
 api_router.include_router(agent_health_router, prefix="/agent-health", tags=["agents"])
 api_router.include_router(evergreen_router, prefix="/evergreen", tags=["evergreen"])
+
+api_router.include_router(team_router, prefix="/team", tags=["team"])
+api_router.include_router(competitors_router, prefix="/competitors", tags=["competitors"])
+api_router.include_router(dm_router, prefix="/dm-automation", tags=["dm automation"])

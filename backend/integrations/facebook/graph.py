@@ -117,3 +117,32 @@ def list_managed_pages(
     pages = [p for p in pages if p.page_id]
     return pages
 
+
+
+def fetch_app_scoped_user_id(*, user_access_token: str) -> str | None:
+    """GET /me?fields=id with a user token: the app-scoped Facebook user id
+    for the Meta app that issued the token.
+
+    This id is what Meta's data-deletion callback later sends as
+    ``user_id`` in its signed_request, so Facebook Login persists it on each
+    connected Page. Returns None on any failure (caller decides whether
+    that is fatal); the token is sent as a header, never in the URL.
+    """
+    if not user_access_token or not user_access_token.strip():
+        return None
+    try:
+        resp = safe_get(
+            f"{_graph_base()}/me?fields=id",
+            headers={"Authorization": f"Bearer {user_access_token.strip()}"},
+            allowed_hosts={"graph.facebook.com"},
+            max_bytes=64 * 1024,
+            timeout=30,
+        )
+        data = resp.json()
+    except (requests.RequestException, RuntimeError, ValueError):
+        return None
+    if resp.status_code >= 400 or not isinstance(data, dict) or data.get("error"):
+        return None
+    raw = data.get("id")
+    value = str(raw).strip() if raw is not None else ""
+    return value[:128] if value.isdigit() else None

@@ -18,6 +18,18 @@ def _build_provider() -> LLMProvider:
     return user_ai.build_env_provider()
 
 
+def _agent_caption_language(agent) -> str:
+    """Resolved caption language: primary Page override > agent > en."""
+    from backend.content_engine.language import resolve_language
+
+    page = None
+    try:
+        page = getattr(agent, "page", None)
+    except Exception:
+        page = None
+    return resolve_language(agent, page)
+
+
 class ContentGenerationEngine:
     def __init__(self, user_id: int | None = None) -> None:
         # Lazy per-owner resolution: the agent's owner may have saved their
@@ -76,6 +88,7 @@ class ContentGenerationEngine:
             hashtags_per_post=int(agent.hashtags_per_post or 0),
             engagement_style=agent.engagement_style,
             guardrails=agent.guardrails or {},
+            caption_language=_agent_caption_language(agent),
         )
 
         user_prompt = build_prompt(req.content_type, req.spec, style, max_chars=req.max_chars)

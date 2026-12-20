@@ -3,12 +3,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator, field_serializer
+from pydantic import Field, field_validator, field_serializer
 
-from backend.validation import as_utc, validate_scheduled_time
+from backend.validation import (
+    StrictBaseModel, as_utc, optional_media_url, validate_media_url,
+    validate_scheduled_time,
+)
 
 
-class PostCreateRequest(BaseModel):
+class PostCreateRequest(StrictBaseModel):
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=128)
     agent_id: int
     page_id: int
@@ -21,9 +24,12 @@ class PostCreateRequest(BaseModel):
     approved: bool = Field(default=False, description="If true, this post is approved for publishing when due")
 
     _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
+    _media_url = field_validator('media_url')(optional_media_url)
+    _media_urls = field_validator('media_urls')(
+        lambda urls: [validate_media_url(u) for u in urls] if urls else urls)
 
 
-class PostResponse(BaseModel):
+class PostResponse(StrictBaseModel):
     revision: int = 1
     id: int
     agent_id: int
@@ -59,7 +65,7 @@ class PostResponse(BaseModel):
         return value.isoformat() if value else None
 
 
-class PostUpdateRequest(BaseModel):
+class PostUpdateRequest(StrictBaseModel):
     expected_revision: int | None = Field(default=None, ge=1)
     content: str | None = Field(default=None, max_length=63206)
     media_url: str | None = None
@@ -70,9 +76,12 @@ class PostUpdateRequest(BaseModel):
     approved: bool | None = None
 
     _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
+    _media_url = field_validator('media_url')(optional_media_url)
+    _media_urls = field_validator('media_urls')(
+        lambda urls: [validate_media_url(u) for u in urls] if urls else urls)
 
 
-class PostReconcileRequest(BaseModel):
+class PostReconcileRequest(StrictBaseModel):
     outcome: Literal["published", "not_published"]
     checked_on_facebook: Literal[True]
     platform_post_id: str | None = Field(default=None, min_length=1, max_length=128)

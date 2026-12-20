@@ -95,15 +95,26 @@ def scheduler_tick(user_id: int | None = None, max_generation_slots: int | None 
             sources_q = db.query(TopicSource).join(Agent, Agent.id == TopicSource.agent_id).filter(Agent.status == 'active')
             if user_id is not None:
                 sources_q = sources_q.filter(Agent.user_id == user_id)
+            # Least-recently-refreshed first (never-refreshed first of
+            # all): when the tick deadline cuts this phase short, the
+            # feeds that missed out are at the front next tick instead
+            # of the same low-id feeds consuming the budget every time
+            # while later agents' topics go stale.
             sources = (
                 sources_q
                 .filter(TopicSource.kind == "rss")
                 .filter(TopicSource.enabled == True)  # noqa: E712
-                .order_by(TopicSource.id)
+                .order_by(TopicSource.last_success_at.asc().nulls_first(),
+                          TopicSource.id)
                 .all()
             )
             for s in sources:
-                if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                if deadline_monotonic is not None and (
+                        deadline_monotonic - time.monotonic() < 20):
+                    # A feed fetch can take ~15s; never start one that
+                    # would eat the generation budget / overrun the
+                    # tick. It stays least-recent, so it goes first
+                    # next tick — deferred, not lost.
                     break
                 try:
                     ingest_rss_for_source(db=db, source=s, max_items=40)
@@ -264,6 +275,15 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
         engine = ContentGenerationEngine()
         media_engine = MediaGenerationEngine()
         from backend.page_selection import selected_pages
+        from backend.wave5_features import fair_interleave
+
+        # Wave 5 fairness: plan every agent's work first, then generate
+        # in round-robin order (see below). Owner/pool lookups are
+        # cached per user so 50 agents of one owner cost one query each
+        # instead of 50.
+        agent_work_groups: list[tuple[int, int, list[tuple]]] = []
+        _owner_cache: dict[int, object] = {}
+        _pool_cache: dict[int, dict] = {}
 
         for agent in agents:
             # Every selected Page gets its own scheduled-post buffer, so a
@@ -289,7 +309,9 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                 .all()
             )
 
-            owner = db.get(User, agent.user_id)
+            if agent.user_id not in _owner_cache:
+                _owner_cache[agent.user_id] = db.get(User, agent.user_id)
+            owner = _owner_cache[agent.user_id]
             cfg = _normalize_schedule(agent, owner.timezone if owner else None)
             slots = compute_next_slots(cfg, now_utc=now, horizon_hours=horizon_hours)
             # "auto" schedules resolve per Page below: best hours are a
@@ -306,8 +328,11 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
 
             # Work list: (page, slot) pairs filling each page's buffer.
             # Existing scheduled minutes are per page, so two Pages can
-            # share a slot time without colliding.
-            work: list[tuple[Page, datetime]] = []
+            # share a slot time without colliding. Each Page's slots are
+            # collected separately and interleaved round-robin, so a
+            # bounded tick fills every Page's earliest slot before any
+            # Page's second slot (no first-Page starvation).
+            page_work: list[tuple[int, int, list[tuple[Page, datetime]]]] = []
             for page in pages:
                 page_future = [p for p in future if int(p.page_id) == int(page.id)]
                 needed = buffer_posts - len(page_future)
@@ -317,327 +342,205 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                     (p.scheduled_time.replace(tzinfo=timezone.utc) if p.scheduled_time.tzinfo is None else p.scheduled_time).replace(second=0, microsecond=0)
                     for p in page_future if p.scheduled_time
                 }
+                this_page: list[tuple[Page, datetime]] = []
                 for slot in page_slots.get(page.id, slots):
                     if needed <= 0:
                         break
                     if slot.replace(second=0, microsecond=0) in existing_minutes:
                         continue
-                    work.append((page, slot))
+                    this_page.append((page, slot))
                     needed -= 1
+                page_work.append((len(page_future), int(page.id), this_page))
+            # Emptiest Page first, so service rotates across ticks too:
+            # a Page served last tick sorts behind Pages still empty.
+            page_work.sort(key=lambda entry: (entry[0], entry[1]))
+            work = fair_interleave([entry[2] for entry in page_work])
 
             from backend.orchestrator import motion_video as _mv_count
 
+            # Wave 4: pool templates (product-video / raw footage)
+            # join rotation only when the owner's media pool is
+            # ready; counts are read once per agent per tick.
+            if agent.user_id not in _pool_cache:
+                _pool_cache[agent.user_id] = _mv_count.pool_counts_for(
+                    db, getattr(agent, "user_id", None))
+            _pool_counts = _pool_cache[agent.user_id]
             unsupported_motion_skipped += len(
                 _mv_count.unsupported_motion_selected(
-                    getattr(agent, "preferred_templates", None)))
-            if budget_exhausted:
-                deferred_slots += len(work)
-                continue
-            for work_index, (page, slot) in enumerate(work):
-                if (max_generation_slots is not None
-                        and generation_slots_used >= max(0, int(max_generation_slots))) or (
-                        deadline_monotonic is not None
-                        and time.monotonic() >= deadline_monotonic):
-                    # Cap/deadline: defer this and every later slot
-                    # (later agents are still scanned above so their
-                    # deferred work is counted, not generated).
-                    budget_exhausted = True
-                    deferred_slots += len(work) - work_index
-                    break
-                # Motion/video rotation for this slot (picker-selected
-                # templates only). A render that may not start now —
-                # per-tick render cap reached or tick deadline too
-                # close — defers the whole slot BEFORE any reservation
-                # or topic claim, so nothing orphans and publish-due
-                # is never held behind a long render.
-                from backend.orchestrator import motion_video
-
-                mv_choice = motion_video.choose_template_for_slot(
                     getattr(agent, "preferred_templates", None),
-                    agent_id=agent.id, page_id=page.id,
-                    slot_iso=slot.replace(second=0, microsecond=0).isoformat(),
-                )
-                if mv_choice and motion_video.render_deferred_reason(
-                        renders_used=renders_used,
-                        deadline_monotonic=deadline_monotonic,
-                        max_renders=max_renders):
-                    deferred_slots += 1
-                    deferred_renders += 1
-                    continue
-                slot_min = slot.replace(second=0, microsecond=0)
+                    _pool_counts))
+            if work:
+                agent_work_groups.append((
+                    len(future), int(agent.id),
+                    [(agent, page, slot, _pool_counts) for page, slot in work]))
 
-                generation_key = f"{agent.id}:{page.id}:{slot_min.isoformat()}"
-                lease_started = datetime.now(timezone.utc)
-                reserved = Post(agent_id=agent.id, page_id=page.id, content="[Generating]", post_status="generating", scheduled_time=slot, generation_key=generation_key, publish_started_at=lease_started, approved=False)
+        # Generation phase, fair across agents: round-robin over the
+        # per-agent work lists, so a tick bounded by the generation
+        # slot cap / deadline / render cap serves every agent's
+        # earliest slot before any agent's later slots. Previously
+        # agents were generated strictly in id order, so with a small
+        # per-tick cap the first agents refilled their whole buffers
+        # every tick and later agents starved indefinitely. Deferred
+        # work is counted exactly and simply re-planned next tick
+        # (nothing is reserved or claimed for a deferred slot).
+        # Groups sort by existing buffer size first (emptiest agent
+        # first): round-robin alone would serve the same first cohort
+        # every tick until its buffers filled, while sorting by buffer
+        # rotates service to the agents still waiting — after enough
+        # ticks every agent has been served, none starves.
+        agent_work_groups.sort(key=lambda entry: (entry[0], entry[1]))
+        ordered_work = fair_interleave(
+            [entry[2] for entry in agent_work_groups])
+        for work_index, (agent, page, slot, _pool_counts) in enumerate(ordered_work):
+            if (max_generation_slots is not None
+                    and generation_slots_used >= max(0, int(max_generation_slots))) or (
+                    deadline_monotonic is not None
+                    and time.monotonic() >= deadline_monotonic):
+                # Cap/deadline: defer this and every later slot.
+                budget_exhausted = True
+                deferred_slots += len(ordered_work) - work_index
+                break
+            # Motion/video rotation for this slot (picker-selected
+            # templates only). A render that may not start now —
+            # per-tick render cap reached or tick deadline too
+            # close — defers the whole slot BEFORE any reservation
+            # or topic claim, so nothing orphans and publish-due
+            # is never held behind a long render.
+            from backend.orchestrator import motion_video
+
+            mv_choice = motion_video.choose_template_for_slot(
+                getattr(agent, "preferred_templates", None),
+                agent_id=agent.id, page_id=page.id,
+                slot_iso=slot.replace(second=0, microsecond=0).isoformat(),
+                pool_counts=_pool_counts,
+            )
+            if mv_choice and motion_video.render_deferred_reason(
+                    renders_used=renders_used,
+                    deadline_monotonic=deadline_monotonic,
+                    max_renders=max_renders):
+                deferred_slots += 1
+                deferred_renders += 1
+                continue
+            slot_min = slot.replace(second=0, microsecond=0)
+
+            generation_key = f"{agent.id}:{page.id}:{slot_min.isoformat()}"
+            lease_started = datetime.now(timezone.utc)
+            reserved = Post(agent_id=agent.id, page_id=page.id, content="[Generating]", post_status="generating", scheduled_time=slot, generation_key=generation_key, publish_started_at=lease_started, approved=False)
+            try:
+                db.add(reserved)
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                continue
+            generation_slots_used += 1
+            reservation_id = reserved.id
+            used_topic_ids_claimed = []
+            completed = False
+            failure_reason = None
+            mv_outcome = None
+            try:
+                # Generate a draft (Module 3). Prefer scanning multiple RSS items and merging related headlines.
+                used_topic_ids: list[int] = []
+                used_topic_ids_claimed: list[int] = []
+                topic = ""
                 try:
-                    db.add(reserved)
-                    db.commit()
-                except IntegrityError:
-                    db.rollback()
-                    continue
-                generation_slots_used += 1
-                reservation_id = reserved.id
-                used_topic_ids_claimed = []
-                completed = False
-                failure_reason = None
-                mv_outcome = None
-                try:
-                    # Generate a draft (Module 3). Prefer scanning multiple RSS items and merging related headlines.
-                    used_topic_ids: list[int] = []
-                    used_topic_ids_claimed: list[int] = []
-                    topic = ""
+                    from backend.topics.service import claim_and_bundle_latest
+
+                    bundle = claim_and_bundle_latest(db=db, agent_id=agent.id, batch_limit=20, max_selected=4)
+                    if bundle and bundle.selected:
+                        topic = bundle.bundle_text
+                        used_topic_ids = [int(t.id) for t in bundle.selected]
+                        used_topic_ids_claimed = [int(x) for x in (bundle.claimed_selected_ids or [])]
+                except Exception:
+                    bundle = None
+
+                if not used_topic_ids:
                     try:
-                        from backend.topics.service import claim_and_bundle_latest
-
-                        bundle = claim_and_bundle_latest(db=db, agent_id=agent.id, batch_limit=20, max_selected=4)
-                        if bundle and bundle.selected:
-                            topic = bundle.bundle_text
-                            used_topic_ids = [int(t.id) for t in bundle.selected]
-                            used_topic_ids_claimed = [int(x) for x in (bundle.claimed_selected_ids or [])]
+                        topic_row = claim_next_topic(db=db, agent_id=agent.id)
                     except Exception:
-                        bundle = None
+                        generation_errors += 1
+                        continue
+                    if not topic_row:
+                        skipped_no_topics += 1
+                        continue
+                    topic = topic_row.title
+                    used_topic_ids = [int(topic_row.id)]
+                    used_topic_ids_claimed = [int(topic_row.id)]
 
-                    if not used_topic_ids:
-                        try:
-                            topic_row = claim_next_topic(db=db, agent_id=agent.id)
-                        except Exception:
-                            generation_errors += 1
-                            continue
-                        if not topic_row:
-                            skipped_no_topics += 1
-                            continue
-                        topic = topic_row.title
-                        used_topic_ids = [int(topic_row.id)]
-                        used_topic_ids_claimed = [int(topic_row.id)]
-
-                    if mv_choice:
-                        # Motion/video slot: render -> self-judge ->
-                        # approval gate -> queue (motion_video.py).
-                        # A held/failed render creates no draft and no
-                        # queue entry: the reservation is marked failed
-                        # with the clear reason (notifications surface
-                        # it) and the topic is released for a retry.
-                        mv_family, mv_key = mv_choice
-                        renders_used += 1
-                        mv_outcome = motion_video.render_slot(
-                            db=db, agent=agent, topic=topic,
-                            family=mv_family, template_key=mv_key,
-                            renderer=motion_video_renderer,
-                        )
-                        if mv_outcome.status != "rendered":
-                            if mv_outcome.status == "judge_failed":
-                                judge_held += 1
-                            else:
-                                render_failures += 1
-                            failure_reason = (
-                                mv_outcome.error
-                                or "Motion/video generation did not complete"
-                            )
-                            continue
-                        llm_type = "video"
-                        content = mv_outcome.caption
-                        media_url = mv_outcome.video_path
-                        media_urls = [mv_outcome.video_path]
-                        # Hashtags + guardrails + finalize below are
-                        # shared with every other content type; the
-                        # text/quote/carousel generation path is skipped.
-                        out = {}
-                    else:
-                        # Pick a content type for this slot.
-                        mix = agent.content_mix or agent.content_types or {}
-                        # Legacy categories: meme/educational/news/community/text
-                        cat = pick_content_category(mix if isinstance(mix, dict) else {})
-                        # Auto-upgrade: educational/news/community can pick quote/carousel or just text.
-                        if cat in ["educational", "news", "community"]:
-                            # If agent provided weights for LLM types, respect them.
-                            w_text = float(mix.get("text_post") or 0.55) if isinstance(mix, dict) else 0.55
-                            w_quote = float(mix.get("quote_image") or 0.2) if isinstance(mix, dict) else 0.2
-                            w_car = float(mix.get("carousel_post") or 0.25) if isinstance(mix, dict) else 0.25
-                            r = random.random() * max(w_text + w_quote + w_car, 1e-6)
-                            if r < w_text:
-                                llm_type = "text_post"
-                            elif r < w_text + w_quote:
-                                llm_type = "quote_image"
-                            else:
-                                llm_type = "carousel_post"
-                        elif cat == "meme":
-                            llm_type = "meme_post"
-                        elif cat == "story":
-                            llm_type = "story_image"
+                if mv_choice:
+                    # Motion/video slot: render -> self-judge ->
+                    # approval gate -> queue (motion_video.py).
+                    # A held/failed render creates no draft and no
+                    # queue entry: the reservation is marked failed
+                    # with the clear reason (notifications surface
+                    # it) and the topic is released for a retry.
+                    mv_family, mv_key = mv_choice
+                    renders_used += 1
+                    mv_outcome = motion_video.render_slot(
+                        db=db, agent=agent, topic=topic,
+                        family=mv_family, template_key=mv_key,
+                        renderer=motion_video_renderer,
+                    )
+                    if mv_outcome.status != "rendered":
+                        if mv_outcome.status == "judge_failed":
+                            judge_held += 1
                         else:
-                            llm_type = "text_post"
-
-                        topic_id = int(used_topic_ids[0]) if used_topic_ids else 0
-
-                        req = ContentRequest(
-                            agent_id=agent.id,
-                            platform="facebook",
-                            content_type=llm_type,  # type: ignore[arg-type]
-                            spec=ViralPostSpec(
-                                topic=f"[{cat}] {topic}",
-                                tone=[x for x in [agent.tone or "engaging", agent.writing_style or "", "short"] if x],
-                                include_question=(cat == "community"),
-                            ),
-                            max_chars=240 if cat == "story" else 600,
+                            render_failures += 1
+                        failure_reason = (
+                            mv_outcome.error
+                            or "Motion/video generation did not complete"
                         )
-                        try:
-                            res = engine.generate(agent=agent, req=req)
-                            out = res.output or {}
-                        except Exception:
-                            generation_errors += 1
-                            # Unclaim topic so it can be retried later.
-                            try:
-                                from backend.topics.service import release_topics
+                        continue
+                    llm_type = "video"
+                    content = mv_outcome.caption
+                    media_url = mv_outcome.video_path
+                    media_urls = [mv_outcome.video_path]
+                    # Hashtags + guardrails + finalize below are
+                    # shared with every other content type; the
+                    # text/quote/carousel generation path is skipped.
+                    out = {}
+                else:
+                    # Pick a content type for this slot.
+                    mix = agent.content_mix or agent.content_types or {}
+                    # Legacy categories: meme/educational/news/community/text
+                    cat = pick_content_category(mix if isinstance(mix, dict) else {})
+                    # Auto-upgrade: educational/news/community can pick quote/carousel or just text.
+                    if cat in ["educational", "news", "community"]:
+                        # If agent provided weights for LLM types, respect them.
+                        w_text = float(mix.get("text_post") or 0.55) if isinstance(mix, dict) else 0.55
+                        w_quote = float(mix.get("quote_image") or 0.2) if isinstance(mix, dict) else 0.2
+                        w_car = float(mix.get("carousel_post") or 0.25) if isinstance(mix, dict) else 0.25
+                        r = random.random() * max(w_text + w_quote + w_car, 1e-6)
+                        if r < w_text:
+                            llm_type = "text_post"
+                        elif r < w_text + w_quote:
+                            llm_type = "quote_image"
+                        else:
+                            llm_type = "carousel_post"
+                    elif cat == "meme":
+                        llm_type = "meme_post"
+                    elif cat == "story":
+                        llm_type = "story_image"
+                    else:
+                        llm_type = "text_post"
 
-                                release_topics(db=db, topic_ids=used_topic_ids_claimed or used_topic_ids, status="new")
-                            except Exception:
-                                pass
-                            continue
+                    topic_id = int(used_topic_ids[0]) if used_topic_ids else 0
 
-                        media_url = None
-                        media_urls = []
-
-                        if llm_type == "story_image":
-                            # Stories are image-first; we render a vertical snapshot using the draft text.
-                            story_text = str(out.get("story_text") or "").strip()
-                            if not story_text:
-                                story_text = str(out.get("body") or out.get("caption") or "").strip()
-                            if not story_text:
-                                story_text = str(topic).strip()
-
-                            # Avoid hashtags spam in story snapshots.
-                            story_text = story_text.split("\n\n#")[0].strip()
-
-                            try:
-                                raw = (agent.name or "agent").strip().lower()
-                                handle = "".join([c for c in raw if c.isalnum() or c == "_"])[:15] or "agent"
-                                asset = media_engine.generate(
-                                    MediaGenerateRequest(
-                                        agent_id=agent.id,
-                                        kind="twitter_style",
-                                        text=story_text,
-                                        template=str(getattr(agent, "story_template", "twitter_dark") or "twitter_dark"),
-                                        display_name=agent.name,
-                                        handle=f"@{handle}",
-                                        verified=True,
-                                        provider="render",
-                                        size="1080x1920",
-                                        return_b64=False,
-                                    )
-                                )
-                                media_url = asset.url
-                            except Exception:
-                                media_url = None
-
-                            # Store minimal content for audit logs; story publishing uses media_url.
-                            content = story_text
-
-                        elif llm_type == "meme_post": 
-                            caption = str(out.get("caption") or "").strip() 
-                            content = caption 
-     
-                            try: 
-                                asset = media_engine.generate( 
-                                    MediaGenerateRequest( 
-                                        agent_id=agent.id,
-                                        kind="meme",
-                                        top_text=str(out.get("top_text") or "").strip() or None,
-                                        bottom_text=str(out.get("bottom_text") or "").strip() or None,
-                                        image_prompt=str(out.get("image_prompt") or "").strip() or None,
-                                        text=caption or topic,
-                                        provider="render",
-                                        size="1024x1024",
-                                        return_b64=False,
-                                    )
-                                )
-                                media_url = asset.url
-                            except Exception:
-                                media_url = None
-                        elif llm_type == "quote_image": 
-                            caption = str(out.get("caption") or "").strip() 
-                            content = caption 
-                            try: 
-                                asset = media_engine.generate( 
-                                    MediaGenerateRequest( 
-                                        agent_id=agent.id,
-                                        kind="quote_image",
-                                        text=str(out.get("quote") or "").strip() or topic,
-                                        attribution=str(out.get("attribution") or "").strip() or None,
-                                        image_prompt=str(out.get("image_prompt") or "").strip() or None,
-                                        provider="render",
-                                        size="1024x1024",
-                                        return_b64=False,
-                                    )
-                                )
-                                media_url = asset.url
-                            except Exception:
-                                media_url = None
-                        elif llm_type == "carousel_post": 
-                            caption = str(out.get("caption") or "").strip() 
-                            content = caption
-                            slides = out.get("slides") or []
-                            try:
-                                if not isinstance(slides, list) or not 2 <= len(slides) <= 10:
-                                    raise ValueError("Carousel requires 2 to 10 slides")
-                                for slide in slides:
-                                    asset = media_engine.generate(MediaGenerateRequest(
-                                        agent_id=agent.id, kind="carousel_slide", title=str(out.get("title") or "Carousel"),
-                                        text=str(slide).strip(), provider="render", size="1024x1024", return_b64=False,
-                                    ))
-                                    if not asset.url:
-                                        raise ValueError("Carousel image was not stored")
-                                    media_urls.append(asset.url)
-                                media_url = media_urls[0]
-                            except Exception:
-                                generation_errors += 1
-                                from backend.topics.service import release_topics
-                                release_topics(db=db, topic_ids=used_topic_ids_claimed, status="new")
-                                continue
-                        else: 
-                            hook = str(out.get("hook") or "").strip() 
-                            insight = str(out.get("insight") or "").strip() 
-                            body = str(out.get("body") or "").strip() 
-                            cta = str(out.get("call_to_action") or "").strip() 
-                            try:
-                                from backend.content_engine.postprocess import collapse_redundant_segments
-
-                                hook, insight, body, cta = collapse_redundant_segments(hook=hook, insight=insight, body=body, cta=cta)
-                            except Exception:
-                                pass
-
-                            content = "\n\n".join([x for x in [hook, insight, body, cta] if x]) 
-     
-                        if llm_type in {"story_image", "meme_post", "quote_image", "carousel_post"} and not media_url:
-                            generation_errors += 1
-                            continue
-
-                    # Occasional LLM hiccup: repeated paragraphs / duplicated blocks.
+                    req = ContentRequest(
+                        agent_id=agent.id,
+                        platform="facebook",
+                        content_type=llm_type,  # type: ignore[arg-type]
+                        spec=ViralPostSpec(
+                            topic=f"[{cat}] {topic}",
+                            tone=[x for x in [agent.tone or "engaging", agent.writing_style or "", "short"] if x],
+                            include_question=(cat == "community"),
+                        ),
+                        max_chars=240 if cat == "story" else 600,
+                    )
                     try:
-                        from backend.content_engine.postprocess import dedupe_repeated_text
-
-                        content = dedupe_repeated_text(content)
+                        res = engine.generate(agent=agent, req=req)
+                        out = res.output or {}
                     except Exception:
-                        pass
-     
-                    # Apply per-agent hashtag rules (permanent + sampled from bank). 
-                    # Stories are image-first; keep their stored text clean (no hashtag spam). 
-                    if llm_type != "story_image": 
-                        try: 
-                            from backend.content_engine.hashtags import apply_hashtag_strategy
-
-                            content = apply_hashtag_strategy(
-                                content=content,
-                                suggested_hashtags=(out.get("hashtags") or []) if isinstance(out, dict) else [],
-                                permanent_hashtags=agent.permanent_hashtags or [],
-                                hashtag_bank=agent.hashtag_bank or [],
-                                hashtags_per_post=agent.hashtags_per_post,
-                                hashtags_strategy=agent.hashtags_strategy,
-                                topic=topic,
-                            )
-                        except Exception:
-                            pass
-
-                    if not str(content or "").strip():
                         generation_errors += 1
                         # Unclaim topic so it can be retried later.
                         try:
@@ -648,106 +551,287 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                             pass
                         continue
 
-                    # Guardrails: block scheduling if content violates rules.
-                    issues = validate_post(text=content, guardrails=agent.guardrails or {})
-                    if issues:
-                        blocked_guardrails += 1
-                        # Unclaim topic so it can be retried with a different draft.
+                    media_url = None
+                    media_urls = []
+
+                    if llm_type == "story_image":
+                        # Stories are image-first; we render a vertical snapshot using the draft text.
+                        story_text = str(out.get("story_text") or "").strip()
+                        if not story_text:
+                            story_text = str(out.get("body") or out.get("caption") or "").strip()
+                        if not story_text:
+                            story_text = str(topic).strip()
+
+                        # Avoid hashtags spam in story snapshots.
+                        story_text = story_text.split("\n\n#")[0].strip()
+
                         try:
-                            from backend.topics.service import release_topics
-
-                            release_topics(db=db, topic_ids=used_topic_ids_claimed or used_topic_ids, status="new")
+                            raw = (agent.name or "agent").strip().lower()
+                            handle = "".join([c for c in raw if c.isalnum() or c == "_"])[:15] or "agent"
+                            asset = media_engine.generate(
+                                MediaGenerateRequest(
+                                    agent_id=agent.id,
+                                    kind="twitter_style",
+                                    text=story_text,
+                                    template=str(getattr(agent, "story_template", "twitter_dark") or "twitter_dark"),
+                                    display_name=agent.name,
+                                    handle=f"@{handle}",
+                                    verified=True,
+                                    provider="render",
+                                    size="1080x1920",
+                                    return_b64=False,
+                                )
+                            )
+                            media_url = asset.url
                         except Exception:
-                            pass
-                        continue
+                            media_url = None
 
-                    # Product rule: feed text posts stay text-only. Image templates are for quote/image posts
-                    # and story snapshots only (see story_image flow above).
+                        # Store minimal content for audit logs; story publishing uses media_url.
+                        content = story_text
 
-                    # Approval gate, ONE rule for every content type
-                    # (text/quote/carousel/story/motion/video):
-                    # per-agent override -> admin global toggle,
-                    # default autonomous OFF. ON -> unapproved draft
-                    # carrying its slot time, waiting for a human
-                    # (counts toward the buffer above, so drafts do
-                    # not pile up); OFF -> scheduled approved,
-                    # publish-due sends it at its slot. Previously
-                    # the text path checked only preview_mode and
-                    # stayed "scheduled" unapproved, so the global
-                    # toggle never held text posts.
-                    approved = not motion_video.approval_required(agent)
-                    final_status = "scheduled" if approved else "draft"
-                    final_template_key = None
-                    final_content_json = None
-                    if mv_outcome is not None:
-                        final_template_key = mv_outcome.template_key
-                        final_content_json = {
-                            "kind": "motion_video",
-                            "family": mv_outcome.family,
-                            "template_key": mv_outcome.template_key,
-                            "topic": topic,
-                            "script": mv_outcome.script_text,
-                            "judge_score": mv_outcome.judge.get("score"),
-                            "judge_passed": mv_outcome.judge.get("passed"),
-                        }
-                    finalized = db.query(Post).filter(
-                        Post.id == reservation_id, Post.post_status == "generating",
-                        Post.generation_key == generation_key, Post.publish_started_at == lease_started,
-                    ).update({
-                        Post.content: content, Post.media_url: media_url,
-                        Post.media_urls: media_urls, Post.content_type: llm_type,
-                        Post.post_status: final_status, Post.publish_started_at: None,
-                        Post.approved: approved,
-                        Post.approved_at: datetime.now(timezone.utc) if approved else None,
-                        Post.template_key: final_template_key,
-                        Post.content_json: final_content_json,
-                    }, synchronize_session=False)
-                    db.commit()
-                    if not finalized:
-                        # A newer tick expired this lease while generation ran.
-                        # Do not overwrite the replacement or reuse its topics.
-                        continue
-                    completed = True
-                    db.expire(reserved)
-                    post = db.get(Post, reservation_id)
-
-                    # Lightweight activity log for visibility in the dashboard.
-                    try:
-                        from backend.models.agent_action_log import AgentActionLog
-
-                        db.add(AgentActionLog(agent_id=agent.id, action_type="schedule_post", target_id=str(post.id)))
-                        db.commit()
-                    except Exception:
-                        db.rollback()
-                        logger.warning("Could not log generation for post %s", reservation_id)
-
-                    # Mark the claimed topic as used after a post is created.
-                    try:
-                        from backend.topics.service import mark_topics_used
-
-                        # Mark all used ids (claimed + reused) as "used"; idempotent and refreshes cache used_at.
-                        mark_topics_used(db=db, topic_ids=used_topic_ids)
-                    except Exception:
-                        db.rollback()
-                        logger.warning("Could not mark topics used for post %s", reservation_id)
-                    created_total += 1
-                    if mv_outcome is not None:
-                        motion_video_created += 1
-                    completed = True
-                except Exception:
-                    generation_errors += 1
-                    logger.exception("Generation failed for agent %s slot %s", agent.id, slot)
-                finally:
-                    if not completed:
-                        db.rollback()
-                        db.query(Post).filter(
-                            Post.id == reservation_id, Post.post_status == "generating",
-                            Post.generation_key == generation_key, Post.publish_started_at == lease_started,
-                        ).update({Post.post_status: "failed", Post.generation_key: None, Post.content: "", Post.error_message: failure_reason or "Content generation did not complete"}, synchronize_session=False)
-                        db.commit()
-                        if used_topic_ids_claimed:
+                    elif llm_type == "meme_post": 
+                        caption = str(out.get("caption") or "").strip() 
+                        content = caption 
+ 
+                        try: 
+                            asset = media_engine.generate( 
+                                MediaGenerateRequest( 
+                                    agent_id=agent.id,
+                                    kind="meme",
+                                    top_text=str(out.get("top_text") or "").strip() or None,
+                                    bottom_text=str(out.get("bottom_text") or "").strip() or None,
+                                    image_prompt=str(out.get("image_prompt") or "").strip() or None,
+                                    text=caption or topic,
+                                    provider="render",
+                                    size="1024x1024",
+                                    return_b64=False,
+                                )
+                            )
+                            media_url = asset.url
+                        except Exception:
+                            media_url = None
+                    elif llm_type == "quote_image": 
+                        caption = str(out.get("caption") or "").strip() 
+                        content = caption 
+                        try: 
+                            asset = media_engine.generate( 
+                                MediaGenerateRequest( 
+                                    agent_id=agent.id,
+                                    kind="quote_image",
+                                    text=str(out.get("quote") or "").strip() or topic,
+                                    attribution=str(out.get("attribution") or "").strip() or None,
+                                    image_prompt=str(out.get("image_prompt") or "").strip() or None,
+                                    provider="render",
+                                    size="1024x1024",
+                                    return_b64=False,
+                                )
+                            )
+                            media_url = asset.url
+                        except Exception:
+                            media_url = None
+                    elif llm_type == "carousel_post": 
+                        caption = str(out.get("caption") or "").strip() 
+                        content = caption
+                        slides = out.get("slides") or []
+                        try:
+                            if not isinstance(slides, list) or not 2 <= len(slides) <= 10:
+                                raise ValueError("Carousel requires 2 to 10 slides")
+                            for slide in slides:
+                                asset = media_engine.generate(MediaGenerateRequest(
+                                    agent_id=agent.id, kind="carousel_slide", title=str(out.get("title") or "Carousel"),
+                                    text=str(slide).strip(), provider="render", size="1024x1024", return_b64=False,
+                                ))
+                                if not asset.url:
+                                    raise ValueError("Carousel image was not stored")
+                                media_urls.append(asset.url)
+                            media_url = media_urls[0]
+                        except Exception:
+                            generation_errors += 1
                             from backend.topics.service import release_topics
                             release_topics(db=db, topic_ids=used_topic_ids_claimed, status="new")
+                            continue
+                    else: 
+                        hook = str(out.get("hook") or "").strip() 
+                        insight = str(out.get("insight") or "").strip() 
+                        body = str(out.get("body") or "").strip() 
+                        cta = str(out.get("call_to_action") or "").strip() 
+                        try:
+                            from backend.content_engine.postprocess import collapse_redundant_segments
+
+                            hook, insight, body, cta = collapse_redundant_segments(hook=hook, insight=insight, body=body, cta=cta)
+                        except Exception:
+                            pass
+
+                        content = "\n\n".join([x for x in [hook, insight, body, cta] if x]) 
+ 
+                    if llm_type in {"story_image", "meme_post", "quote_image", "carousel_post"} and not media_url:
+                        generation_errors += 1
+                        continue
+
+                # Occasional LLM hiccup: repeated paragraphs / duplicated blocks.
+                try:
+                    from backend.content_engine.postprocess import dedupe_repeated_text
+
+                    content = dedupe_repeated_text(content)
+                except Exception:
+                    pass
+ 
+                # Apply per-agent hashtag rules (permanent + sampled from bank). 
+                # Stories are image-first; keep their stored text clean (no hashtag spam). 
+                if llm_type != "story_image": 
+                    try: 
+                        from backend.content_engine.hashtags import apply_hashtag_strategy
+
+                        content = apply_hashtag_strategy(
+                            content=content,
+                            suggested_hashtags=(out.get("hashtags") or []) if isinstance(out, dict) else [],
+                            permanent_hashtags=agent.permanent_hashtags or [],
+                            hashtag_bank=agent.hashtag_bank or [],
+                            hashtags_per_post=agent.hashtags_per_post,
+                            hashtags_strategy=agent.hashtags_strategy,
+                            topic=topic,
+                        )
+                    except Exception:
+                        pass
+
+                if not str(content or "").strip():
+                    generation_errors += 1
+                    # Unclaim topic so it can be retried later.
+                    try:
+                        from backend.topics.service import release_topics
+
+                        release_topics(db=db, topic_ids=used_topic_ids_claimed or used_topic_ids, status="new")
+                    except Exception:
+                        pass
+                    continue
+
+                # Guardrails: block scheduling if content violates rules.
+                issues = validate_post(text=content, guardrails=agent.guardrails or {})
+                if issues:
+                    blocked_guardrails += 1
+                    # Unclaim topic so it can be retried with a different draft.
+                    try:
+                        from backend.topics.service import release_topics
+
+                        release_topics(db=db, topic_ids=used_topic_ids_claimed or used_topic_ids, status="new")
+                    except Exception:
+                        pass
+                    continue
+
+                # Product rule: feed text posts stay text-only. Image templates are for quote/image posts
+                # and story snapshots only (see story_image flow above).
+
+                # Approval gate, ONE rule for every content type
+                # (text/quote/carousel/story/motion/video):
+                # per-agent override -> admin global toggle,
+                # default autonomous OFF. ON -> unapproved draft
+                # carrying its slot time, waiting for a human
+                # (counts toward the buffer above, so drafts do
+                # not pile up); OFF -> scheduled approved,
+                # publish-due sends it at its slot. Previously
+                # the text path checked only preview_mode and
+                # stayed "scheduled" unapproved, so the global
+                # toggle never held text posts.
+                approved = not motion_video.approval_required(agent)
+                final_status = "scheduled" if approved else "draft"
+                final_template_key = None
+                final_content_json = None
+                if mv_outcome is not None:
+                    final_template_key = mv_outcome.template_key
+                    final_content_json = {
+                        "kind": "motion_video",
+                        "family": mv_outcome.family,
+                        "template_key": mv_outcome.template_key,
+                        "topic": topic,
+                        "script": mv_outcome.script_text,
+                        "judge_score": mv_outcome.judge.get("score"),
+                        "judge_passed": mv_outcome.judge.get("passed"),
+                    }
+                finalized = db.query(Post).filter(
+                    Post.id == reservation_id, Post.post_status == "generating",
+                    Post.generation_key == generation_key, Post.publish_started_at == lease_started,
+                ).update({
+                    Post.content: content, Post.media_url: media_url,
+                    Post.media_urls: media_urls, Post.content_type: llm_type,
+                    Post.post_status: final_status, Post.publish_started_at: None,
+                    Post.approved: approved,
+                    Post.approved_at: datetime.now(timezone.utc) if approved else None,
+                    Post.template_key: final_template_key,
+                    Post.content_json: final_content_json,
+                }, synchronize_session=False)
+                db.commit()
+                if not finalized:
+                    # A newer tick expired this lease while generation ran.
+                    # Do not overwrite the replacement or reuse its topics.
+                    continue
+                completed = True
+                db.expire(reserved)
+                post = db.get(Post, reservation_id)
+
+                # Caption A/B auto-apply (wave 8 deferred wiring):
+                # opt-in per agent (caption_ab_auto_apply guardrail,
+                # default OFF). OFF touches nothing — the finalized
+                # post above is byte-identical to before this wiring.
+                # ON rewrites this draft/scheduled post's caption to
+                # the judge+hook winner, audited once (idempotent);
+                # any failure keeps the original caption and never
+                # blocks the slot. story_image is excluded: its
+                # stored text is already rendered into the image, so
+                # rewriting it would diverge from what publishes.
+                if llm_type != "story_image":
+                    from backend.caption_ab import (
+                        maybe_auto_apply_autonomous_caption)
+
+                    caption_ab_result = maybe_auto_apply_autonomous_caption(
+                        db, agent=agent, post=post,
+                        source="autonomous_scheduler",
+                        validate=lambda text: validate_post(
+                            text=text,
+                            guardrails=agent.guardrails or {}))
+                    if caption_ab_result.get("applied"):
+                        content = caption_ab_result["caption"]
+
+                # Lightweight activity log for visibility in the dashboard.
+                try:
+                    from backend.models.agent_action_log import AgentActionLog
+
+                    db.add(AgentActionLog(
+                        agent_id=agent.id, action_type="schedule_post",
+                        target_id=str(post.id),
+                        detail={"actor": f"agent:{agent.id}",
+                                "source": "autonomous_scheduler"}))
+                    db.commit()
+                except Exception:
+                    db.rollback()
+                    logger.warning("Could not log generation for post %s", reservation_id)
+
+                # Mark the claimed topic as used after a post is created.
+                try:
+                    from backend.topics.service import mark_topics_used
+
+                    # Mark all used ids (claimed + reused) as "used"; idempotent and refreshes cache used_at.
+                    mark_topics_used(db=db, topic_ids=used_topic_ids)
+                except Exception:
+                    db.rollback()
+                    logger.warning("Could not mark topics used for post %s", reservation_id)
+                created_total += 1
+                if mv_outcome is not None:
+                    motion_video_created += 1
+                completed = True
+            except Exception:
+                generation_errors += 1
+                logger.exception("Generation failed for agent %s slot %s", agent.id, slot)
+            finally:
+                if not completed:
+                    db.rollback()
+                    db.query(Post).filter(
+                        Post.id == reservation_id, Post.post_status == "generating",
+                        Post.generation_key == generation_key, Post.publish_started_at == lease_started,
+                    ).update({Post.post_status: "failed", Post.generation_key: None, Post.content: "", Post.error_message: failure_reason or "Content generation did not complete"}, synchronize_session=False)
+                    db.commit()
+                    if used_topic_ids_claimed:
+                        from backend.topics.service import release_topics
+                        release_topics(db=db, topic_ids=used_topic_ids_claimed, status="new")
 
         return {
             "created": created_total,
@@ -836,11 +920,26 @@ def analytics_tick(user_id: int | None = None) -> dict:
     - engagement rate + points
     """
     r = run_collector(user_id=user_id)
+    # Wave 5: the collector just synced measured A/B results; apply
+    # any decided winner to agents that opted in (default OFF, see
+    # backend/wave5_features.py). Best-effort and idempotent — a
+    # failure here never fails analytics collection.
+    ab_applied = None
+    try:
+        from backend.wave5_features import apply_decided_ab_winners
+
+        with SessionLocal() as _db:
+            ab_applied = apply_decided_ab_winners(_db, user_id=user_id)
+    except Exception:
+        logger.exception("A/B winner auto-apply sweep failed")
     return {
         "ok": True,
         "pages_sampled": r.pages_sampled,
         "posts_sampled": r.posts_sampled,
         "analytics_rows_written": r.analytics_rows_written,
+        "instagram_posts_sampled": r.instagram_posts_sampled,
+        "instagram_rows_written": r.instagram_rows_written,
+        "ab_winners": ab_applied,
     }
 
 

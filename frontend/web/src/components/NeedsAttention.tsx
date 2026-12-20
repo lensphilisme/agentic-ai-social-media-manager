@@ -15,6 +15,12 @@ type AlertItem = {
   agent_name?: string | null;
 };
 
+type GatewayHealth = {
+  status: "idle" | "waiting" | "stale" | "unknown";
+  message: string;
+  pending: number;
+};
+
 type AiSettings = {
   provider: string;
   saved_key_active: boolean;
@@ -66,10 +72,11 @@ export function NeedsAttention({
   const [checkFailed, setCheckFailed] = useState(false);
 
   const load = useCallback(async () => {
-    const [alerts, notifications, ai] = await Promise.allSettled([
+    const [alerts, notifications, ai, gateway] = await Promise.allSettled([
       apiGetJson<{ items: AlertItem[] }>("/operations/alerts?unacknowledged_only=true&limit=50"),
       fetchNotifications(true, 50),
       apiGetJson<AiSettings>("/account/ai-settings"),
+      apiGetJson<{ health: GatewayHealth }>("/gateway/health"),
     ]);
     if (alerts.status === "rejected" && notifications.status === "rejected") {
       setCheckFailed(true);
@@ -137,6 +144,18 @@ export function NeedsAttention({
         title: "No AI provider is set up",
         detail: "Agents cannot create content until a provider is connected in Account.",
         href: "/account", action: "Set up AI",
+      });
+    }
+    // Generation pickup: only surface it when requests are genuinely
+    // stuck (stale). Unknown/idle/waiting stay on the account page so
+    // the dashboard does not cry wolf; a failed check adds no row
+    // because the alerts check above already reports check failures.
+    if (gateway.status === "fulfilled" && gateway.value.health.status === "stale") {
+      out.push({
+        key: "gateway-stale", tone: "warning",
+        title: "Generation may be paused",
+        detail: gateway.value.health.message,
+        href: "/account", action: "Check generation",
       });
     }
     const quota = notes.filter((n) => n.kind === "quota");

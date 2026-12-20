@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiDeleteJson, apiGetJson, apiPostJson, apiPutJson } from "@/lib/api";
+import { GatewayHealthPanel } from "@/components/GatewayHealth";
 
 type ProviderId = "env" | "muse" | "gemini" | "groq" | "openai" | "anthropic";
 
@@ -48,16 +49,9 @@ const secondary = "min-h-11 rounded-lg border border-stroke-2 px-4 text-foregrou
 const card = "min-w-0 space-y-4 rounded-2xl border border-stroke bg-surface p-4 sm:p-6";
 
 function displayError(error: unknown) {
-  if (error instanceof Error) {
-    const start = error.message.indexOf("{");
-    if (start >= 0) {
-      try {
-        const body: { detail?: unknown } = JSON.parse(error.message.slice(start));
-        if (typeof body.detail === "string") return body.detail;
-      } catch { /* fall through */ }
-    }
-  }
-  return "The request failed. Check your inputs and try again.";
+  // Api helpers throw plain language; show it instead of a generic line.
+  if (error instanceof Error && error.message.trim()) return error.message;
+  return "That could not be completed. Check your inputs and try again.";
 }
 
 export function AiSettingsPanel() {
@@ -251,6 +245,7 @@ export function AiSettingsPanel() {
           </button>
         )}
       </div>
+      <GatewayHealthPanel />
       <p className="text-sm text-muted">
         Test connection checks the key with the provider without generating anything.
         {apiKey.trim() ? " It will test the key you just pasted, even before saving." : ""}

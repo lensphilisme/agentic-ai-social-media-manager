@@ -11,6 +11,7 @@ import {
   legacySelectionFromMix,
   useTemplateCatalog,
 } from "@/components/TemplatePicker";
+import { HookLibrary } from "@/components/HookLibrary";
 import { TopBar } from "@/components/TopBar";
 import { WizardNav, WizardProgress, type WizardStepDef } from "@/components/Wizard";
 import { apiGetJson, apiPostJson } from "@/lib/api";
@@ -93,6 +94,7 @@ export default function NewAgentPage() {
   const [pinEnabled, setPinEnabled] = useState(false);
   const [pinMinLikeCount, setPinMinLikeCount] = useState<number>(3);
   const [previewMode, setPreviewMode] = useState(false); // one default: autonomous (approval not required)
+  const [captionAutoApply, setCaptionAutoApply] = useState(false); // wave 7 opt-in, default OFF
   const [forbiddenWords, setForbiddenWords] = useState("");
   const [allowDomains, setAllowDomains] = useState("");
   const [rssUrl, setRssUrl] = useState("");
@@ -133,7 +135,12 @@ export default function NewAgentPage() {
   const [errField, setErrField] = useState<"name" | "page" | "mix" | null>(null);
   const errRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (err) errRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (!err) return;
+    errRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    // Move focus to the error summary: role="alert" announces it, but
+    // focus staying on Next leaves keyboard/SR users hunting for the
+    // invalid field. Tab from the summary reaches the step fields.
+    errRef.current?.focus({ preventScroll: true });
   }, [err]);
 
   // Wizard state lives here in the parent, so Back never loses typed input.
@@ -187,6 +194,7 @@ export default function NewAgentPage() {
 
     const g = (agent.guardrails || {}) as Record<string, unknown>;
     setPreviewMode(Boolean((g as { preview_mode?: unknown }).preview_mode ?? false));
+    setCaptionAutoApply((g as { caption_ab_auto_apply?: unknown }).caption_ab_auto_apply === true);
     const forbidden = (g as { forbidden_words?: unknown }).forbidden_words;
     const allow = (g as { allow_domains?: unknown }).allow_domains;
     setForbiddenWords(Array.isArray(forbidden) ? forbidden.map((x) => String(x)).join(", ") : "");
@@ -353,6 +361,7 @@ export default function NewAgentPage() {
         pin_top_n: 1,
         guardrails: {
           preview_mode: previewMode,
+          caption_ab_auto_apply: captionAutoApply,
           forbidden_words: forbiddenWords
             .split(",")
             .map((s) => s.trim())
@@ -451,7 +460,7 @@ export default function NewAgentPage() {
       <div className="mx-auto w-full max-w-5xl space-y-5">
         <WizardProgress steps={STEPS} current={step} furthest={furthest} onStep={goTo} />
         {err ? (
-          <div ref={errRef} role="alert" className="scroll-mt-24 rounded-xl border border-rose-400/40 bg-rose-400/10 px-3 py-2 text-sm text-danger">
+          <div ref={errRef} id="agent-wizard-error" role="alert" tabIndex={-1} className="scroll-mt-24 rounded-xl border border-rose-400/40 bg-rose-400/10 px-3 py-2 text-sm text-danger">
             {err}
           </div>
         ) : null}
@@ -489,6 +498,7 @@ export default function NewAgentPage() {
               <input
                 value={name}
                 aria-invalid={errField === "name" || undefined}
+                aria-describedby={errField === "name" ? "agent-wizard-error" : undefined}
                 onChange={(e) => { setName(e.target.value); if (errField === "name") { setErrField(null); setErr(null); } }}
                 className={`mt-1 w-full rounded-xl border bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2 ${errField === "name" ? "border-rose-400/70 ring-2 ring-rose-400/30" : "border-stroke"}`}
               />
@@ -512,6 +522,7 @@ export default function NewAgentPage() {
                     pages={pages}
                     selected={selectedPageIds}
                     invalid={errField === "page"}
+                    describedBy="agent-wizard-error"
                     onChange={(next) => {
                       setSelectedPageIds(next);
                       if (errField === "page" && next.length) { setErrField(null); setErr(null); }
@@ -571,18 +582,25 @@ export default function NewAgentPage() {
               />
             </label>
 
+            <HookLibrary
+              currentText={instructions}
+              target="instructions"
+              onApplied={(next) => setInstructions(next)}
+            />
+
             {/* Notes are read-only callouts, not fields: accent rule +
                 tint, no input-style box. */}
             <div className="space-y-2 border-l-2 border-emerald-400/50 bg-emerald-400/5 px-4 py-3">
               <div className="text-xs font-medium text-success">Notes</div>
               <p className="text-sm text-foreground/75">
-                Agents run concurrently via the orchestrator when enabled. Each
-                agent manages its own content generation, posting, comment
-                pipeline, and analytics review.
+                Enabled agents run side by side on their own. Each one writes
+                its posts, publishes on schedule, watches comments, and
+                reviews its numbers.
               </p>
               <p className="text-sm text-foreground/75">
-                Auto Reply toggle controls whether the comment pipeline publishes
-                replies. Comments are still fetched and classified for visibility.
+                The Auto Reply switch controls whether replies are sent for you.
+                Comments are still collected either way, so you can read
+                and answer them yourself.
               </p>
             </div>
           </div>
@@ -865,6 +883,15 @@ export default function NewAgentPage() {
                   onChange={(e) => setPreviewMode(e.target.checked)}
                 />
                 Preview mode (requires approval before posting)
+              </label>
+              <label className="mt-3 flex items-center gap-2 text-xs text-muted">
+                <input
+                  type="checkbox"
+                  checked={captionAutoApply}
+                  onChange={(e) => setCaptionAutoApply(e.target.checked)}
+                />
+                Caption A/B auto-apply: let the winning opening line replace captions automatically
+                (opt-in, off by default; every decision is audited)
               </label>
               <label className="mt-3 block text-xs text-muted">
                 Max replies per hour

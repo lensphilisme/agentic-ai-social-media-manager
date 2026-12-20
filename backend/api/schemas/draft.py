@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
 
-from backend.validation import validate_scheduled_time
+from backend.validation import StrictBaseModel, validate_scheduled_time
 
 
-class DraftGenerateRequest(BaseModel):
+class DraftGenerateRequest(StrictBaseModel):
     agent_id: int
     topic: str
     content_type: str = Field(default="text_post", description="text_post|meme_post|quote_image|carousel_post|reel_script")
@@ -15,7 +15,7 @@ class DraftGenerateRequest(BaseModel):
     max_chars: int | None = 600
 
 
-class DraftVariantResponse(BaseModel):
+class DraftVariantResponse(StrictBaseModel):
     id: int
     variant_index: int
     content: str
@@ -24,7 +24,7 @@ class DraftVariantResponse(BaseModel):
     created_at: datetime
 
 
-class DraftResponse(BaseModel):
+class DraftResponse(StrictBaseModel):
     id: int
     agent_id: int
     page_id: int
@@ -36,7 +36,7 @@ class DraftResponse(BaseModel):
     variants: list[DraftVariantResponse]
 
 
-class DraftApproveRequest(BaseModel):
+class DraftApproveRequest(StrictBaseModel):
     variant_id: int
     scheduled_time: datetime | None = None
     publish_now: bool = False

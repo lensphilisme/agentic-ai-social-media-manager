@@ -16,9 +16,12 @@ Rules enforced here (not duplicated in the routes):
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.content_engine.engine import ContentGenerationEngine
@@ -124,11 +127,18 @@ def create_posts_for_pages(
     publish_now: bool = False,
     content_json: dict | None = None,
     story_share: bool | None = None,
+    idempotency_key: str | None = None,
 ) -> list[Post]:
     """Create one Post per page via the existing Post/scheduler mechanism.
 
     Guardrails (the shared safety check, same as POST /posts) still apply
     to manual text; the judge does NOT — callers decide that upstream.
+
+    ``idempotency_key`` (optional, caller-generated per submit): a repeat
+    call with the same key + same payload returns the original posts
+    instead of creating duplicates that would each publish (double-click,
+    client retry after a timeout). Same key + different payload is a 409.
+    Without a key behaviour is unchanged: identical reposts stay allowed.
     """
     text = (content or "").strip()
     if not text:
@@ -145,9 +155,35 @@ def create_posts_for_pages(
         raise HTTPException(status_code=400, detail="Choose either publish now or a scheduled time, not both")
 
     approved = bool(publish_now or scheduled_time is not None)
+    request_keys: dict[int, str] = {}
+    fingerprint = None
+    if idempotency_key:
+        fingerprint = hashlib.sha256(json.dumps({
+            "agent_id": agent.id, "page_ids": [int(pg.id) for pg in pages],
+            "content": text, "content_type": content_type,
+            "media_url": media_url, "media_urls": list(media_urls or []),
+            "scheduled_time": scheduled_time.isoformat() if scheduled_time else None,
+            "publish_now": publish_now, "story_share": story_share,
+            "content_json": content_json,
+        }, sort_keys=True, default=str).encode()).hexdigest()
+        for page in pages:
+            request_keys[int(page.id)] = f"{agent.user_id}:{idempotency_key}:{int(page.id)}"
+        existing = db.query(Post).filter(
+            Post.request_key.in_(list(request_keys.values()))).all()
+        if existing:
+            if len(existing) != len(request_keys) or any(
+                    e.request_fingerprint != fingerprint for e in existing):
+                raise HTTPException(status_code=409, detail=(
+                    "Idempotency key was already used for different content"))
+            by_page = {e.page_id: e for e in existing}
+            # Already created (and dispatched if publish_now): return as-is,
+            # never dispatch again -- the publish CAS is the second guard.
+            return [by_page[int(pg.id)] for pg in pages]
     created: list[Post] = []
     for page in pages:
         post = Post(
+            request_key=request_keys.get(int(page.id)),
+            request_fingerprint=fingerprint if idempotency_key else None,
             agent_id=agent.id,
             page_id=int(page.id),
             content=text,
@@ -163,7 +199,21 @@ def create_posts_for_pages(
         )
         db.add(post)
         created.append(post)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Concurrent duplicate submit won the unique request_key race.
+        db.rollback()
+        if not idempotency_key:
+            raise
+        existing = db.query(Post).filter(
+            Post.request_key.in_(list(request_keys.values()))).all()
+        if len(existing) == len(request_keys) and all(
+                e.request_fingerprint == fingerprint for e in existing):
+            by_page = {e.page_id: e for e in existing}
+            return [by_page[int(pg.id)] for pg in pages]
+        raise HTTPException(status_code=409, detail=(
+            "Idempotency key was already used for different content")) from None
     for post in created:
         db.refresh(post)
     if publish_now:

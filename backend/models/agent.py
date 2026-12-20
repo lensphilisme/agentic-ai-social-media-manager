@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.models.base import Base
@@ -10,6 +10,7 @@ from backend.models.base import Base
 
 class Agent(Base):
     __tablename__ = "agents"
+    __table_args__ = (Index("idx_agents_user_status", "user_id", "status"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True, nullable=False)
@@ -80,6 +81,15 @@ class Agent(Base):
     engagement_style: Mapped[str] = mapped_column(String(255), default="", nullable=False)
 
     auto_reply_enabled: Mapped[bool] = mapped_column(default=True, nullable=False)
+    # Caption/post language for this influencer (en|es|ht|...). A Page-level
+    # override (pages.caption_language) wins when set. See
+    # backend/content_engine/language.py.
+    caption_language: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
+    # Comment-to-DM keyword automation. Default OFF, separate from
+    # auto_reply_enabled: sending DMs needs messaging permissions the
+    # Facebook Login scopes do not include today, so this also stays
+    # capability-gated (backend/engagement/dm_automation.py).
+    dm_automation_enabled: Mapped[bool] = mapped_column(default=False, nullable=False)
     # Wave 3B auto-reply rules (categories/keywords/min_confidence/
     # quiet_hours/max_per_hour). {} = rules OFF (the default): auto-send
     # needs auto_reply_enabled AND rules.enabled. See

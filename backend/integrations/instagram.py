@@ -250,15 +250,35 @@ class InstagramClient:
                     timeout=180, allow_redirects=False,
                 )
                 video_id = require_object_id(decode_result(resp.json()))
-                meta = self._get(
-                    f"{_graph_base()}/{video_id}",
-                    params={"fields": "source", "access_token": self._token},
-                    timeout=30, allow_redirects=False,
-                )
-                source = (meta.json() or {}).get("source")
+                # The source URL exists before transcoding finishes;
+                # handing Instagram a not-yet-processed video gets
+                # container ERROR 2207076 (media download failed).
+                # Poll until the FB video reports ready, then take
+                # its CDN source.
+                source = None
+                for _attempt in range(30):
+                    meta = self._get(
+                        f"{_graph_base()}/{video_id}",
+                        params={"fields": "source,status",
+                                "access_token": self._token},
+                        timeout=30, allow_redirects=False,
+                    )
+                    body = meta.json() or {}
+                    source = body.get("source")
+                    status = body.get("status") or {}
+                    video_status = (status.get("video_status")
+                                    if isinstance(status, dict) else None)
+                    if source and video_status in (None, "ready"):
+                        break
+                    if video_status == "error":
+                        raise InstagramPublishError(
+                            "Facebook could not process the video for Instagram")
+                    source = None
+                    self._sleep(2.0)
                 if source:
                     return str(source)
-                raise InstagramPublishError("unpublished FB video returned no source URL")
+                raise InstagramPublishError(
+                    "unpublished FB video not ready / no source URL")
             except Exception as exc:
                 import logging
 
@@ -269,6 +289,32 @@ class InstagramClient:
 
             signed = signed_media_url(url)
             if signed:
+                # Pre-warm + verify exactly as Meta's fetcher will:
+                # a Range probe wakes a spun-down free-tier backend
+                # (cold start alone can exceed Meta's fetch timeout
+                # -> 2207076) and proves 206/content-type before the
+                # container is created. Log host+status, never the sig.
+                import logging as _logging
+                _log = _logging.getLogger(__name__)
+                try:
+                    probe = requests.get(
+                        signed, headers={"Range": "bytes=0-1023"},
+                        timeout=90, allow_redirects=False)
+                    _log.warning(
+                        "IG video signed-URL probe host=%s status=%s "
+                        "content-type=%s content-range=%s",
+                        urlsplit(signed).netloc, probe.status_code,
+                        probe.headers.get("content-type"),
+                        probe.headers.get("content-range"))
+                    if probe.status_code not in (200, 206):
+                        raise InstagramPublishError(
+                            "Signed media URL probe failed "
+                            f"(HTTP {probe.status_code}) — Instagram "
+                            "cannot download this video yet; retry")
+                except InstagramPublishError:
+                    raise
+                except Exception as exc:
+                    _log.warning("IG video signed-URL probe error: %s", exc)
                 return signed
             raise InstagramPublishError(
                 "Instagram cannot fetch this video yet: set PUBLIC_BASE_URL to the "

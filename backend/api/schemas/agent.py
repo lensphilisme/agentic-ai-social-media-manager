@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import math
-from datetime import time
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from pydantic import BaseModel, Field, model_validator
+
+from pydantic import Field, model_validator
+from backend.validation import StrictBaseModel, validate_posting_schedule
 
 
-class _AgentInput(BaseModel):
+class _AgentInput(StrictBaseModel):
     @model_validator(mode="before")
     @classmethod
     def validate_configuration(cls, values):
@@ -28,9 +28,16 @@ class _AgentInput(BaseModel):
                     raise ValueError(f"{field} must be between {low} and {high}")
         if "name" in values and (not str(values["name"]).strip() or len(str(values["name"])) > 255):
             raise ValueError("Agent name must contain 1 to 255 characters")
-        if "status" in values and values["status"] not in {"active", "paused", "inactive"}:
+        if "caption_language" in values:
+            from backend.content_engine.language import validate_language
+            values["caption_language"] = validate_language(values["caption_language"])
+        # isinstance guards: unhashable values ([], {}) used to raise
+        # TypeError out of the set-membership check -> bare 500.
+        if "status" in values and (not isinstance(values["status"], str)
+                                   or values["status"] not in {"active", "paused", "inactive"}):
             raise ValueError("status must be active, paused, or inactive")
-        if "story_template" in values and values["story_template"] not in {"twitter_light", "twitter_dark", "text_only", "story_9_16", "story_headline"}:
+        if "story_template" in values and (not isinstance(values["story_template"], str)
+                                           or values["story_template"] not in {"twitter_light", "twitter_dark", "text_only", "story_9_16", "story_headline"}):
             raise ValueError("Invalid story template")
         for field in ("content_mix", "content_types", "template_mix", "quote_template_mix"):
             mix = values.get(field)
@@ -39,42 +46,20 @@ class _AgentInput(BaseModel):
             if not isinstance(mix, dict) or len(mix) > 50:
                 raise ValueError(f"{field} must be a weight mapping with at most 50 entries")
             for weight in mix.values():
-                if not isinstance(weight, (int, float)) or not math.isfinite(weight) or not 0 <= weight <= 100000:
+                # bool is an int subclass: {"memes": true} is not weight 1.
+                if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not math.isfinite(weight) or not 0 <= weight <= 100000:
                     raise ValueError(f"{field} weights must be finite nonnegative numbers")
-        schedule = values.get("posting_schedule", {})
-        if not isinstance(schedule, dict):
-            raise ValueError("posting_schedule must be an object")
-        if schedule:
-            if schedule.get("type", "frequency") not in {"custom", "frequency", "auto"}:
-                raise ValueError("Invalid schedule type")
-            try:
-                ZoneInfo(str(schedule.get("timezone", "UTC")))
-            except (ZoneInfoNotFoundError, ValueError):
-                raise ValueError("Invalid schedule timezone")
-            if schedule.get("type") == "custom":
-                times = schedule.get("times")
-                if not isinstance(times, list) or not 1 <= len(times) <= 48:
-                    raise ValueError("Custom schedules need 1 to 48 times")
-                for raw in times:
-                    try:
-                        if not isinstance(raw, str) or len(raw) != 5 or raw[2] != ":":
-                            raise ValueError()
-                        time(hour=int(raw[:2]), minute=int(raw[3:]))
-                    except (ValueError, TypeError):
-                        raise ValueError("Schedule times must use HH:MM")
-                if len(set(times)) != len(times):
-                    raise ValueError("Schedule times must be unique")
-            elif "posts_per_day" in schedule:
-                n = schedule["posts_per_day"]
-                if not isinstance(n, int) or not 1 <= n <= 48:
-                    raise ValueError("posts_per_day must be between 1 and 48")
+        validate_posting_schedule(values.get("posting_schedule", {}))
         guardrails = values.get("guardrails", {})
         if not isinstance(guardrails, dict):
             raise ValueError("guardrails must be an object")
-        if "instagram_crosspost" in guardrails and not isinstance(guardrails["instagram_crosspost"], bool):
-            raise ValueError("instagram_crosspost must be a boolean")
-        if "preview_mode" in guardrails and not isinstance(guardrails["preview_mode"], bool):
-            raise ValueError("preview_mode must be a boolean")
+        # Known boolean guardrails: 0/1 is not a boolean here (readers
+        # check `is True` / isinstance bool, so 1 silently did nothing).
+        for key in ("instagram_crosspost", "preview_mode",
+                    "caption_ab_auto_apply", "require_human_approval",
+                    "ab_auto_apply", "ab_auto_apply_opt_out"):
+            if key in guardrails and not isinstance(guardrails[key], bool):
+                raise ValueError(f"{key} must be a boolean")
         if "page_ids" in values:
             page_ids = values["page_ids"]
             if (
@@ -117,11 +102,13 @@ class AgentCreateRequest(_AgentInput):
     content_mix: dict = Field(default_factory=dict)
     posting_schedule: dict = Field(default_factory=dict)
     hashtags_strategy: str = ""
-    permanent_hashtags: list[str] = Field(default_factory=list, description="Hashtags appended to every post")
-    hashtag_bank: list[str] = Field(default_factory=list, description="Hashtag group/bank to sample from per post")
+    permanent_hashtags: list[str] = Field(default_factory=list, max_length=30, description="Hashtags appended to every post")
+    hashtag_bank: list[str] = Field(default_factory=list, max_length=200, description="Hashtag group/bank to sample from per post")
     hashtags_per_post: int = Field(default=4, description="How many non-permanent hashtags to include per post")
     engagement_style: str = ""
     auto_reply_enabled: bool = True
+    caption_language: str = "en"
+    dm_automation_enabled: bool = False
     max_replies_per_hour: int = 15
 
     autolike_enabled: bool = True
@@ -132,7 +119,7 @@ class AgentCreateRequest(_AgentInput):
     pin_min_like_count: int = 3
     pin_top_n: int = 1
     guardrails: dict = Field(default_factory=dict)
-    preferred_templates: list[str] = Field(default_factory=list, description="Picker-selected template ids across all families (quote/carousel/video/motion/story)")
+    preferred_templates: list[str] = Field(default_factory=list, max_length=100, description="Picker-selected template ids across all families (quote/carousel/video/motion/story)")
     template_mix: dict = Field(default_factory=dict, description="Weighted template mix for text posts")
     quote_template_mix: dict = Field(default_factory=dict, description="Weighted template mix for quote images")
     story_enabled: bool = Field(default=False, description="If true, this agent can publish Facebook Page Stories (photo stories).")
@@ -146,7 +133,7 @@ class AgentCreateRequest(_AgentInput):
     status: str = "paused"
 
 
-class AgentResponse(BaseModel):
+class AgentResponse(StrictBaseModel):
     id: int
     user_id: int
     page_id: int
@@ -167,6 +154,8 @@ class AgentResponse(BaseModel):
     hashtags_per_post: int
     engagement_style: str
     auto_reply_enabled: bool
+    caption_language: str = "en"
+    dm_automation_enabled: bool = False
     max_replies_per_hour: int
     autolike_enabled: bool
     like_comments_enabled: bool
@@ -190,7 +179,7 @@ class AgentResponse(BaseModel):
 
 class AgentUpdateRequest(_AgentInput):
     # Replace the agent's selected Pages (first = primary). Omit to keep.
-    page_ids: list[int] | None = None
+    page_ids: list[int] | None = Field(default=None, max_length=50)
     name: str | None = None
     description: str | None = None
     niche: str | None = None
@@ -202,11 +191,13 @@ class AgentUpdateRequest(_AgentInput):
     content_mix: dict | None = None
     posting_schedule: dict | None = None
     hashtags_strategy: str | None = None
-    permanent_hashtags: list[str] | None = None
-    hashtag_bank: list[str] | None = None
+    permanent_hashtags: list[str] | None = Field(default=None, max_length=30)
+    hashtag_bank: list[str] | None = Field(default=None, max_length=200)
     hashtags_per_post: int | None = None
     engagement_style: str | None = None
     auto_reply_enabled: bool | None = None
+    caption_language: str | None = None
+    dm_automation_enabled: bool | None = None
     max_replies_per_hour: int | None = None
     autolike_enabled: bool | None = None
     like_comments_enabled: bool | None = None
@@ -215,7 +206,7 @@ class AgentUpdateRequest(_AgentInput):
     pin_min_like_count: int | None = None
     pin_top_n: int | None = None
     guardrails: dict | None = None
-    preferred_templates: list[str] | None = None
+    preferred_templates: list[str] | None = Field(default=None, max_length=100)
     template_mix: dict | None = None
     quote_template_mix: dict | None = None
     story_enabled: bool | None = None

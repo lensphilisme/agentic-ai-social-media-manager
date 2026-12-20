@@ -10,7 +10,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 from sqlalchemy.orm import Session
 
 from backend.agent_health import agent_health
@@ -20,6 +21,7 @@ from backend.global_search import global_search
 from backend.models.agent import Agent
 from backend.models.post import Post
 from backend.security.auth import require_user
+from backend.security.roles import effective_owner_id
 
 search_router = APIRouter()
 health_router = APIRouter()
@@ -31,17 +33,19 @@ def search(request: Request, q: str = Query("", max_length=120),
            limit_per_group: int = Query(6, ge=1, le=20),
            db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    return global_search(db, user_id=user.id, query=q,
+    owner_id = effective_owner_id(request, user.id)
+    return global_search(db, user_id=owner_id, query=q,
                          limit_per_group=limit_per_group)
 
 
 @health_router.get("")
 def health(request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    return agent_health(db, user_id=user.id)
+    owner_id = effective_owner_id(request, user.id)
+    return agent_health(db, user_id=owner_id)
 
 
-class EvergreenUpdateRequest(BaseModel):
+class EvergreenUpdateRequest(StrictBaseModel):
     evergreen: bool
     cooldown_days: int = Field(default=30, ge=1, le=365)
     max_recycles: int = Field(default=6, ge=0, le=100)
@@ -76,11 +80,12 @@ def _evergreen_item(post: Post, agent_name: str, now: datetime) -> dict:
 def list_evergreen(request: Request, db: Session = Depends(get_db)) -> dict:
     """Evergreen posts + recent published candidates to mark."""
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     now = datetime.now(timezone.utc)
     base = (
         db.query(Post, Agent.name)
         .join(Agent, Agent.id == Post.agent_id)
-        .filter(Agent.user_id == user.id, Post.post_status == "published")
+        .filter(Agent.user_id == owner_id, Post.post_status == "published")
     )
     marked = (base.filter(Post.evergreen.is_(True))
               .order_by(Post.id.desc()).limit(100).all())
@@ -117,10 +122,11 @@ def list_evergreen(request: Request, db: Session = Depends(get_db)) -> dict:
 def update_evergreen(post_id: int, payload: EvergreenUpdateRequest,
                      request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     row = (
         db.query(Post, Agent.name)
         .join(Agent, Agent.id == Post.agent_id)
-        .filter(Post.id == post_id, Agent.user_id == user.id)
+        .filter(Post.id == post_id, Agent.user_id == owner_id)
         .first()
     )
     if row is None:
@@ -148,4 +154,5 @@ def run_evergreen(request: Request, db: Session = Depends(get_db)) -> dict:
     The scheduler tick does this automatically; this is the manual
     one-click equivalent (same dedupe/cap/cooldown rules)."""
     user = require_user(request)
-    return recycle_due_evergreen(db, user_id=user.id)
+    owner_id = effective_owner_id(request, user.id)
+    return recycle_due_evergreen(db, user_id=owner_id)

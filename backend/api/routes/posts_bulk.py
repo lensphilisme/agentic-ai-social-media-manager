@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -33,7 +33,8 @@ from backend.models.comment import Comment
 from backend.models.page import Page
 from backend.models.post import Post
 from backend.security.auth import require_user
-from backend.validation import validate_scheduled_time
+from backend.security.roles import effective_owner_id
+from backend.validation import StrictBaseModel, validate_scheduled_time
 
 router = APIRouter()
 
@@ -43,7 +44,7 @@ SCHEDULABLE = {"draft", "scheduled", "failed", "canceled"}
 DELETABLE = {"draft", "scheduled", "canceled", "failed"}
 
 
-class BulkRequest(BaseModel):
+class BulkRequest(StrictBaseModel):
     action: Literal["approve", "schedule", "delete"]
     ids: list[int] = Field(min_length=1, max_length=MAX_BULK_IDS)
     scheduled_time: datetime | None = None
@@ -65,15 +66,22 @@ def _apply(db: Session, user_id: int, payload: BulkRequest,
     if post is None:
         return {"id": post_id, "ok": False, "error": "Post not found"}
     status = post.post_status
+    revision = post.revision or 1
     now = datetime.now(timezone.utc)
+    values: dict = {}
 
     if payload.action == "approve":
         if status not in APPROVABLE:
             return {"id": post_id, "ok": False,
                     "error": f"Cannot approve a post in status {status}"}
         _validate_content(post, db)
-        post.approved = True
-        post.approved_at = now
+        values = {"approved": True, "approved_at": now}
+        if status == "draft" and post.scheduled_time is not None:
+            # Approval-waiting scheduler drafts carry their slot time;
+            # approving must move them into the scheduled queue or
+            # publish-due (scheduled+approved only) never sends them.
+            # (Same transition as single-post approve in posts.py.)
+            values["post_status"] = "scheduled"
     elif payload.action == "schedule":
         if status not in SCHEDULABLE:
             return {"id": post_id, "ok": False,
@@ -82,11 +90,8 @@ def _apply(db: Session, user_id: int, payload: BulkRequest,
         # Shared past-time policy (same validator as create/update).
         when = validate_scheduled_time(when)
         _validate_content(post, db)
-        post.scheduled_time = when
-        post.post_status = "scheduled"
-        post.approved = True
-        post.approved_at = now
-        post.error_message = None
+        values = {"scheduled_time": when, "post_status": "scheduled",
+                  "approved": True, "approved_at": now, "error_message": None}
     else:  # delete
         if status not in DELETABLE:
             return {"id": post_id, "ok": False,
@@ -98,12 +103,38 @@ def _apply(db: Session, user_id: int, payload: BulkRequest,
         if history:
             return {"id": post_id, "ok": False,
                     "error": "Post has comments or analytics history; cancel it instead of deleting"}
-        db.delete(post)
+        # CAS delete: only while still in the observed deletable state,
+        # so a post claimed for publishing between read and delete is
+        # never removed mid-send.
+        deleted = (
+            db.query(Post)
+            .filter(Post.id == post_id, Post.post_status == status,
+                    Post.revision == revision)
+            .delete(synchronize_session=False)
+        )
+        if not deleted:
+            db.rollback()
+            return {"id": post_id, "ok": False,
+                    "error": "Post changed while deleting; refresh before retrying"}
         db.commit()
         return {"id": post_id, "ok": True, "post_status": "deleted"}
 
-    post.revision = (post.revision or 1) + 1
+    # CAS update guarded on the observed status+revision (same pattern
+    # as posts._commit_edit): a concurrent publish claim or edit wins,
+    # this item reports the conflict instead of overwriting it.
+    values["revision"] = revision + 1
+    changed = (
+        db.query(Post)
+        .filter(Post.id == post_id, Post.post_status == status,
+                Post.revision == revision)
+        .update(values, synchronize_session=False)
+    )
+    if not changed:
+        db.rollback()
+        return {"id": post_id, "ok": False,
+                "error": "Post changed while updating; refresh before retrying"}
     db.commit()
+    db.expire(post)
     db.refresh(post)
     return {
         "id": post_id, "ok": True, "post_status": post.post_status,
@@ -116,6 +147,7 @@ def _apply(db: Session, user_id: int, payload: BulkRequest,
 def bulk_posts(payload: BulkRequest, request: Request,
                db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     if any(not isinstance(i, int) or isinstance(i, bool) or i <= 0 for i in payload.ids):
         raise HTTPException(422, "Post ids must be positive integers")
     if payload.action == "schedule":
@@ -130,7 +162,7 @@ def bulk_posts(payload: BulkRequest, request: Request,
     results = []
     for index, post_id in enumerate(ids):
         try:
-            results.append(_apply(db, user.id, payload, post_id, index))
+            results.append(_apply(db, owner_id, payload, post_id, index))
         except HTTPException as exc:
             db.rollback()
             detail = exc.detail

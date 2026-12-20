@@ -7,24 +7,37 @@ Phase 2 additions are: ``niche``, Eliza-style ``persona`` JSON,
 """
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import Field, model_validator
+from backend.validation import StrictBaseModel, validate_posting_schedule
 
 
-class PageRef(BaseModel):
+class PageRef(StrictBaseModel):
     id: int
     platform: str
     page_name: str | None = None
     page_id: str | None = None
 
 
-class InfluencerCreateRequest(BaseModel):
+class _ScheduleChecked(StrictBaseModel):
+    """posting_schedule gets the agent schema's policy (wave 12):
+    previously stored raw, so {"posts_per_day": true} meant 1/day."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _check_schedule(cls, values):
+        if isinstance(values, dict) and "posting_schedule" in values:
+            validate_posting_schedule(values["posting_schedule"])
+        return values
+
+
+class InfluencerCreateRequest(_ScheduleChecked):
     user_id: int
     name: str = Field(..., min_length=1, max_length=255)
     description: str = ""
     niche: str = ""
     persona: dict = Field(default_factory=dict)
-    page_ids: list[int] = Field(..., min_length=1)
-    preferred_templates: list[str] = Field(default_factory=list)
+    page_ids: list[int] = Field(..., min_length=1, max_length=100)
+    preferred_templates: list[str] = Field(default_factory=list, max_length=100)
     template_colors: dict = Field(default_factory=dict)
     # Caption style editor — per-template overrides, keyed by video-template
     # key (+ optional "default"); empty = AI/template defaults.
@@ -41,13 +54,23 @@ class InfluencerCreateRequest(BaseModel):
     instagram_crosspost_enabled: bool = True
 
 
-class InfluencerUpdateRequest(BaseModel):
+class InfluencerUpdateRequest(_ScheduleChecked):
+    # Wave 10 fuzz: explicit nulls used to be setattr onto NOT NULL
+    # agent columns and 500 on commit. Omit a field to leave it
+    # unchanged (same rule as AgentUpdateRequest).
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_nulls(cls, values):
+        if isinstance(values, dict) and any(v is None for v in values.values()):
+            raise ValueError("Influencer fields cannot be null; omit unchanged fields")
+        return values
+
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
     niche: str | None = None
     persona: dict | None = None
-    page_ids: list[int] | None = Field(default=None, min_length=1)
-    preferred_templates: list[str] | None = None
+    page_ids: list[int] | None = Field(default=None, min_length=1, max_length=100)
+    preferred_templates: list[str] | None = Field(default=None, max_length=100)
     template_colors: dict | None = None
     caption_styles: dict | None = None
     watermark_enabled: bool | None = None
@@ -57,33 +80,33 @@ class InfluencerUpdateRequest(BaseModel):
     personality: str | None = None
     tone: str | None = None
     writing_style: str | None = None
-    posting_frequency: int | None = None
+    posting_frequency: int | None = Field(default=None, ge=1, le=48)
     posting_schedule: dict | None = None
     status: str | None = None
     instagram_crosspost_enabled: bool | None = None
 
 
-class PageSelectionRequest(BaseModel):
-    page_ids: list[int] = Field(..., min_length=1)
+class PageSelectionRequest(StrictBaseModel):
+    page_ids: list[int] = Field(..., min_length=1, max_length=100)
 
 
-class TemplatesRequest(BaseModel):
-    preferred_templates: list[str] = Field(default_factory=list)
+class TemplatesRequest(StrictBaseModel):
+    preferred_templates: list[str] = Field(default_factory=list, max_length=100)
 
 
-class ScheduleRequest(BaseModel):
+class ScheduleRequest(_ScheduleChecked):
     posting_frequency: int | None = Field(default=None, ge=1, le=48)
     posting_schedule: dict | None = None
 
 
-class ScreenshotRequest(BaseModel):
+class ScreenshotRequest(StrictBaseModel):
     url: str = Field(..., min_length=1)
     caption: str = Field(..., min_length=1)
     # Author handle, only needed when it cannot be derived from the URL.
     handle: str | None = None
 
 
-class InfluencerResponse(BaseModel):
+class InfluencerResponse(StrictBaseModel):
     id: int
     user_id: int
     page_id: int

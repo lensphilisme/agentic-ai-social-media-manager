@@ -11,6 +11,9 @@ from backend.media_engine.providers.render_common import (
     _bundled_font_bold,
     _wrap_text,
     strip_unsupported_glyphs,
+    draw_text_mixed,
+    text_bbox_mixed,
+    text_length_mixed,
 )
 
 # tpl -> (font_key, bold, fill, align, y_start_frac, start_size, width_frac, upper)
@@ -33,7 +36,7 @@ def _fit(draw, text, font_key, bold, start_size, max_w, max_h, min_size=26):
     while True:
         font = (_bundled_font_bold if bold else _bundled_font)(font_key, size)
         lines = _wrap_text(draw, text, font, max_w)
-        line_h = draw.textbbox((0, 0), "Ag", font=font)[3]
+        line_h = text_bbox_mixed(draw, (0, 0), "Ag", font=font)[3]
         total = len(lines) * int(line_h * 1.28)
         if total <= max_h or size <= min_size:
             return font, lines, int(line_h * 1.28), total
@@ -105,7 +108,7 @@ def render_quote_image_v2(
             paper.width - 2 * inset, paper.height - 2 * inset - attr_reserve)
         y = max(inset, (paper.height - total) // 2)
         for line in lines:
-            pd.text((inset, y), line, font=font, fill=fill)
+            draw_text_mixed(pd, (inset, y), line, font=font, fill=fill)
             y += step
         rotated = paper.rotate(-12, resample=Image.BICUBIC, expand=True,
                                fillcolor=(20, 16, 12))
@@ -132,19 +135,19 @@ def render_quote_image_v2(
         if y + total > h - margin - attr_reserve:
             y = max(margin, (h - attr_reserve - total) // 2)
         for line in lines:
-            bbox = draw.textbbox((0, 0), line, font=font)
+            bbox = text_bbox_mixed(draw, (0, 0), line, font=font)
             x = margin if align == "left" else margin + max(0, ((w - 2 * margin) - bbox[2]) // 2)
-            draw.text((x, y), line, font=font, fill=fill)
+            draw_text_mixed(draw, (x, y), line, font=font, fill=fill)
             y += step
 
     if attribution:
-        attr = strip_unsupported_glyphs(attribution)
+        draw = ImageDraw.Draw(img)
+        attr_font = _bundled_font("sans", 28)
+        attr = strip_unsupported_glyphs(attribution, attr_font)
         if attr:
-            draw = ImageDraw.Draw(img)
-            attr_font = _bundled_font("sans", 28)
-            bbox = draw.textbbox((0, 0), attr, font=attr_font)
+            bbox = text_bbox_mixed(draw, (0, 0), attr, font=attr_font)
             dark_bg = img.getpixel((10, 10))[0] < 80
-            draw.text(
+            draw_text_mixed(draw, 
                 (w - margin - bbox[2], h - margin - bbox[3]),
                 attr,
                 font=attr_font,

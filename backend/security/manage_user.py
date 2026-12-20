@@ -42,7 +42,7 @@ def main() -> None:
                 user.totp_secret = user.totp_pending_secret = user.totp_last_counter = None
                 user.recovery_code_hashes = []
             from backend.models.operations import SecurityEvent
-            db.add(SecurityEvent(user_id=user.id, event_type='administrator_recovered_account' if args.reset_authenticator else 'administrator_reset_password'))
+            db.add(SecurityEvent(user_id=user.id, event_type='administrator_recovered_account' if args.reset_authenticator else 'administrator_reset_password', detail='actor=administrator'))
             db.execute(delete(AuthSession).where(AuthSession.user_id == user.id))
         db.commit()
     print("Account provisioned. Sign in from the dashboard.")

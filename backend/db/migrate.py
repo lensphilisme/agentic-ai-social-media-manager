@@ -1,10 +1,142 @@
 from __future__ import annotations
 
-from sqlalchemy import text
+import logging
+
+from sqlalchemy import inspect, text
 
 from backend.db.session import engine
 from backend.db.private_accounts_migration import upgrade, record_versions
 
+log = logging.getLogger(__name__)
+
+
+def _best_effort(conn, stmt: str, what: str) -> bool:
+    """Run one DDL statement inside a savepoint; log + continue on failure.
+
+    Wave 10: a UNIQUE index over legacy data that already contains
+    duplicates (e.g. two posts sharing a platform_post_id from before
+    the index existed) used to raise here and crash every boot, on
+    SQLite and Postgres alike. The index is an integrity guard, not a
+    reason to brick the app: skip it, warn loudly, and let the operator
+    clean the duplicates and restart to get the index. The savepoint
+    matters on Postgres, where a failed statement otherwise poisons
+    the whole migration transaction.
+    """
+    try:
+        with conn.begin_nested():
+            conn.execute(text(stmt))
+        return True
+    except Exception:
+        log.warning(
+            "migration: could not create %s (legacy duplicate data?); "
+            "continuing without it — clean duplicates and restart",
+            what, exc_info=True)
+        return False
+
+
+def _column_default_literal(column, dialect_name: str) -> str | None:
+    """SQL literal for a model column's scalar default, or None.
+
+    Callable defaults (``datetime.now``, ``uuid4``) have no literal;
+    timestamp columns fall back to CURRENT_TIMESTAMP so existing rows
+    get a sane value instead of NULL.
+    """
+    default = column.default
+    arg = getattr(default, "arg", None) if default is not None else None
+    if arg is dict:
+        return "'{}'::jsonb" if dialect_name == "postgresql" else "'{}'"
+    if arg is list:
+        return "'[]'::jsonb" if dialect_name == "postgresql" else "'[]'"
+    if isinstance(arg, bool):
+        return "TRUE" if arg else "FALSE"
+    if isinstance(arg, (int, float)):
+        return repr(arg)
+    if isinstance(arg, str):
+        return "'" + arg.replace("'", "''") + "'"
+    type_name = type(column.type).__name__.lower()
+    if "datetime" in type_name or "timestamp" in type_name:
+        # SQLite refuses ADD COLUMN with a non-constant default.
+        return "CURRENT_TIMESTAMP" if dialect_name == "postgresql" else None
+    if "json" in type_name:
+        return "'{}'::jsonb" if dialect_name == "postgresql" else "'{}'"
+    return None
+
+
+def converge_missing_columns(conn) -> list[str]:
+    """Add any model column an older table is missing (Wave 10).
+
+    ``create_all`` never alters existing tables and the explicit ALTER
+    lists below only cover columns someone remembered to add there; a
+    column added to a model in some wave without a matching ALTER made
+    every query against a pre-wave database fail with "no such column"
+    even though migrations "succeeded". This pass converges the schema
+    generically: type from the model, scalar default as a literal,
+    NOT NULL only when a default exists (a NOT NULL column with no
+    default cannot be added to a populated table; it is added nullable
+    and logged — strictly better than a missing column). Foreign-key
+    and unique constraints are deliberately not recreated here; the
+    explicit statements/indexes above own those.
+    """
+    from backend.models.base import Base
+    import backend.models  # noqa: F401  (complete metadata)
+
+    inspector = inspect(conn)
+    existing_tables = set(inspector.get_table_names())
+    added: list[str] = []
+    for table_name, table in Base.metadata.tables.items():
+        if table_name not in existing_tables:
+            continue  # create_all owns new tables
+        have = {c["name"] for c in inspector.get_columns(table_name)}
+        for column in table.columns:
+            if column.name in have:
+                continue
+            if column.primary_key:
+                log.warning(
+                    "migration: %s is missing primary-key column %s; "
+                    "cannot add it automatically", table_name, column.name)
+                continue
+            ddl_type = column.type.compile(dialect=conn.dialect)
+            literal = _column_default_literal(column, conn.dialect.name)
+            stmt = f"ALTER TABLE {table_name} ADD COLUMN {column.name} {ddl_type}"
+            if literal is not None:
+                stmt += f" DEFAULT {literal}"
+                if not column.nullable:
+                    stmt += " NOT NULL"
+            elif not column.nullable:
+                log.warning(
+                    "migration: adding %s.%s as nullable (model says NOT "
+                    "NULL but has no default for existing rows)",
+                    table_name, column.name)
+            conn.execute(text(stmt))
+            added.append(f"{table_name}.{column.name}")
+    if added:
+        log.warning("migration: converged missing columns: %s",
+                    ", ".join(sorted(added)))
+    return added
+
+
+# Wave 6 perf indexes (profiled 2026-12-19, seeded DB): status+time
+# filters on posts/comments and per-owner list ordering were table
+# scans. Same names as the model __table_args__ so fresh create_all
+# and migrated DBs converge. IF NOT EXISTS keeps this idempotent.
+PERF_INDEXES = [
+    "CREATE INDEX IF NOT EXISTS idx_posts_status_scheduled ON posts(post_status, scheduled_time)",
+    "CREATE INDEX IF NOT EXISTS idx_posts_status_published ON posts(post_status, published_time)",
+    "CREATE INDEX IF NOT EXISTS idx_posts_page_status_scheduled ON posts(page_id, post_status, scheduled_time)",
+    "CREATE INDEX IF NOT EXISTS idx_posts_agent_status_scheduled ON posts(agent_id, post_status, scheduled_time)",
+    "CREATE INDEX IF NOT EXISTS idx_comments_reply_status_replied ON comments(reply_status, replied_at)",
+    "CREATE INDEX IF NOT EXISTS idx_comments_post_reply_status ON comments(post_id, reply_status)",
+    "CREATE INDEX IF NOT EXISTS idx_comments_like_count ON comments(like_count)",
+    "CREATE INDEX IF NOT EXISTS idx_topics_agent_status_created ON topics(agent_id, status, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_drafts_agent_status ON drafts(agent_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_page_metrics_page_timestamp ON page_metrics(page_id, timestamp)",
+    "CREATE INDEX IF NOT EXISTS idx_analytics_post_timestamp ON analytics(post_id, timestamp)",
+    "CREATE INDEX IF NOT EXISTS idx_notifications_user_event ON notifications(user_id, event_at)",
+    "CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, read_at)",
+    "CREATE INDEX IF NOT EXISTS idx_agents_user_status ON agents(user_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_content_series_user_status ON content_series(user_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_series_parts_series_number ON content_series_parts(series_id, part_number)",
+]
 
 def run_migrations() -> None:
     """
@@ -32,6 +164,7 @@ def run_migrations() -> None:
         from backend.models.media_asset import MediaAsset  # noqa: F401
         from backend.models.gateway_request import GatewayRequest  # noqa: F401
         from backend.models.page_metric import PageMetric  # noqa: F401
+        from backend.models.instagram_metric import InstagramMetric  # noqa: F401
         from backend.models.topic_source import TopicSource  # noqa: F401
         from backend.models.topic import Topic  # noqa: F401
         from backend.models.draft import Draft  # noqa: F401
@@ -85,6 +218,14 @@ def run_migrations() -> None:
             # pages: Instagram account linked via Facebook Login discovery
             _sqlite_add_column_if_missing(conn, "pages", "instagram_id", "VARCHAR(128)")
             _sqlite_add_column_if_missing(conn, "pages", "instagram_username", "VARCHAR(255)")
+            # App-scoped Facebook user id (data-deletion callback mapping);
+            # data_deletion_requests table comes from create_all above.
+            _sqlite_add_column_if_missing(conn, "pages", "facebook_user_id", "VARCHAR(128)")
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_pages_facebook_user_id ON pages(facebook_user_id)"))
+            # Feature stack: caption language (agent + Page override), DM automation toggle
+            _sqlite_add_column_if_missing(conn, "agents", "caption_language", "VARCHAR(16) NOT NULL DEFAULT 'en'")
+            _sqlite_add_column_if_missing(conn, "agents", "dm_automation_enabled", "INTEGER NOT NULL DEFAULT 0")
+            _sqlite_add_column_if_missing(conn, "pages", "caption_language", "VARCHAR(16)")
 
             # comments
             _sqlite_add_column_if_missing(conn, "comments", "replied_at", "TIMESTAMP")
@@ -110,8 +251,9 @@ def run_migrations() -> None:
             _sqlite_add_column_if_missing(conn, "posts", "media_urls", "TEXT NOT NULL DEFAULT '[]'")
             _sqlite_add_column_if_missing(conn, "posts", "publish_started_at", "TIMESTAMP")
             _sqlite_add_column_if_missing(conn, "posts", "generation_key", "VARCHAR(128)")
-            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_posts_generation_key ON posts(generation_key)"))
-            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_posts_platform_post_id ON posts(platform_post_id)"))
+            # Best-effort: legacy duplicates must not brick boot (Wave 10).
+            _best_effort(conn, "CREATE UNIQUE INDEX IF NOT EXISTS uq_posts_generation_key ON posts(generation_key)", "uq_posts_generation_key")
+            _best_effort(conn, "CREATE UNIQUE INDEX IF NOT EXISTS uq_posts_platform_post_id ON posts(platform_post_id)", "uq_posts_platform_post_id")
 
             # agents guardrails + limits
             _sqlite_add_column_if_missing(conn, "agents", "guardrails", "TEXT NOT NULL DEFAULT '{}'")
@@ -169,38 +311,35 @@ def run_migrations() -> None:
             _sqlite_add_column_if_missing(conn, "posts", "evergreen_source_id", "INTEGER")
             # Item 4: draft age for carousel orphan cleanup (NULL = unknown age)
             _sqlite_add_column_if_missing(conn, "posts", "created_at", "TIMESTAMP")
-            try:
-                conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_pages_user_platform_page_id ON pages(user_id, platform, page_id)"))
-            except Exception:
-                pass
+            _best_effort(conn, "CREATE UNIQUE INDEX IF NOT EXISTS uq_pages_user_platform_page_id ON pages(user_id, platform, page_id)", "uq_pages_user_platform_page_id")
+
+            # Wave 10: converge any model column the explicit ALTERs
+            # above don't know about (pre-wave tables).
+            converge_missing_columns(conn)
 
             # Safety: never allow empty-content posts to be enqueued/published.
-            try:
-                conn.execute(
-                    text(
-                        "UPDATE posts SET post_status='failed' "
-                        "WHERE (content IS NULL OR TRIM(content)='') AND post_status IN ('queued','scheduled')"
-                    )
-                )
-            except Exception:
-                pass
+            _best_effort(
+                conn,
+                "UPDATE posts SET post_status='failed' "
+                "WHERE (content IS NULL OR TRIM(content)='') AND post_status IN ('queued','scheduled')",
+                "empty-post safety update")
 
             # Multi-page agents: backfill the M2M selection from the legacy
             # primary page so every agent's selected pages are explicit.
             # Idempotent; the primary is always part of the selection.
-            try:
-                conn.execute(
-                    text(
-                        "INSERT INTO agent_pages (agent_id, page_id) "
-                        "SELECT a.id, a.page_id FROM agents a "
-                        "WHERE a.page_id IS NOT NULL AND NOT EXISTS ("
-                        "  SELECT 1 FROM agent_pages ap "
-                        "  WHERE ap.agent_id = a.id AND ap.page_id = a.page_id)"
-                    )
-                )
-            except Exception:
-                pass
+            _best_effort(
+                conn,
+                "INSERT INTO agent_pages (agent_id, page_id) "
+                "SELECT a.id, a.page_id FROM agents a "
+                "WHERE a.page_id IS NOT NULL AND NOT EXISTS ("
+                "  SELECT 1 FROM agent_pages ap "
+                "  WHERE ap.agent_id = a.id AND ap.page_id = a.page_id)",
+                "agent_pages backfill")
 
+            # Wave 6 perf indexes (best-effort: a pre-column legacy
+            # table must not block boot; create_all covers fresh DBs).
+            for _idx in PERF_INDEXES:
+                _best_effort(conn, _idx, _idx.split()[5])
             record_versions(conn)
         return
 
@@ -232,6 +371,37 @@ def run_migrations() -> None:
         # Pages: Instagram account linked via Facebook Login discovery
         "ALTER TABLE pages ADD COLUMN IF NOT EXISTS instagram_id VARCHAR(128);",
         "ALTER TABLE pages ADD COLUMN IF NOT EXISTS instagram_username VARCHAR(255);",
+        # App-scoped Facebook user id (data-deletion callback mapping).
+        "ALTER TABLE pages ADD COLUMN IF NOT EXISTS facebook_user_id VARCHAR(128);",
+        "CREATE INDEX IF NOT EXISTS ix_pages_facebook_user_id ON pages(facebook_user_id);",
+        # Meta data-deletion callback confirmation records (hash of the
+        # app-scoped id only; see backend/models/data_deletion.py).
+        """
+        CREATE TABLE IF NOT EXISTS data_deletion_requests (
+          id SERIAL PRIMARY KEY,
+          confirmation_code VARCHAR(128) NOT NULL UNIQUE,
+          facebook_user_id_hash VARCHAR(64) NOT NULL,
+          request_key_hash VARCHAR(64) UNIQUE,
+          status VARCHAR(32) NOT NULL DEFAULT 'completed',
+          detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          completed_at TIMESTAMPTZ
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_data_deletion_requests_confirmation_code ON data_deletion_requests(confirmation_code);",
+        "CREATE INDEX IF NOT EXISTS ix_data_deletion_requests_facebook_user_id_hash ON data_deletion_requests(facebook_user_id_hash);",
+        # Replay idempotency key: hash(app-scoped id, issued_at), unique so
+        # an exact signed_request replay returns the original confirmation
+        # code without re-deleting. Nullable: pre-existing rows have none
+        # (Postgres unique indexes allow multiple NULLs).
+        "ALTER TABLE data_deletion_requests ADD COLUMN IF NOT EXISTS request_key_hash VARCHAR(64);",
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_data_deletion_requests_request_key_hash ON data_deletion_requests(request_key_hash);",
+        # Feature stack: caption language (agent + Page override), DM toggle.
+        # New tables (team_members/invites, competitor_*, dm_send_attempts)
+        # come from Base.metadata.create_all above.
+        "ALTER TABLE agents ADD COLUMN IF NOT EXISTS caption_language VARCHAR(16) NOT NULL DEFAULT 'en';",
+        "ALTER TABLE agents ADD COLUMN IF NOT EXISTS dm_automation_enabled BOOLEAN NOT NULL DEFAULT FALSE;",
+        "ALTER TABLE pages ADD COLUMN IF NOT EXISTS caption_language VARCHAR(16);",
         # Agents guardrails
         "ALTER TABLE agents ADD COLUMN IF NOT EXISTS guardrails JSONB NOT NULL DEFAULT '{}'::jsonb;",
         "ALTER TABLE agents ADD COLUMN IF NOT EXISTS template_mix JSONB NOT NULL DEFAULT '{}'::jsonb;",
@@ -556,6 +726,105 @@ def run_migrations() -> None:
         """,
         "CREATE INDEX IF NOT EXISTS idx_media_blobs_owner ON media_blobs(owner_user_id);",
         "CREATE INDEX IF NOT EXISTS idx_media_blobs_sha256 ON media_blobs(sha256);",
+        # Wave 4 media pools: user's own product/footage uploads for
+        # pool-fed motion templates (bytes in media_blobs/storage).
+        """
+        CREATE TABLE IF NOT EXISTS media_pool_items (
+          id SERIAL PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          pool_kind VARCHAR(32) NOT NULL,
+          label VARCHAR(160) NOT NULL DEFAULT '',
+          filename VARCHAR(255) NOT NULL,
+          content_type VARCHAR(128) NOT NULL DEFAULT 'application/octet-stream',
+          size_bytes BIGINT NOT NULL DEFAULT 0,
+          storage_key VARCHAR(1024) NOT NULL UNIQUE,
+          media_url VARCHAR(1200) NOT NULL,
+          width INTEGER,
+          height INTEGER,
+          duration_seconds DOUBLE PRECISION,
+          use_count INTEGER NOT NULL DEFAULT 0,
+          last_used_at TIMESTAMPTZ,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_media_pool_user_kind ON media_pool_items(user_id, pool_kind);",
+        # Wave 6 Instagram insights store: one row per successful
+        # instagram_manage_insights read; metric columns nullable so a
+        # metric Meta omitted stays NULL (unmeasured), never 0.
+        """
+        CREATE TABLE IF NOT EXISTS instagram_metrics (
+          id SERIAL PRIMARY KEY,
+          post_id INTEGER NOT NULL REFERENCES posts(id),
+          page_id INTEGER NOT NULL REFERENCES pages(id),
+          instagram_media_id VARCHAR(128) NOT NULL,
+          reach INTEGER,
+          likes INTEGER,
+          comments INTEGER,
+          shares INTEGER,
+          saved INTEGER,
+          timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_instagram_metrics_post_id ON instagram_metrics(post_id);",
+        "CREATE INDEX IF NOT EXISTS idx_instagram_metrics_page_id ON instagram_metrics(page_id);",
+        "CREATE INDEX IF NOT EXISTS idx_instagram_metrics_media_id ON instagram_metrics(instagram_media_id);",
+        # Wave 8 external access: scoped API keys (hash only) + outgoing
+        # webhooks (Fernet-encrypted signing secret) + delivery log.
+        # Mirrors backend/models/external_access.py exactly.
+        """
+        CREATE TABLE IF NOT EXISTS api_keys (
+          id SERIAL PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          name VARCHAR(120) NOT NULL,
+          prefix VARCHAR(32) NOT NULL,
+          key_hash VARCHAR(64) NOT NULL,
+          scopes JSONB NOT NULL DEFAULT '[]'::jsonb,
+          role VARCHAR(16) NOT NULL DEFAULT 'viewer',
+          expires_at TIMESTAMPTZ,
+          last_used_at TIMESTAMPTZ,
+          revoked_at TIMESTAMPTZ,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id);",
+        "CREATE INDEX IF NOT EXISTS idx_api_keys_prefix ON api_keys(prefix);",
+        """
+        CREATE TABLE IF NOT EXISTS webhook_endpoints (
+          id SERIAL PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          url VARCHAR(2048) NOT NULL,
+          secret_encrypted TEXT NOT NULL,
+          event_types JSONB NOT NULL DEFAULT '[]'::jsonb,
+          enabled BOOLEAN NOT NULL DEFAULT FALSE,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_user ON webhook_endpoints(user_id);",
+        """
+        CREATE TABLE IF NOT EXISTS webhook_deliveries (
+          id SERIAL PRIMARY KEY,
+          endpoint_id INTEGER NOT NULL REFERENCES webhook_endpoints(id) ON DELETE CASCADE,
+          user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          event_type VARCHAR(48) NOT NULL,
+          event_id VARCHAR(255) NOT NULL,
+          payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+          status VARCHAR(16) NOT NULL DEFAULT 'pending',
+          attempts INTEGER NOT NULL DEFAULT 0,
+          next_attempt_at TIMESTAMPTZ,
+          last_status_code INTEGER,
+          last_error VARCHAR(500),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          delivered_at TIMESTAMPTZ,
+          CONSTRAINT uq_webhook_delivery_endpoint_event UNIQUE (endpoint_id, event_id)
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_user_created ON webhook_deliveries(user_id, created_at);",
+        "CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due ON webhook_deliveries(status, next_attempt_at);",
+        "CREATE INDEX IF NOT EXISTS ix_webhook_deliveries_endpoint_id ON webhook_deliveries(endpoint_id);",
+        "CREATE INDEX IF NOT EXISTS ix_webhook_deliveries_user_id ON webhook_deliveries(user_id);",
+        "CREATE INDEX IF NOT EXISTS ix_webhook_deliveries_event_type ON webhook_deliveries(event_type);",
+        # Wave 6 perf indexes (see PERF_INDEXES above).
+        *[stmt + ";" for stmt in PERF_INDEXES],
     ]
 
     with engine.begin() as conn:
@@ -564,33 +833,38 @@ def run_migrations() -> None:
         Base.metadata.create_all(bind=conn)
         upgrade(conn)
         for stmt in stmts:
-            conn.execute(text(stmt))
+            # Unique/perf indexes are best-effort (Wave 10): legacy
+            # duplicates must not abort the whole migration transaction
+            # and brick every boot. Everything else stays strict.
+            stripped = stmt.strip().upper()
+            if stripped.startswith(("CREATE UNIQUE INDEX", "CREATE INDEX")):
+                _best_effort(conn, stmt, stmt.strip().split("EXISTS")[-1].strip().split()[0])
+            else:
+                conn.execute(text(stmt))
+
+        # Wave 10: converge any model column the explicit ALTERs above
+        # don't know about (pre-wave tables).
+        converge_missing_columns(conn)
 
         # Safety: never allow empty-content posts to be enqueued/published.
-        try:
-            conn.execute(
-                text(
-                    "UPDATE posts SET post_status='failed' "
-                    "WHERE (content IS NULL OR BTRIM(content)='') AND post_status IN ('queued','scheduled');"
-                )
-            )
-        except Exception:
-            pass
+        # Savepointed: a bare try/except would leave the PG transaction
+        # aborted and record_versions below would fail with it.
+        _best_effort(
+            conn,
+            "UPDATE posts SET post_status='failed' "
+            "WHERE (content IS NULL OR BTRIM(content)='') AND post_status IN ('queued','scheduled');",
+            "empty-post safety update")
         # Multi-page agents: backfill the M2M selection from the legacy
         # primary page (idempotent; primary is always selected).
-        try:
-            conn.execute(
-                text(
-                    "INSERT INTO agent_pages (agent_id, page_id) "
-                    "SELECT a.id, a.page_id FROM agents a "
-                    "WHERE a.page_id IS NOT NULL AND NOT EXISTS ("
-                    "  SELECT 1 FROM agent_pages ap "
-                    "  WHERE ap.agent_id = a.id AND ap.page_id = a.page_id) "
-                    "ON CONFLICT DO NOTHING;"
-                )
-            )
-        except Exception:
-            pass
+        _best_effort(
+            conn,
+            "INSERT INTO agent_pages (agent_id, page_id) "
+            "SELECT a.id, a.page_id FROM agents a "
+            "WHERE a.page_id IS NOT NULL AND NOT EXISTS ("
+            "  SELECT 1 FROM agent_pages ap "
+            "  WHERE ap.agent_id = a.id AND ap.page_id = a.page_id) "
+            "ON CONFLICT DO NOTHING;",
+            "agent_pages backfill")
         record_versions(conn)
 
 

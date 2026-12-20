@@ -614,7 +614,7 @@ def concat_clips(
     ), encoding="utf-8")
     vf = "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2"
     cmd = [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
-           "-vf", vf, "-c:v", "libx264", "-pix_fmt", "yuv420p"]
+           "-vf", vf, "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
     if total_seconds is not None:
         cmd += ["-t", f"{float(total_seconds):.2f}"]
     cmd.append(str(out))

@@ -25,14 +25,17 @@ from backend.models.auth_session import AuthSession
 from backend.models.user_ai_setting import UserAiSetting
 from backend.models.user_workspace import CaptionStylePreset, OnboardingState
 from backend.models.wave4 import ContentIdea, TemplatePreference, UserTemplateStyle
+from backend.models.content_series import ContentSeries, ContentSeriesPart
 from backend.models.ab_test import ABTest, ABTestResult
 from backend.models.ai_video_job import AiVideoJob
 from backend.models.caption_job import CaptionJob
 from backend.models.channel_asset import ChannelAsset
 from backend.models.keyword_action import KeywordAction
+from backend.models.feature_stack import CompetitorPage, CompetitorSnapshot, DmSendAttempt
 from backend.models.orchestrator_run import OrchestratorRun
 from backend.models.sub_score import SubScore
 from backend.models.notification import Notification
+from backend.models.external_access import ApiKey, WebhookDelivery, WebhookEndpoint
 from backend.models.operations import Job, ReplyAttempt, SecurityEvent, AlertAcknowledgement, GenerationUsage, GenerationLease
 
 
@@ -45,12 +48,19 @@ def _criteria(uid: int) -> dict:
     # ABTest/SubScore) matches no tenant: fail closed in scoped sessions;
     # unscoped background workers still see them.
     ab_tests = select(ABTest.id).where(ABTest.agent_id.in_(agents))
+    competitors = select(CompetitorPage.id).where(CompetitorPage.user_id == uid)
+    series = select(ContentSeries.id).where(ContentSeries.user_id == uid)
     return {
         User: User.id == uid, Page: Page.user_id == uid, Agent: Agent.user_id == uid,
         AuthSession: AuthSession.user_id == uid, UserAiSetting: UserAiSetting.user_id == uid,
         CaptionStylePreset: CaptionStylePreset.user_id == uid, OnboardingState: OnboardingState.user_id == uid,
         UserTemplateStyle: UserTemplateStyle.user_id == uid, TemplatePreference: TemplatePreference.user_id == uid, ContentIdea: ContentIdea.user_id == uid, EngagementTask: EngagementTask.user_id == uid,
         Notification: Notification.user_id == uid,
+        ApiKey: ApiKey.user_id == uid,
+        WebhookEndpoint: WebhookEndpoint.user_id == uid,
+        WebhookDelivery: WebhookDelivery.user_id == uid,
+        ContentSeries: ContentSeries.user_id == uid,
+        ContentSeriesPart: ContentSeriesPart.series_id.in_(series),
         Job: Job.user_id == uid, ReplyAttempt: ReplyAttempt.user_id == uid,
         SecurityEvent: SecurityEvent.user_id == uid, AlertAcknowledgement: AlertAcknowledgement.user_id == uid,
         GenerationUsage: GenerationUsage.user_id == uid,
@@ -63,6 +73,9 @@ def _criteria(uid: int) -> dict:
         ABTest: ABTest.agent_id.in_(agents),
         ABTestResult: ABTestResult.ab_test_id.in_(ab_tests),
         KeywordAction: KeywordAction.agent_id.in_(agents),
+        CompetitorPage: CompetitorPage.user_id == uid,
+        CompetitorSnapshot: CompetitorSnapshot.competitor_id.in_(competitors),
+        DmSendAttempt: DmSendAttempt.agent_id.in_(agents),
         SubScore: SubScore.agent_id.in_(agents),
         ChannelAsset: and_(ChannelAsset.user_id == uid,
                            ChannelAsset.agent_id.in_(agents)),

@@ -351,7 +351,7 @@ class DefaultRendererTests(unittest.TestCase):
             outcome = default_renderer(
                 self._agent(), "topic", "video", "zack-d-style", db=None)
         self.assertEqual(outcome.status, "rendered")
-        reserve.assert_called_once_with(7, "image")
+        reserve.assert_called_once_with(7, "image", 1)
         gen.assert_called_once()
         self.assertEqual(gen.call_args.kwargs["video_template"], "zack-d-style")
         self.assertIsNone(gen.call_args.kwargs["page_id"])
@@ -364,7 +364,7 @@ class DefaultRendererTests(unittest.TestCase):
             outcome = default_renderer(
                 self._agent(), "topic", "video", "zack-d-style", db=None)
         self.assertEqual(outcome.status, "judge_failed")
-        reserve.assert_called_once_with(7, "image")
+        reserve.assert_called_once_with(7, "image", 1)
 
     def _motion_patches(self, judge):
         engine = MagicMock()
@@ -407,7 +407,7 @@ class DefaultRendererTests(unittest.TestCase):
                 "mindsetvibrations", db=None)
         self.assertEqual(outcome.status, "rendered")
         self.assertEqual(outcome.video_path, "/tmp/m.mp4")
-        reserve.assert_called_once_with(7, "image")
+        reserve.assert_called_once_with(7, "image", 1)
         beats = render.call_args.args[1]
         self.assertEqual(beats[0], "Nobody is coming to save you.")
         self.assertEqual(beats[-1], "Start today.")
@@ -420,7 +420,10 @@ class DefaultRendererTests(unittest.TestCase):
                 db=MagicMock(), agent=self._agent(), topic="t",
                 family="motion", template_key="raw_footage_topic_video")
         self.assertEqual(outcome.status, "render_failed")
-        self.assertIn("no autonomous script renderer", outcome.error)
+        # Wave 4: raw footage is pool-fed; empty pool fails before
+        # quota with the upload reason, never fake footage.
+        self.assertIn("footage media pool", outcome.error)
+        self.assertIn("never substituted", outcome.error)
         reserve.assert_not_called()
 
 

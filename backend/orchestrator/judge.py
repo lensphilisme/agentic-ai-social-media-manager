@@ -20,15 +20,16 @@ P0 dimensions (see ``score_draft`` for the exact formulas):
    that range it loses 8 points.
 2. Seconds-between-payoffs (``checks["payoff_gaps"]``). Only runs when
    word timings are supplied (``word_timings`` or a ``transcript`` with
-   ``.words``). Two measures, both with a 5s limit: the largest gap
-   between consecutive words (``next.start - prev.end``) and the longest
-   stretch with no sentence-ending punctuation. Any stretch over 5s is a
-   HARD FAIL — the task spec literally calls a 5s+ dead stretch a
-   failure, so it is implemented as one (see the note in
-   :func:`_payoff_check` about how strict that is for natural narration).
-   With no timing data the check is SKIPPED (``checks["payoff_gaps"]``
-   is True, with ``checks["payoff_gap_note"] == "no timing data —
-   skipped"``); timings are never fabricated.
+   ``.words``). Silence between words over the threshold hard-fails;
+   a clause stretch (reset by , ; : — or sentence punctuation) over
+   the threshold deducts gradually and only an extreme run-on
+   (> 2x threshold, measured timings) hard-fails — Wave 5 recalibration
+   after the canned What-If failed on a normal spoken sentence (see
+   :func:`_payoff_check`). Estimated timings deduct but never
+   hard-fail. With no timing data the check is SKIPPED
+   (``checks["payoff_gaps"]`` is True, with
+   ``checks["payoff_gap_note"] == "no timing data — skipped"``);
+   timings are never fabricated.
 3. AI-tell checklist (``checks["ai_tells"]``). The draft is scanned
    against ``backend/prompts/banned_patterns.md`` via the pack loader's
    own parser (``backend.prompts.loader.find_banned`` — that file is the
@@ -391,63 +392,92 @@ def _normalize_word_timings(word_timings, transcript) -> list[dict] | None:
     return out
 
 
-def _payoff_check(word_timings, transcript, payoff_threshold_s: float = PAYOFF_MAX_GAP_S) -> dict:
+def _payoff_check(word_timings, transcript, payoff_threshold_s: float = PAYOFF_MAX_GAP_S,
+                  *, timings_estimated: bool = False) -> dict:
     """Seconds-between-payoffs.
 
-    Returns {passed, skipped, max_gap_s, max_no_punctuation_s, reasons}.
-    ``payoff_threshold_s`` is the per-niche payoff interval (P3): the
-    5s default is the old global rule; a niche such as documentary
-    (Kurzgesagt withholds its payoff to the final third) passes a much
-    longer stretch. NOTE on strictness: the threshold applies to BOTH
-    measures, so any single sentence that takes over the threshold to
-    speak hard-fails. That is what the P0 spec requires ("any 5s+ dead
-    stretch is a failure"), but it makes this the most frequent hard
-    fail for video scripts; if real narration keeps tripping it, the
-    threshold — or the punctuation measure — is the thing to revisit,
-    not the check.
+    Returns {passed, skipped, max_gap_s, max_no_punctuation_s, deduction,
+    reasons}. ``payoff_threshold_s`` is the per-niche payoff interval
+    (P3): the 5s default is the old global rule; a niche such as
+    documentary (Kurzgesagt withholds its payoff to the final third)
+    passes a much longer stretch.
+
+    Wave 5 recalibration: the old rule hard-failed ANY sentence taking
+    longer than the threshold to speak, so the canned What-If script
+    (a normal 15-word sentence, ~5.2s at 150wpm on estimated timings)
+    scored 63-70 and failed — a spoken sentence is not a dead stretch.
+    Now: (a) clause punctuation (, ; : —) resets the stretch, because a
+    clause boundary is a payoff beat; (b) silence between words over
+    the threshold still hard-fails (real dead air); (c) a clause
+    stretch over the threshold is a graduated soft deduction, and only
+    an extreme run-on (> 2x the threshold, measured timings) hard-
+    fails; (d) estimated timings (proportional word spans, never
+    measured) can deduct but never hard-fail on stretch — an estimate
+    cannot prove a dead stretch.
     """
     words = _normalize_word_timings(word_timings, transcript)
     if words is None:
         return {
-            "passed": True, "skipped": True,
+            "passed": True, "skipped": True, "deduction": 0,
             "max_gap_s": None, "max_no_punctuation_s": None,
             "reasons": ["no timing data — skipped"],
         }
     max_gap = 0.0
     for prev, nxt in zip(words, words[1:]):
         max_gap = max(max_gap, nxt["start"] - prev["end"], 0.0)
-    # Longest stretch with no sentence-ending punctuation: time from the
-    # start of the current sentence to the end of each word in it. Only
-    # measurable when word texts are present; otherwise None.
+    # Longest stretch with no clause/sentence punctuation: a clause
+    # boundary (, ; : —) is a payoff beat, so it resets the stretch
+    # exactly like a sentence end. Only measurable when word texts are
+    # present; otherwise None.
     max_stretch: float | None = None
     if any(w["text"] for w in words):
         max_stretch = 0.0
-        sentence_start: float | None = None
+        clause_start: float | None = None
         for w in words:
-            if sentence_start is None:
-                sentence_start = w["start"]
+            if clause_start is None:
+                clause_start = w["start"]
+            max_stretch = max(max_stretch, w["end"] - clause_start)
             stripped = w["text"].rstrip("\"')]}")
-            if stripped.endswith((".", "!", "?")):
-                max_stretch = max(max_stretch, w["end"] - sentence_start)
-                sentence_start = None
-            else:
-                max_stretch = max(max_stretch, w["end"] - sentence_start)
+            if stripped.endswith((".", "!", "?", ",", ";", ":", "—", "–")):
+                clause_start = None
     reasons: list[str] = []
     failed = False
-    if max_gap > payoff_threshold_s:
+    deduction = 0
+    if max_gap > payoff_threshold_s and not timings_estimated:
         failed = True
+        deduction = 30
         reasons.append(
             f"Payoff gap: {max_gap:.1f}s silence between words "
             f"(maximum {payoff_threshold_s:.0f}s)."
         )
-    if max_stretch is not None and max_stretch > payoff_threshold_s:
-        failed = True
+    elif max_gap > payoff_threshold_s:
+        deduction = max(deduction, 10)
         reasons.append(
-            f"Payoff gap: {max_stretch:.1f}s with no sentence-ending "
-            f"punctuation (maximum {payoff_threshold_s:.0f}s)."
+            f"Estimated payoff gap: {max_gap:.1f}s silence between words "
+            f"(maximum {payoff_threshold_s:.0f}s; estimated timings, "
+            "soft deduction only)."
         )
+    if max_stretch is not None and max_stretch > payoff_threshold_s:
+        hard_cap = 2.0 * payoff_threshold_s
+        if max_stretch > hard_cap and not timings_estimated:
+            failed = True
+            deduction = max(deduction, 30)
+            reasons.append(
+                f"Payoff gap: {max_stretch:.1f}s run-on with no clause "
+                f"or sentence punctuation (maximum {hard_cap:.0f}s)."
+            )
+        else:
+            # Graduated: ~4 points per second over, capped at 15 — a
+            # long-but-spoken clause costs points, it is not dead air.
+            soft = min(15, max(2, round((max_stretch - payoff_threshold_s) * 4)))
+            deduction = max(deduction, soft)
+            reasons.append(
+                f"Long clause: {max_stretch:.1f}s with no clause break "
+                f"(payoff interval {payoff_threshold_s:.0f}s) — "
+                "consider splitting the sentence."
+            )
     return {
-        "passed": not failed, "skipped": False,
+        "passed": not failed, "skipped": False, "deduction": deduction,
         "max_gap_s": round(max_gap, 2),
         "max_no_punctuation_s": round(max_stretch, 2) if max_stretch is not None else None,
         "reasons": reasons,
@@ -467,6 +497,11 @@ def score_draft(
     require_credit: bool = False,
     payoff_threshold_s: float = PAYOFF_MAX_GAP_S,
     visual_qa: dict | None = None,
+    timings_estimated: bool = False,
+    caption_cues=None,
+    caption_fg: str = "#FFFFFF",
+    caption_bg: str = "#000000",
+    recent_posts=None,
 ) -> dict:
     """Score a draft 0-100. ``passed`` is True only when score >= 60 and no hard fail fires.
 
@@ -523,6 +558,19 @@ def score_draft(
             f"{hook_points}/25 — no question, number, second-person address, "
             "specific name, or strong opener (or it opens with a greeting/summary)."
         )
+
+    # 2b. Hook strength 0-100 (first line / first 3s, content_qa) —
+    # recorded as a QA signal; the deduction above stays the gate, so
+    # the hook is never double-charged.
+    try:
+        from backend.content_qa import hook_strength as _hook_strength
+
+        _hs = _hook_strength(stripped, word_timings=word_timings)
+        checks["hook_strength"] = _hs["score"]
+        checks["hook_grade"] = _hs["grade"]
+        checks["hook_first_3s"] = _hs["first_3s_text"]
+    except Exception:  # signal only — never break judging
+        checks["hook_strength"] = None
 
     # 3. Clarity: no repeated paragraphs/lines.
     lines = [ln.strip().lower() for ln in stripped.splitlines() if ln.strip()]
@@ -618,16 +666,20 @@ def score_draft(
 
     # 11. Seconds-between-payoffs — a dead stretch over the (per-niche)
     # payoff threshold hard-fails.
-    payoff = _payoff_check(word_timings, transcript, payoff_threshold_s)
+    payoff = _payoff_check(word_timings, transcript, payoff_threshold_s,
+                           timings_estimated=timings_estimated)
     checks["payoff_gaps"] = payoff["passed"]
     checks["payoff_threshold_s"] = payoff_threshold_s
+    checks["payoff_deduction"] = payoff["deduction"]
+    checks["timings_estimated"] = bool(timings_estimated)
     checks["max_payoff_gap_s"] = payoff["max_gap_s"]
     checks["max_no_punctuation_s"] = payoff["max_no_punctuation_s"]
     if payoff["skipped"]:
         checks["payoff_gap_note"] = payoff["reasons"][0]
-    elif not payoff["passed"]:
-        hard_fail = True
-        score -= 30
+    else:
+        if not payoff["passed"]:
+            hard_fail = True
+        score -= payoff["deduction"]
         reasons.extend(payoff["reasons"])
 
     # 12. No-captions allowance: recorded, never penalised. No caption
@@ -675,6 +727,41 @@ def score_draft(
                 + (f" ({detail})" if detail else "")
                 + " — regenerate with a visual before publishing."
             )
+
+    # 15. Caption readability (Wave 5): only when cues are supplied.
+    # Unreadable captions deduct (max 15); they do not hard-fail a
+    # script whose visual layer is real — re-cueing fixes them.
+    if caption_cues is None:
+        checks["caption_readability"] = None
+    else:
+        from backend.content_qa import check_caption_readability
+
+        readability = check_caption_readability(
+            caption_cues, fg=caption_fg, bg=caption_bg)
+        checks["caption_readability"] = readability
+        if not readability["passed"]:
+            score -= min(15, 5 * len(readability["reasons"]))
+            reasons.extend(readability["reasons"])
+
+    # 16. Duplicate content vs recent posts for the same page/agent
+    # (Wave 5): the caller scopes ``recent_posts``; a near-duplicate
+    # (>=90% normalised similarity) hard-fails (hold), 75-90% warns
+    # with a deduction. No recent list = skipped, never assumed clean.
+    if recent_posts is None:
+        checks["duplicate_content"] = None
+        checks["duplicate_note"] = "no recent posts supplied — skipped"
+    else:
+        from backend.content_qa import check_duplicate_content
+
+        dup = check_duplicate_content(stripped, recent_posts)
+        checks["duplicate_content"] = dup
+        if dup["action"] == "hold":
+            hard_fail = True
+            score -= 30
+            reasons.extend(dup["reasons"])
+        elif dup["action"] == "warn":
+            score -= 10
+            reasons.extend(dup["reasons"])
 
     score = max(0, min(100, score))
     passed = score >= PASS_THRESHOLD and not hard_fail
@@ -890,6 +977,13 @@ def score_carousel(slides, *, topic: str | None = None, guardrails: dict | None 
 
     score = max(0, min(100, score - deductions))
     passed = score >= PASS_THRESHOLD and not hard_fail
+    if not passed:
+        # The base judge may have passed the cover+body text while a
+        # carousel rule hard-failed (e.g. title-only slides); its
+        # "passed all rubric checks" line must not ride along on a
+        # failing verdict (Wave 8 round 6 regression corpus).
+        reasons = [r for r in reasons
+                   if r != "Draft passed all rubric checks."]
     if passed and not reasons:
         reasons.append("Carousel passed all rubric checks.")
     return {

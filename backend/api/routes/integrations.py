@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
 from backend.errors import safe_error_message
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 
 from backend.security.auth import require_admin, require_user
 from config.settings import settings
@@ -55,7 +56,7 @@ def status(request: Request) -> dict:
     }
 
 
-class CrawlRequest(BaseModel):
+class CrawlRequest(StrictBaseModel):
     urls: list[str] = Field(min_length=1, max_length=20)
     max_requests: int = Field(default=10, ge=1, le=100)
 
@@ -70,7 +71,7 @@ def discover_crawl(payload: CrawlRequest, request: Request) -> dict:
     return {"ok": True, "task_id": job.id}
 
 
-class TrendsRequest(BaseModel):
+class TrendsRequest(StrictBaseModel):
     keywords: list[str] = Field(min_length=1, max_length=10)
 
 
@@ -84,9 +85,9 @@ def trends(payload: TrendsRequest, request: Request) -> dict:
     return {"ok": True, "task_id": job.id}
 
 
-class XPostRequest(BaseModel):
+class XPostRequest(StrictBaseModel):
     text: str = Field(min_length=1, max_length=280)
-    media_paths: list[str] | None = None
+    media_paths: list[str] | None = Field(default=None, max_length=4)
 
 
 @router.post("/x/post")
@@ -101,11 +102,11 @@ def x_post(payload: XPostRequest, request: Request) -> dict:
         raise HTTPException(status_code=503, detail=safe_error_message(exc, "Something went wrong on our side. Try again in a moment."))
 
 
-class YouTubeUploadRequest(BaseModel):
+class YouTubeUploadRequest(StrictBaseModel):
     video_path: str = Field(min_length=1)
     title: str = Field(min_length=1, max_length=100)
     description: str = ""
-    tags: list[str] | None = None
+    tags: list[str] | None = Field(default=None, max_length=30)
     privacy: str = "private"
 
 
@@ -127,9 +128,9 @@ def youtube_upload(payload: YouTubeUploadRequest, request: Request) -> dict:
         raise HTTPException(status_code=503, detail=safe_error_message(exc, "Something went wrong on our side. Try again in a moment."))
 
 
-class PostizScheduleRequest(BaseModel):
+class PostizScheduleRequest(StrictBaseModel):
     integration_id: str = Field(min_length=1)
-    value: list[dict] = Field(min_length=1)
+    value: list[dict] = Field(min_length=1, max_length=10)
     date: str | None = None
     draft: bool = False
 
@@ -151,7 +152,7 @@ def postiz_schedule(payload: PostizScheduleRequest, request: Request) -> dict:
         raise HTTPException(status_code=503, detail=safe_error_message(exc, "Something went wrong on our side. Try again in a moment."))
 
 
-class TikTokResearchRequest(BaseModel):
+class TikTokResearchRequest(StrictBaseModel):
     hashtag: str = Field(min_length=1, max_length=100)
     count: int = Field(default=10, ge=1, le=50)
 

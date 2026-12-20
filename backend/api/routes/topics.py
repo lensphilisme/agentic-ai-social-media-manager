@@ -292,6 +292,24 @@ def _feed_error_message(exc: Exception) -> str:
     return feed_error_message(exc)
 
 
+@router.get("/trends")
+def topic_trends_endpoint(agent_id: int, window_days: int = Query(7, ge=1, le=90),
+                          limit: int = Query(20, ge=1, le=50),
+                          db: Session = Depends(get_db)) -> dict:
+    """Keyword clusters + trend scores over this agent's ingested topics.
+
+    Recency decay + source diversity over the stored corpus only —
+    nothing is fetched, and old topics are counted as excluded.
+    """
+    window_days, limit = unwrap_query_default(window_days), unwrap_query_default(limit)
+    if db.get(Agent, agent_id) is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    from backend.wave5_features import topic_trends
+
+    return topic_trends(db, agent_id=agent_id,
+                        window_days=window_days, limit=limit)
+
+
 @router.delete("/{topic_id}")
 def delete_topic(topic_id: int, agent_id: int | None = None, db: Session = Depends(get_db)) -> dict:
     """

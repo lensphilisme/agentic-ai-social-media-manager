@@ -432,7 +432,9 @@ def require_licensed_bgm(bgm_path: str | Path | None) -> Path | None:
 
 def score_finished_video(transcript_text: str, *, topic: str | None = None,
                          transcript: Transcript | None = None,
-                         visual_qa: dict | None = None) -> dict:
+                         visual_qa: dict | None = None,
+                         caption_cues=None, caption_fg: str = "#FFFFFF",
+                         caption_bg: str = "#000000") -> dict:
     """Run §4.2 scoring over the finished video's transcript.
 
     Hook/flow/value come from the P0 judge (hook is its own dimension);
@@ -442,8 +444,11 @@ def score_finished_video(transcript_text: str, *, topic: str | None = None,
     file) is forwarded to the judge: a caption-only/blank video
     hard-fails there and can never be publishable here.
     """
+    # Wave 6: caption cues (when the caller burned captions) run the
+    # judge's readability check — soft deduction, recorded in checks.
     judge = score_draft(transcript_text, topic=topic, transcript=transcript,
-                        visual_qa=visual_qa)
+                        visual_qa=visual_qa, caption_cues=caption_cues,
+                        caption_fg=caption_fg, caption_bg=caption_bg)
     checks = judge.get("checks", {})
     visual_ok = visual_qa is None or (
         bool(visual_qa.get("passed"))
@@ -456,6 +461,7 @@ def score_finished_video(transcript_text: str, *, topic: str | None = None,
         "hook_score": checks.get("hook_score"),
         "judge": judge,
         "visual_qa": visual_qa,
+        "caption_readability": checks.get("caption_readability"),
         "visual_layer": (None if visual_qa is None
                          else bool(visual_qa.get("visual_layer",
                                                  visual_qa.get("passed")))),
@@ -488,7 +494,7 @@ def _kokoro_speak(text: str, out_path: Path, *, voice: str,
 def _ffmpeg(*args: str, timeout: int = 600) -> subprocess.CompletedProcess:
     if shutil.which("ffmpeg") is None:
         raise RuntimeError("ffmpeg is not installed — MPT-style render cannot run.")
-    proc = subprocess.run(["ffmpeg", "-y", *args], capture_output=True,
+    proc = subprocess.run(["ffmpeg", "-y", "-filter_threads", "1", *args], capture_output=True,
                           text=True, timeout=timeout)
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {(proc.stderr or '')[-1200:]}")
@@ -502,6 +508,19 @@ def _cut_vertical(src: Path, out: Path, duration: float, *, zoom_in: bool) -> Pa
     across the clip, applied only on keyword/number sentences. No fades
     or slides between unrelated clips — hard cuts only.
     """
+    if not zoom_in:
+        # Fast path: our own visual segments are already canvas-size
+        # 24fps with 1s keyframes — stream-copy trim instead of a
+        # second full encode per sentence (a top OOM contributor).
+        try:
+            from backend.captions.burn import probe_dimensions
+            if probe_dimensions(src) == (VERTICAL_W, VERTICAL_H):
+                _ffmpeg("-stream_loop", "-1", "-i", str(src),
+                        "-t", f"{duration:.2f}", "-an", "-c:v", "copy",
+                        str(out))
+                return out
+        except Exception:
+            pass  # fall through to the re-encode path
     if zoom_in:
         vf = (
             f"scale={VERTICAL_W}:{VERTICAL_H}:force_original_aspect_ratio=increase,"
@@ -520,7 +539,7 @@ def _cut_vertical(src: Path, out: Path, duration: float, *, zoom_in: bool) -> Pa
     # Loop the source so a clip shorter than the segment still fills it
     # (a short final clip must not truncate the narration tail).
     _ffmpeg("-stream_loop", "-1", "-i", str(src), "-t", f"{duration:.2f}",
-            "-vf", vf, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2",
+            "-vf", vf, "-an", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
             "-crf", "23", "-r", "24", str(out))
     return out
 
@@ -578,6 +597,7 @@ def render_mpt_style_video(
     mpt_overrides: dict | None = None,
     hold_kind: str = DEFAULT_HOLD_KIND,
     video_template: str | None = None,
+    watermark_text: str = "",
 ) -> dict:
     """Script -> voice -> visuals -> captions -> sound (spec §5 order).
 
@@ -702,16 +722,25 @@ def render_mpt_style_video(
     concat_list.write_text("".join(
         f"file '{Path(s['segment_path']).resolve()}'\n" for s in segments
     ))
-    combined = out_dir / "combined.mp4"
-    _ffmpeg("-f", "concat", "-safe", "0", "-i", str(concat_list),
-            "-i", str(audio_path), "-map", "0:v", "-map", "1:a",
-            "-c:v", "copy",
-            "-c:a", "aac", "-b:a", "128k",
-            "-t", f"{total_video:.2f}", str(combined))
-
     # 4. Sound — ducked BGM under narration, -14 LUFS (§4.5/§6.6).
-    mixed = out_dir / "mixed.mp4"
+    # No BGM (the common case): loudnorm rides the concat mux itself,
+    # saving a whole extra ffmpeg pass over the file.
     bgm = require_licensed_bgm(bgm_path)
+    combined = out_dir / "combined.mp4"
+    if bgm is None:
+        _ffmpeg("-f", "concat", "-safe", "0", "-i", str(concat_list),
+                "-i", str(audio_path), "-map", "0:v", "-map", "1:a",
+                "-c:v", "copy",
+                "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",
+                "-c:a", "aac", "-b:a", "128k",
+                "-t", f"{total_video:.2f}", str(combined))
+    else:
+        _ffmpeg("-f", "concat", "-safe", "0", "-i", str(concat_list),
+                "-i", str(audio_path), "-map", "0:v", "-map", "1:a",
+                "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "128k",
+                "-t", f"{total_video:.2f}", str(combined))
+    mixed = out_dir / "mixed.mp4"
     if bgm is not None:
         # sidechaincompress needs narration as the sidechain input:
         # [2:a] music -> duck filter (sidechain=[1:a]) -> [bgm];
@@ -728,11 +757,7 @@ def render_mpt_style_video(
                 "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
                 "-t", f"{total_video:.2f}", str(mixed))
     else:
-        _ffmpeg("-i", str(combined), "-i", str(audio_path),
-                "-map", "0:v", "-map", "1:a",
-                "-af", "loudnorm=I=-14:TP=-1.5:LRA=11",
-                "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
-                "-t", f"{total_video:.2f}", str(mixed))
+        mixed = combined  # loudnorm already applied in the mux above
 
     # 5. Captions LAST, on the final canvas (spec §5 invariant), via P0 ASS.
     final = out_dir / "video.mp4"
@@ -741,10 +766,29 @@ def render_mpt_style_video(
         secondary_template_key=secondary_template_key,
         captions_mode=captions_mode,
         caption_override=caption_override,
+        watermark_text=watermark_text or "",
     )
+    # Wave 6: burn_in gates caption readability (egregious refuses the
+    # render, warn lands in the .caption_style.json sidecar).
     burn_in(mixed, transcript, final, style=style)
     # burn_in writes <output>.ass next to the output (out.with_suffix).
     ass_sidecar = final.with_suffix(".ass")
+    caption_readability = None
+    caption_cues = None
+    caption_fg, caption_bg = "#FFFFFF", "#000000"
+    if captions_mode != "none":
+        from backend.captions.burn import (
+            _transcript_words, caption_cues_for_words)
+        _tpl = style.resolve_template()
+        caption_cues = caption_cues_for_words(
+            _transcript_words(transcript), _tpl)
+        caption_fg = _tpl.primary
+        caption_bg = _tpl.box_colour if _tpl.boxed else _tpl.outline
+    _style_sidecar = final.with_suffix(".caption_style.json")
+    if _style_sidecar.exists():
+        caption_readability = json.loads(
+            _style_sidecar.read_text(encoding="utf-8")).get(
+                "caption_readability")
 
     # 6. Visual QA + post-render scoring (§6.7) — sampled frames of the
     # FINISHED file must carry a real visual layer; caption-only/blank
@@ -754,7 +798,10 @@ def render_mpt_style_video(
     visual_qa = analyze_video_visuals(final)
     post = score_finished_video(transcript.text or strip_prosody_tags(script),
                                 topic=topic, transcript=transcript,
-                                visual_qa=visual_qa)
+                                visual_qa=visual_qa,
+                                caption_cues=caption_cues,
+                                caption_fg=caption_fg,
+                                caption_bg=caption_bg)
     report = {
         "job_id": job_id,
         "template": template_key,
@@ -782,6 +829,7 @@ def render_mpt_style_video(
         "bgm": {"file": str(bgm) if bgm else None,
                 "ducking": bool(bgm), "volume_base": MPT_DEFAULTS["bgm_volume"]},
         "post_render_score": post,
+        "caption_readability": caption_readability,
         "visual_qa": visual_qa,
         "visual_layer": bool(visual_qa.get("visual_layer")),
         "disposition": post["disposition"],

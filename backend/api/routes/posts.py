@@ -12,6 +12,7 @@ from backend.models.page import Page
 from backend.models.post import Post
 from backend.publishing import InstagramRetryConflict, dispatch_post, retry_instagram_crosspost
 from backend.security.auth import require_user
+from backend.security.roles import effective_owner_id
 from backend.security.guardrails import validate_post
 from datetime import datetime, timezone
 import hashlib
@@ -20,10 +21,10 @@ import json
 router = APIRouter()
 
 
-from pydantic import BaseModel
+from backend.validation import StrictBaseModel
 
 
-class InstagramRetryRequest(BaseModel):
+class InstagramRetryRequest(StrictBaseModel):
     """Optional body: replacement_media_url from a re-upload (manual
     upload) when the original file was lost to a redeploy."""
 
@@ -59,9 +60,10 @@ def retry_instagram(post_id: int, request: Request,
     toast the reason instead of a generic HTTP error.
     """
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     try:
         return retry_instagram_crosspost(
-            db, post_id=post_id, user_id=user.id,
+            db, post_id=post_id, user_id=owner_id, actor_id=user.id,
             replacement_media_url=payload.replacement_media_url if payload else None)
     except LookupError:
         raise HTTPException(404, "Post not found") from None

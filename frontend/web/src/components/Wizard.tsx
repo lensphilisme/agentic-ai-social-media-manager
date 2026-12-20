@@ -26,15 +26,22 @@ export function WizardProgress({
 }) {
   const pct = steps.length > 1 ? Math.round((current / (steps.length - 1)) * 100) : 100;
   const rootRef = useRef<HTMLDivElement>(null);
-  const mounted = useRef(false);
+  const previousStep = useRef(current);
   useEffect(() => {
     // Step changes land at the top of the wizard, not wherever the
-    // previous step happened to be scrolled to.
-    if (!mounted.current) { mounted.current = true; return; }
+    // previous step happened to be scrolled to. Guard on the step
+    // actually changing: a remount (tab switch back, StrictMode
+    // re-effect) must not steal focus from wherever the user is.
+    if (previousStep.current === current) return;
+    previousStep.current = current;
     rootRef.current?.scrollIntoView({ block: "start", behavior: "instant" as ScrollBehavior });
+    // Move focus too: the Next/Back button that was just pressed may
+    // unmount or change meaning on the new step, which otherwise drops
+    // keyboard/screen-reader users back to <body> with no announcement.
+    rootRef.current?.focus({ preventScroll: true });
   }, [current]);
   return (
-    <div ref={rootRef} className="scroll-mt-4 space-y-3" aria-label="Progress">
+    <div ref={rootRef} tabIndex={-1} role="group" className="scroll-mt-4 space-y-3 rounded-xl" aria-label={`Step ${current + 1} of ${steps.length}: ${steps[current]?.label ?? ""}`}>
       <div className="flex items-center justify-between gap-3 text-sm">
         <span className="font-medium text-foreground/85">
           Step {current + 1} of {steps.length} — {steps[current]?.label}
@@ -124,7 +131,7 @@ export function WizardNav({
           disabled={nextDisabled || busy}
           className={`flex-1 sm:flex-none sm:px-8 ${nextPrimary ? "action action-primary" : "action"}`}
         >
-          {busy ? "Working…" : nextLabel}
+          {busy ? <span role="status">Working…</span> : nextLabel}
         </button>
       )}
     </div>

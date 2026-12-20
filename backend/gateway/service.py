@@ -44,6 +44,76 @@ KINDS = {"text", "image", "video"}
 TERMINAL = {"done", "failed", "expired"}
 ACTIVE = ("pending", "processing")
 
+# Batch limits (Wave 10-C). These mirror the limits already enforced
+# elsewhere so the UI can state one set of numbers and the broker can
+# reject an over-size batch before it queues:
+# - images per batch: media_engine MediaGenerateRequest.number_of_images
+#   (ge=1, le=4) and MediaGenerationEngine._generate_many.
+# - AI art images per video: video_pipeline.motion_design
+#   GATEWAY_ART_MAX_IMAGES (one gateway image per beat/shot).
+# - chained clips per video: settings.fal_max_clips (ai_video safety cap).
+IMAGE_BATCH_LIMIT = 4
+VIDEO_ART_IMAGE_LIMIT = 6
+
+# Fairness window (wave 11). Round-robin alone bounds starvation by
+# flood *position* only if the victim is inside the claim scan: the
+# scan used to take the oldest 500 pending rows, so a flood larger
+# than the scan (raised caps / direct rows) could push a waiting user
+# out of the candidate set entirely, claim after claim. Now:
+# - the scan takes at most CLAIM_SCAN_PER_USER rows per user (a
+#   row_number window), so every waiting user is always a candidate;
+# - a user's priority base (processing + recently claimed) is capped
+#   at FAIRNESS_WINDOW levels, and only their first FAIRNESS_WINDOW
+#   queued rows compete in the first pass — the rest rank after every
+#   other user's window rows. A victim's wait is bounded by the number
+#   of distinct waiting users, never by one user's flood volume.
+# - claims from the last FAIRNESS_RECENT_S count toward the base, so
+#   a fast-completing flooder cannot keep re-taking level 0 ahead of
+#   someone who has waited through the window.
+FAIRNESS_WINDOW = 4
+FAIRNESS_RECENT_S = 600
+CLAIM_SCAN_PER_USER = 20  # == max claim limit; next rows enter next scan
+
+# Plain-language, user-facing copy for every queue state. No developer
+# vocabulary ("gateway", "queue", request ids, raw errors): these strings
+# are shown verbatim in the app. Timeout wording keeps the word
+# "timeout" only in provider-facing errors (see wait_for_result), where
+# the fallback chain matches on it.
+USER_MESSAGES = {
+    "pending": "Waiting its turn. This usually takes a few minutes — you can leave this page and come back.",
+    "processing": "Being made now. This usually takes a few minutes — you can leave this page and come back.",
+    "done": "Ready.",
+    # "temporarily" also keeps the provider fallback chain treating a
+    # failed request as transient, without developer vocabulary.
+    "failed": "That did not finish — it may be temporarily unavailable. Nothing was posted. Try again, and if it keeps failing, wait a few minutes first.",
+    "expired": "That took too long and was stopped, so nothing was posted. Try again — if it happens twice, wait a few minutes before retrying.",
+}
+RETRY_GUIDANCE = {
+    "pending": "No need to retry yet; it is still waiting.",
+    "processing": "No need to retry yet; it is still being made.",
+    "done": None,
+    "failed": "Safe to try again now.",
+    "expired": "Safe to try again. Waiting a few minutes helps if requests are backing up.",
+}
+
+
+def user_message(status: str) -> str:
+    return USER_MESSAGES.get(status, "We do not know the state of that request yet. Refresh in a moment.")
+
+
+def batch_limits() -> dict[str, Any]:
+    """The batch/queue limits the UI states, from the enforcing code."""
+    return {
+        "images_per_batch": IMAGE_BATCH_LIMIT,
+        "art_images_per_video": VIDEO_ART_IMAGE_LIMIT,
+        "clips_per_video": int(getattr(settings, "fal_max_clips", 24) or 24),
+        "active_per_user": int(settings.muse_gateway_max_pending_per_user),
+        "active_total": int(settings.muse_gateway_max_pending),
+        "generations_at_once_per_user": int(getattr(settings, "generation_concurrency", 2) or 2),
+        "wait_timeout_s": int(settings.muse_gateway_timeout_s),
+        "fairness_window": FAIRNESS_WINDOW,
+    }
+
 
 class GatewayError(RuntimeError):
     """Provider-facing gateway failure (timeout, queue full, failed)."""
@@ -96,7 +166,7 @@ def sweep_expired(db: Session) -> int:
                 GatewayRequest.status: "expired",
                 GatewayRequest.error: func.coalesce(
                     GatewayRequest.error,
-                    "gateway request expired before an answer arrived",
+                    USER_MESSAGES["expired"],
                 ),
                 GatewayRequest.completed_at: now,
             },
@@ -124,6 +194,8 @@ def _validate_media_url(media_url: str) -> str:
     and whitespace/control-smuggled values are rejected outright.
     """
     url = media_url.strip()
+    if len(url) > 2048:
+        raise GatewayValidationError("media_url is too long (at most 2048 characters)")
     if not url or url != media_url or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
         raise GatewayValidationError("media_url is not a valid URL")
     if url.startswith("/media-files/") and not url.startswith("//") and "\\" not in url:
@@ -149,6 +221,58 @@ def validate_params(params: dict[str, Any] | None) -> dict[str, Any]:
     return params
 
 
+_BATCH_KEYS = {
+    # params key -> (kinds it applies to, limit, plain label)
+    "number_of_images": ({"image"}, IMAGE_BATCH_LIMIT, "images"),
+    "image_count": ({"image"}, IMAGE_BATCH_LIMIT, "images"),
+    "images": ({"image"}, IMAGE_BATCH_LIMIT, "images"),
+    "art_images": ({"video"}, VIDEO_ART_IMAGE_LIMIT, "AI pictures in one video"),
+    "art_image_count": ({"video"}, VIDEO_ART_IMAGE_LIMIT, "AI pictures in one video"),
+    "clip_count": ({"video"}, None, "clips in one video"),  # limit: fal_max_clips
+    "clips": ({"video"}, None, "clips in one video"),
+    "batch_size": ({"image", "video"}, None, "items in one batch"),
+    "count": ({"image", "video"}, None, "items in one batch"),
+}
+
+
+def validate_batch_params(kind: str, params: dict[str, Any] | None) -> None:
+    """Reject an over-size image/video batch before it queues.
+
+    The media routes already cap number_of_images at 4 and the video
+    pipeline caps art images (6) and chained clips (fal_max_clips), but
+    a direct gateway-media caller could ask for any count in params and
+    nothing checked it. Counts may be an int or a list (its length).
+    Non-numeric values are left to the downstream consumer.
+    """
+    limits = batch_limits()
+    for key, value in (params or {}).items():
+        spec = _BATCH_KEYS.get(str(key))
+        if spec is None:
+            continue
+        kinds, limit, label = spec
+        if kind not in kinds:
+            continue
+        if limit is None:
+            limit = (
+                limits["clips_per_video"]
+                if label.startswith("clips")
+                else (IMAGE_BATCH_LIMIT if kind == "image" else VIDEO_ART_IMAGE_LIMIT)
+            )
+        count = len(value) if isinstance(value, (list, tuple)) else value
+        if isinstance(count, bool):
+            # true/false is not a count (bool subclasses int: True == 1
+            # would silently queue a 1-item batch).
+            raise GatewayValidationError(
+                f"Please ask for between 1 and {limit} {label} at a time."
+            )
+        if not isinstance(count, (int, float)):
+            continue
+        if count < 1 or count > limit:
+            raise GatewayValidationError(
+                f"Please ask for between 1 and {limit} {label} at a time."
+            )
+
+
 def enqueue(
     db: Session,
     *,
@@ -167,6 +291,7 @@ def enqueue(
             f"cap {settings.muse_gateway_max_prompt_chars})"
         )
     params = validate_params(params)
+    validate_batch_params(kind, params)
     sweep_expired(db)
     # Serialize the count-then-insert cap check on Postgres with a
     # transaction-scoped advisory lock; on SQLite the write itself
@@ -178,18 +303,27 @@ def enqueue(
     if active >= settings.muse_gateway_max_pending:
         db.rollback()
         raise GatewayQueueFull(
-            f"gateway queue full ({active} active, cap "
-            f"{settings.muse_gateway_max_pending}); retry later"
+            "Too many requests are waiting right now. "
+            "Wait a few minutes and try again."
         )
+    # Per-user cap also binds the system bucket (user_id NULL): without
+    # it, any caller that omits user_id bypasses the per-user cap and
+    # can fill the whole global queue (Wave 5 fuzz).
     if user_id is not None:
-        mine = active_q.filter(GatewayRequest.user_id == user_id).count()
-        if mine >= settings.muse_gateway_max_pending_per_user:
-            db.rollback()
-            raise GatewayQueueFull(
-                f"gateway queue full for this user ({mine} active, cap "
-                f"{settings.muse_gateway_max_pending_per_user}); retry later"
-            )
+        mine_q = active_q.filter(GatewayRequest.user_id == user_id)
+    else:
+        mine_q = active_q.filter(GatewayRequest.user_id.is_(None))
+    mine = mine_q.count()
+    if mine >= settings.muse_gateway_max_pending_per_user:
+        db.rollback()
+        raise GatewayQueueFull(
+            "You already have several requests waiting. "
+            "Let one finish, then try again."
+        )
+    # TTL is capped: an unbounded ttl_seconds would pin queue slots
+    # (and the caps above) effectively forever.
     ttl = ttl_seconds or (settings.muse_gateway_timeout_s + 120)
+    ttl = max(30, min(int(ttl), 3600))
     row = GatewayRequest(
         id=str(uuid.uuid4()),
         kind=kind,
@@ -206,13 +340,53 @@ def enqueue(
     return row
 
 
+def fair_order(
+    pending: list[tuple[str, int | None, datetime]],
+    in_flight: dict[int | None, int] | None = None,
+    *,
+    window: int = FAIRNESS_WINDOW,
+) -> list[str]:
+    """Round-robin/fair-share claim order across users (Wave 10-C,
+    bounded window wave 11).
+
+    ``pending`` is (id, user_id, created_at); the system bucket
+    (user_id None) is its own user. Each user's rows keep creation
+    order, but a row's priority level is how many of that user's
+    requests are already being served (capped at ``window``) plus its
+    position in that user's own queue — so a user with nothing in
+    flight is served before a second/third request from a user
+    already being served. Only a user's first ``window`` queued rows
+    compete in the first pass; deeper flood rows rank after every
+    other user's window rows (they still fill a claim when nobody
+    else is waiting). Ties (same level) go to the oldest first.
+    """
+    window = max(1, int(window or FAIRNESS_WINDOW))
+    in_flight = in_flight or {}
+    by_user: dict[int | None, list[tuple[str, datetime]]] = {}
+    for request_id, user_id, created_at in sorted(
+        pending, key=lambda r: (_aware(r[2]) or _now(), r[0])
+    ):
+        by_user.setdefault(user_id, []).append((request_id, _aware(created_at) or _now()))
+    first_pass: list[tuple[int, datetime, str]] = []
+    overflow: list[tuple[int, datetime, str]] = []
+    for user_id, rows in by_user.items():
+        base = min(window, int(in_flight.get(user_id, 0) or 0))
+        for index, (request_id, created_at) in enumerate(rows):
+            entry = (base + index, created_at, request_id)
+            (first_pass if index < window else overflow).append(entry)
+    first_pass.sort(key=lambda r: (r[0], r[1], r[2]))
+    overflow.sort(key=lambda r: (r[0], r[1], r[2]))
+    return [request_id for _, _, request_id in first_pass + overflow]
+
+
 def claim(db: Session, *, limit: int = 5) -> list[GatewayRequest]:
     """Atomically claim up to ``limit`` pending rows.
 
     Each row is taken with a CAS UPDATE guarded on status='pending'
     (and not expired); rowcount 0 means another claimant won it, so
     concurrent claims always return disjoint sets. Candidates are
-    scanned in creation order, skipping rows lost to a race.
+    scanned in fair-share order across users (see ``fair_order``),
+    skipping rows lost to a race.
     """
     sweep_expired(db)
     limit = max(1, min(int(limit or 5), 20))
@@ -220,15 +394,64 @@ def claim(db: Session, *, limit: int = 5) -> list[GatewayRequest]:
     tried: set[str] = set()
     while len(claimed_ids) < limit:
         now = _now()
-        q = (
-            db.query(GatewayRequest.id)
+        # Per-user scan cap (wave 11 fairness window): at most
+        # CLAIM_SCAN_PER_USER rows per user enter the candidate set,
+        # so a flood cannot push another waiting user out of the scan
+        # however large it grows. The 500-row overall bound then only
+        # limits how many *distinct users* one scan considers, oldest
+        # first — starvation is bounded by waiting users, not volume.
+        ranked = (
+            db.query(
+                GatewayRequest.id.label("id"),
+                GatewayRequest.user_id.label("user_id"),
+                GatewayRequest.created_at.label("created_at"),
+                func.row_number()
+                .over(
+                    partition_by=GatewayRequest.user_id,
+                    order_by=(
+                        GatewayRequest.created_at.asc(),
+                        GatewayRequest.id.asc(),
+                    ),
+                )
+                .label("rn"),
+            )
             .filter(GatewayRequest.status == "pending")
             .filter(_not_expired(now))
-            .order_by(GatewayRequest.created_at.asc(), GatewayRequest.id.asc())
+            .subquery()
         )
-        if tried:
-            q = q.filter(GatewayRequest.id.notin_(tried))
-        candidates = [r[0] for r in q.limit(limit - len(claimed_ids)).all()]
+        pending = [
+            (r[0], r[1], r[2])
+            for r in db.query(ranked.c.id, ranked.c.user_id, ranked.c.created_at)
+            .filter(ranked.c.rn <= CLAIM_SCAN_PER_USER)
+            .order_by(ranked.c.created_at.asc(), ranked.c.id.asc())
+            .limit(500)
+            .all()
+            if r[0] not in tried
+        ]
+        if not pending:
+            break
+        in_flight = {
+            user_id: int(count)
+            for user_id, count in db.query(
+                GatewayRequest.user_id, func.count(GatewayRequest.id)
+            )
+            .filter(GatewayRequest.status == "processing")
+            .group_by(GatewayRequest.user_id)
+            .all()
+        }
+        # Recently claimed work counts toward the base too (capped in
+        # fair_order): finishing fast must not let a flooder re-take
+        # level 0 ahead of a user who waited through the window.
+        recent_since = now - timedelta(seconds=FAIRNESS_RECENT_S)
+        for user_id, count in (
+            db.query(GatewayRequest.user_id, func.count(GatewayRequest.id))
+            .filter(GatewayRequest.claimed_at.isnot(None))
+            .filter(GatewayRequest.claimed_at >= recent_since)
+            .group_by(GatewayRequest.user_id)
+            .all()
+        ):
+            in_flight[user_id] = max(in_flight.get(user_id, 0), int(count))
+        candidates = fair_order(pending, in_flight)[: limit - len(claimed_ids)]
         if not candidates:
             break
         for request_id in candidates:
@@ -357,7 +580,7 @@ def fail(db: Session, *, request_id: str, error: str) -> GatewayRequest | None:
         request_id=request_id,
         values={
             GatewayRequest.status: "failed",
-            GatewayRequest.error: (error or "gateway request failed")[:2000],
+            GatewayRequest.error: (error or USER_MESSAGES["failed"])[:2000],
             GatewayRequest.completed_at: _now(),
         },
     )
@@ -378,23 +601,60 @@ def wait_for_result(
     """
     timeout = settings.muse_gateway_timeout_s if timeout_s is None else timeout_s
     deadline = time.monotonic() + timeout
+    last_status = "unknown"
     while True:
-        db.expire_all()
-        row = db.get(GatewayRequest, request_id)
+        try:
+            db.expire_all()
+            row = db.get(GatewayRequest, request_id)
+        except Exception:
+            # Cold-start / slow / deadlocked DB mid-wait: the gateway
+            # request itself may still complete, so keep polling until
+            # the deadline instead of failing the generation outright.
+            # Rollback also frees the pooled connection between polls --
+            # a minutes-long wait must not pin one (publish starves).
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            if time.monotonic() >= deadline:
+                raise GatewayError(USER_MESSAGES["expired"] + " (timeout)") from None
+            time.sleep(min(poll_s, max(0.05, deadline - time.monotonic())))
+            continue
         if row is None:
-            raise GatewayError("gateway request disappeared")
+            db.rollback()
+            raise GatewayError(USER_MESSAGES["failed"])
+        last_status = row.status
         if row.status == "done":
             return row
         if row.status in {"failed", "expired"}:
+            # Plain copy only: the stored error can carry developer
+            # wording from the answering agent and must not surface.
+            # "(timeout)" keeps the fallback chain treating expiry as
+            # transient (see FallbackProvider markers).
+            db.rollback()
             raise GatewayError(
-                f"gateway request {row.status}: {row.error or 'no detail'}"
-                + (" (timeout)" if row.status == "expired" else "")
+                user_message(last_status)
+                + (" (timeout)" if last_status == "expired" else "")
             )
+        # Release the connection/transaction before sleeping.
+        db.rollback()
         if time.monotonic() >= deadline:
-            raise GatewayError(
-                f"gateway timeout after {timeout:.0f}s waiting for Muse "
-                f"(request {request_id} still {row.status})"
-            )
+            # Free the queue slot if nobody claimed it yet; a claimed
+            # (processing) row is left alone -- its respond CAS decides.
+            try:
+                db.query(GatewayRequest).filter(
+                    GatewayRequest.id == request_id,
+                    GatewayRequest.status == "pending",
+                ).update(
+                    {GatewayRequest.status: "expired",
+                     GatewayRequest.error: USER_MESSAGES["expired"],
+                     GatewayRequest.completed_at: _now()},
+                    synchronize_session=False,
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+            raise GatewayError(USER_MESSAGES["expired"] + " (timeout)")
         time.sleep(min(poll_s, max(0.05, deadline - time.monotonic())))
 
 
@@ -410,12 +670,117 @@ def request_payload(row: GatewayRequest) -> dict[str, Any]:
     }
 
 
+def hook_health(db: Session, *, now: datetime | None = None,
+                include_detail: bool = True) -> dict[str, Any]:
+    """Is the agent hook actually picking work up? (Wave 10-C/11)
+
+    Never prompts, responses, request ids, user ids, or secrets.
+    Wave 11 admin restriction: regular signed-in users get the
+    aggregate view only (status, message, global pending/processing
+    counts, checked_at) — enough for the dashboard stale row and
+    the account panel. Detail fields (oldest ages, last
+    claim/answer/activity times, stale threshold) describe other
+    users' activity timing, so they are admin-only
+    (``include_detail=True``, decided by the route).
+
+    Honest states: ``unknown`` when nothing has ever been claimed or
+    answered (we cannot claim the hook works), ``waiting`` when work
+    is queued but still young, ``stale`` when the oldest waiting (or
+    in-progress) request has outlived the normal wait window with no
+    newer claim/answer activity, ``idle``/``healthy`` otherwise.
+    """
+    sweep_expired(db)
+    now = _aware(now) or _now()
+    stale_after_s = int(settings.muse_gateway_timeout_s)
+
+    def _count(status: str) -> int:
+        return db.query(GatewayRequest).filter(GatewayRequest.status == status).count()
+
+    def _oldest(status: str) -> datetime | None:
+        value = (
+            db.query(func.min(GatewayRequest.created_at))
+            .filter(GatewayRequest.status == status)
+            .scalar()
+        )
+        return _aware(value)
+
+    def _latest(column) -> datetime | None:
+        return _aware(db.query(func.max(column)).scalar())
+
+    pending = _count("pending")
+    processing = _count("processing")
+    oldest_pending = _oldest("pending")
+    oldest_processing = _oldest("processing")
+    last_claimed = _latest(GatewayRequest.claimed_at)
+    last_answered = _latest(GatewayRequest.completed_at)
+    activity = [t for t in (last_claimed, last_answered) if t is not None]
+    last_activity = max(activity) if activity else None
+
+    def _age(moment: datetime | None) -> int | None:
+        return max(0, int((now - moment).total_seconds())) if moment else None
+
+    oldest_pending_age_s = _age(oldest_pending)
+    oldest_processing_age_s = _age(oldest_processing)
+    waiting_too_long = (
+        oldest_pending_age_s is not None and oldest_pending_age_s > stale_after_s
+    )
+    processing_too_long = (
+        oldest_processing_age_s is not None
+        and oldest_processing_age_s > stale_after_s
+        and (last_answered is None or (now - last_answered).total_seconds() > stale_after_s)
+    )
+    if waiting_too_long or processing_too_long:
+        status = "stale"
+        message = (
+            "Requests are waiting longer than usual and nothing has been "
+            "picked up recently. Generation may be paused — try again in a "
+            "few minutes, and check that your Muse agent is running."
+        )
+    elif pending or processing:
+        status = "waiting"
+        message = "Requests are waiting or being made. This usually takes a few minutes."
+    elif last_activity is None:
+        status = "unknown"
+        message = (
+            "No requests yet, so we cannot tell whether generation is "
+            "connected. Make a first request to check."
+        )
+    else:
+        status = "idle"
+        message = "Nothing is waiting. The last request was picked up and answered."
+    health: dict[str, Any] = {
+        "status": status,
+        "message": message,
+        "pending": pending,
+        "processing": processing,
+        "checked_at": now.isoformat(),
+        "detail_available": bool(include_detail),
+    }
+    if include_detail:
+        health.update({
+            "oldest_pending_age_s": oldest_pending_age_s,
+            "oldest_processing_age_s": oldest_processing_age_s,
+            "last_claimed_at": last_claimed.isoformat() if last_claimed else None,
+            "last_answered_at": last_answered.isoformat() if last_answered else None,
+            "last_activity_at": last_activity.isoformat() if last_activity else None,
+            "stale_after_s": stale_after_s,
+        })
+    return health
+
+
 def status_payload(row: GatewayRequest) -> dict[str, Any]:
-    """App/UI-facing status (no prompt echo)."""
+    """App/UI-facing status (no prompt echo).
+
+    ``message``/``retry_guidance`` are the plain-language copy the UI
+    shows; ``error`` is kept for compatibility but the UI must prefer
+    ``message`` (raw errors can carry developer wording).
+    """
     return {
         "id": row.id,
         "kind": row.kind,
         "status": row.status,
+        "message": user_message(row.status),
+        "retry_guidance": RETRY_GUIDANCE.get(row.status),
         "response_text": row.response_text,
         "media_url": row.media_url,
         "error": row.error,

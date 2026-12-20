@@ -49,7 +49,10 @@ def check_generation_concurrency(active: int) -> None:
 
 def reserve_generation(user_id: int, kind: str, amount: int = 1) -> None:
     from backend.db.session import SessionLocal
-    if kind not in {'text', 'image'} or not 1 <= amount <= 100:
+    # amount must be a real int: 1.5 / True / "1" previously slipped
+    # the range check and under-charged the daily quota (Wave 5 fuzz).
+    if (kind not in {'text', 'image'} or isinstance(amount, bool)
+            or not isinstance(amount, int) or not 1 <= amount <= 100):
         raise ValueError('Invalid generation reservation')
     with SessionLocal() as db:
         db.query(User).filter(User.id == user_id).update({User.daily_text_limit: User.daily_text_limit}, synchronize_session=False)
@@ -60,12 +63,30 @@ def reserve_generation(user_id: int, kind: str, amount: int = 1) -> None:
         row = db.query(GenerationUsage).filter_by(user_id=user_id, day=day, kind=kind).first()
         limit = user.daily_text_limit if kind == 'text' else user.daily_image_limit
         if (row.count if row else 0) + amount > limit:
+            # Wave 8 webhook (deduped per kind/day/level): quota exhausted.
+            from backend.external_access import emit_event_best_effort
+
+            emit_event_best_effort(
+                user_id=user_id, event_type="quota",
+                event_id=f"quota:{kind}:{day}:exhausted",
+                data={"kind": kind, "used": row.count if row else 0,
+                      "limit": limit, "level": "exhausted", "day": day})
             raise HTTPException(429, f'Daily {kind} generation quota exhausted; resets at midnight in {user.timezone}')
         if row:
             row.count += amount
         else:
-            db.add(GenerationUsage(user_id=user_id, day=day, kind=kind, count=amount))
+            row = GenerationUsage(user_id=user_id, day=day, kind=kind, count=amount)
+            db.add(row)
         db.commit()
+        # Wave 8 webhook: warn once per kind/day when crossing 80%.
+        if limit and row.count >= limit * 0.8:
+            from backend.external_access import emit_event_best_effort
+
+            emit_event_best_effort(
+                user_id=user_id, event_type="quota",
+                event_id=f"quota:{kind}:{day}:warning",
+                data={"kind": kind, "used": row.count, "limit": limit,
+                      "level": "warning", "day": day})
 
 
 def guard_legacy_generation(request: Request, user: User = Depends(require_user)):
@@ -79,7 +100,36 @@ def guard_legacy_generation(request: Request, user: User = Depends(require_user)
         kind = 'text'
     elif path in {'/images/generate', '/video/veo/generate', '/stability/remove-background', '/stability/replace-background-and-relight/start'}:
         kind = 'image'
-    with generation_slot(user.id):
+    # Team workspace: quota + concurrency slot belong to the workspace
+    # owner, not the editor acting in it.
+    from backend.security.roles import effective_owner_id
+
+    owner_id = effective_owner_id(request, user.id)
+    with generation_slot(owner_id):
         if kind:
-            reserve_generation(user.id, kind)
+            reserve_generation(owner_id, kind)
         yield
+
+
+def refund_generation(user_id: int, kind: str, amount: int = 1) -> None:
+    """Give back a reservation whose work never ran (crashed/stale job).
+
+    Best-effort and floored at zero: a refund must never fail the
+    recovery path that calls it, nor mint quota.
+    """
+    if (kind not in {'text', 'image'} or isinstance(amount, bool)
+            or not isinstance(amount, int) or not 1 <= amount <= 100):
+        return  # a malformed refund must never move the counter
+    try:
+        from backend.db.session import SessionLocal
+        with SessionLocal() as db:
+            user = db.get(User, user_id)
+            if not user:
+                return
+            day = datetime.now(timezone.utc).astimezone(ZoneInfo(user.timezone)).date().isoformat()
+            row = db.query(GenerationUsage).filter_by(user_id=user_id, day=day, kind=kind).first()
+            if row and row.count > 0:
+                row.count = max(0, row.count - amount)
+                db.commit()
+    except Exception:
+        pass

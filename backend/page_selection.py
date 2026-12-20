@@ -15,7 +15,7 @@ from backend.models.agent import Agent
 from backend.models.page import Page
 
 
-def selected_pages(db: Session, agent: Agent) -> list[Page]:
+def selected_pages(db: Session, agent: Agent, primary_map: dict | None = None) -> list[Page]:
     """The agent's selected pages, primary first.
 
     Falls back to the primary page when the M2M is empty (legacy
@@ -25,7 +25,10 @@ def selected_pages(db: Session, agent: Agent) -> list[Page]:
     pages = list(getattr(agent, "pages", None) or [])
     by_id = {int(p.id): p for p in pages}
     if agent.page_id and int(agent.page_id) not in by_id:
-        primary = db.get(Page, agent.page_id)
+        # primary_map lets list endpoints batch this fallback (N+1 fix);
+        # when supplied it is authoritative (missing = page gone).
+        primary = (primary_map.get(int(agent.page_id)) if primary_map is not None
+                   else db.get(Page, agent.page_id))
         if primary is not None:
             by_id[int(primary.id)] = primary
     ordered = sorted(by_id.values(), key=lambda p: int(p.id))

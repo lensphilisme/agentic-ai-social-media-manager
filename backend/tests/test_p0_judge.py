@@ -146,16 +146,26 @@ class PayoffGapTests(unittest.TestCase):
         self.assertTrue(result["passed"], result)
 
     def test_long_sentence_without_punctuation_fails(self):
-        # Evenly spaced words, no gap — but one 6s+ sentence, no period.
+        # Wave 5 recalibration: a normal spoken sentence over the payoff
+        # interval is a graduated soft deduction, not a hard fail (the
+        # canned What-If failed on exactly this). An extreme run-on
+        # (>2x the interval) still hard-fails.
         words = "the moon keeps drifting further away from earth every single year now".split()
         timings = _timed_words(words, step=0.5, dur=0.45)
         result = score_draft(
             "The moon keeps drifting further away from earth every single year now.",
             guardrails={}, topic="space", word_timings=timings,
         )
-        self.assertFalse(result["checks"]["payoff_gaps"], result)
-        self.assertFalse(result["passed"], result)
+        self.assertTrue(result["checks"]["payoff_gaps"], result)
+        self.assertGreater(result["checks"]["payoff_deduction"], 0)
         self.assertGreater(result["checks"]["max_no_punctuation_s"], 5.0)
+        run_on = _timed_words(words * 2, step=0.5, dur=0.45)
+        extreme = score_draft(
+            " ".join(words * 2) + ".",
+            guardrails={}, topic="space", word_timings=run_on,
+        )
+        self.assertFalse(extreme["checks"]["payoff_gaps"], extreme)
+        self.assertFalse(extreme["passed"], extreme)
 
     def test_transcript_object_with_words(self):
         transcript = Transcript(

@@ -131,6 +131,26 @@ def _video_post_session(db):
     return SessionLocal(), True
 
 
+def _watermark_text(agent: Agent, db, page_id: int | None) -> str:
+    """Watermark = the Page's name (what viewers see), never the
+    internal agent name. Custom agent watermark_text wins only when
+    no target Page is known; disabled watermark stays off."""
+    if not getattr(agent, "watermark_enabled", True):
+        return ""
+    if page_id is not None:
+        try:
+            session, owns = _video_post_session(db)
+            try:
+                page = session.get(Page, int(page_id))
+                if page is not None and (page.name or "").strip():
+                    return page.name.strip()
+            finally:
+                if owns:
+                    session.close()
+        except Exception:
+            pass
+    return (getattr(agent, "watermark_text", "") or "").strip()
+
 def _kokoro_speak(text: str, out_path: Path) -> Path:
     """Narrate ``text`` into ``out_path`` (WAV) via the unified TTS chain.
 
@@ -201,6 +221,7 @@ def _generate_moneyprinter_video(
         mpt_overrides=mpt_overrides, hold_kind=hold_kind,
         video_template=video_template,
         caption_override=caption_override,
+        watermark_text=_watermark_text(agent, db, page_id),
     )
     # QA gate BEFORE stamping: caption-only/blank raises, no draft Post.
     visual_qa = assert_visual_layer(result["video_path"])
@@ -304,6 +325,7 @@ def _generate_ai_provider_video(
             template_key=template_key, captions_mode=captions_mode,
             secondary_template_key=video_tpl.pipeline.secondary_caption_template,
             caption_override=caption_override,
+            watermark_text=_watermark_text(agent, db, page_id),
         ),
     )
     post = None
@@ -386,7 +408,7 @@ def _visual_base_video(
         "-i", str(audio_path),
         "-map", "0:v", "-map", "1:a",
         "-t", f"{duration:.2f}",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         "-c:a", "aac", str(out_path),
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
@@ -601,12 +623,30 @@ def generate_ai_video(
     transcript = Transcript(language="en", duration=duration, segments=segments, text=narration)
     # Judge the script with the same deterministic judge as the orchestrator.
     # No word timings exist here, so the payoff check is skipped.
+    # Wave 6: caption cues as the burn will draw them (grouped lines
+    # over the per-beat segments + template colours) run the judge's
+    # readability check; burn_in itself hard-fails only egregious cues.
+    caption_cues = None
+    caption_fg, caption_bg = "#FFFFFF", "#000000"
+    if captions_mode != "none":
+        from backend.captions.burn import (
+            _transcript_words, caption_cues_for_words)
+        _tpl = CaptionStyle(
+            template_key=template_key,
+            caption_override=caption_override).resolve_template()
+        caption_cues = caption_cues_for_words(
+            _transcript_words(transcript), _tpl)
+        caption_fg = _tpl.primary
+        caption_bg = _tpl.box_colour if _tpl.boxed else _tpl.outline
     judge = score_draft(
         narration,
         guardrails=dict(agent.guardrails or {}),
         topic=topic,
         transcript=transcript,
         captions_mode=captions_mode,
+        caption_cues=caption_cues,
+        caption_fg=caption_fg,
+        caption_bg=caption_bg,
     )
     if render_style == "ai":
         return _generate_ai_provider_video(
@@ -645,6 +685,7 @@ def generate_ai_video(
             template_key=template_key, captions_mode=captions_mode,
             secondary_template_key=video_tpl.pipeline.secondary_caption_template,
             caption_override=caption_override,
+            watermark_text=_watermark_text(agent, db, target_page_id),
         ),
     )
     # QA gate BEFORE stamping, identical to the moneyprinter branch.

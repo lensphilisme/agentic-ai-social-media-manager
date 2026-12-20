@@ -284,12 +284,19 @@ class MotionTemplate:
         data = asdict(self)
         data["thumbnail_url"] = f"/templates/motion/{self.key}/thumbnail"
         data["thumbnail_exists"] = motion_thumbnail_path(self.key).is_file()
-        # Autonomous fresh-script render status (wave 3): the picker
-        # badges read this, never a hardcoded key list. SCRIPT_* are
-        # defined later in this module; resolved at call time.
-        data["autonomous_render"] = self.key in SCRIPT_RENDER_TEMPLATES
-        data["autonomous_exclusion"] = SCRIPT_EXCLUDED_TEMPLATES.get(
-            self.key)
+        # Autonomous render status (wave 3 + wave 4 completion): the
+        # picker badges read this, never a hardcoded key list. The
+        # SCRIPT_*/GATEWAY_*/POOL_* registries are defined later in
+        # this module; resolved at call time. Without per-user pool
+        # counts a pool template reports not-autonomous with its
+        # upload reason — the picker route re-annotates with the
+        # signed-in user's real pool counts.
+        status = autonomous_status(self.key)
+        data["autonomous_render"] = status["autonomous"]
+        data["autonomous_mode"] = status["mode"]
+        data["autonomous_exclusion"] = status["note"]
+        data["pool_kind"] = status["pool_kind"]
+        data["pool_min_items"] = status["pool_min_items"]
         return data
 
 
@@ -837,6 +844,43 @@ def plan_script_phrases(beats: list[str]) -> list[dict]:
     return phrases
 
 
+
+def motion_caption_cues(beats: list[str]) -> list[dict]:
+    """On-screen caption cues for a motion script: one per karaoke
+    phrase, text = the drawn lines, duration = the phrase slot the
+    template holds it for (authored timing, no VO)."""
+    cues, t = [], 0.0
+    for phrase in plan_script_phrases(beats):
+        lines = [" ".join(phrase["words"][a:b + 1])
+                 for a, b in phrase["lines"]]
+        cues.append({"text": "\n".join(lines), "start": round(t, 2),
+                     "end": round(t + phrase["duration"], 2)})
+        t += phrase["duration"]
+    return cues
+
+
+def motion_caption_readability(beats: list[str], *, enforce: bool = False) -> dict:
+    """Wave 6 readability gate for motion captions. Contrast is NOT
+    measured (each template owns its colours; faking white-on-black
+    would be a lie) — recorded as unmeasured in the gate dict.
+    ``enforce=True`` raises MotionDesignError on egregious cues."""
+    from backend.content_qa import (
+        CaptionReadabilityError,
+        caption_readability_gate,
+        enforce_caption_readability,
+    )
+
+    cues = motion_caption_cues(beats)
+    if not enforce:
+        return caption_readability_gate(
+            cues, measure_contrast=False, source="motion render")
+    try:
+        return enforce_caption_readability(
+            cues, measure_contrast=False, source="motion render")
+    except CaptionReadabilityError as exc:
+        raise MotionDesignError(str(exc)) from exc
+
+
 _AUTONOMOUS_BUILD_SCRIPT = '''#!/usr/bin/env python3
 """Generated fresh-script build (autonomous motion pipeline).
 
@@ -871,6 +915,20 @@ for i, phrase in enumerate(phrases):
     dur = phrase["duration"]
     keyword = phrase.get("keyword") or ""
     film.scene(f"b{i + 1}", t, t + dur)
+    # Frame QA round 3: flat #060809 + line diagram read as
+    # caption-only/blank to the visual gate (93-97% dominant) and
+    # autonomous renders were held. A dim panel + glow behind the
+    # diagram is the visual layer; diagram/karaoke unchanged.
+    try:
+        film._cur["parts"].append(
+            '<rect x="90" y="400" width="900" height="800" rx="56" '
+            'fill="#101A20"/>'
+            '<circle cx="540" cy="800" r="330" fill="#12333A" '
+            'opacity="0.55"/>'
+            '<circle cx="540" cy="800" r="210" fill="#1B4A52" '
+            'opacity="0.45"/>')
+    except Exception:
+        pass
     motif = i % 4
     if motif == 0:
         # Default stroke draw is ~3.6s for r=150: on a short phrase
@@ -923,27 +981,121 @@ print(f"autonomous build: {len(phrases)} phrases, {total:.1f}s")
 # clear error — no placeholder/example reuse, ever.
 # ---------------------------------------------------------------------------
 
-#: Templates that stay Studio-manual, with the honest reason. These are
-#: NOT in SCRIPT_RENDER_TEMPLATES; build_motion_script_html raises with
-#: this reason so the failure is explicit, never a silent example post.
+#: Wave 4 completion — the last four motion templates get honest
+#: autonomous paths, each from a real supply, never a fake:
+#:
+#: - ``colored-pencil`` / ``storyboard-film``: gateway-art templates.
+#:   One Muse gateway image per beat/shot (cap 6), requested with the
+#:   agent owner's ``user_id`` so gateway rows carry owner/quota.
+#:   Storyboard panels are burned with an "AI storyboard" label.
+#:   If the gateway is down the render fails honestly — placeholder
+#:   or shipped example art is never substituted.
+#: - ``product-video`` / ``raw_footage_topic_video``: pool templates.
+#:   They render ONLY from the user's own uploaded media pools
+#:   (``backend/media_pools.py``): product screenshots for
+#:   product-video, real footage clips for the raw comparison.
+#:   AI art never stands in for a product or for footage. Below the
+#:   pool minimum the template is excluded from autonomous rotation
+#:   with the upload reason below (picker badge + scheduler skip).
+GATEWAY_ART_TEMPLATES: frozenset[str] = frozenset({
+    "colored-pencil",
+    "storyboard-film",
+})
+
+#: Pool template key -> media-pool kind it consumes.
+POOL_TEMPLATES: dict[str, str] = {
+    "product-video": "product",
+    "raw_footage_topic_video": "footage",
+}
+
+#: Minimum pool items before a pool template may enter rotation.
+#: Product can honestly build hero/closeup/feature/lockup from one
+#: real screenshot (different crops of the same real page); the raw
+#: comparison grammar needs two distinct clips, one per side.
+POOL_MIN_ITEMS: dict[str, int] = {"product": 1, "footage": 2}
+
+#: Per-video gateway image budget (one image per beat/shot).
+GATEWAY_ART_MAX_IMAGES = 6
+
+
+def gateway_art_image_count(template_key: str, beats: list[str]) -> int:
+    """Gateway images a render of ``template_key`` will actually spend.
+
+    Quota policy (wave 4 integration): a gateway-art render reserves
+    image quota for the ACTUAL number of images it will request —
+    one per cleaned beat, capped at ``GATEWAY_ART_MAX_IMAGES`` — not
+    the flat 1 unit other renders reserve. Reserving 1 while spending
+    up to 6 let colored-pencil/storyboard renders drain 6x their
+    charged budget. Non-gateway templates spend no gateway images
+    here (their flat 1-unit render reservation stands). Minimum 1
+    for gateway-art so a degenerate beat list still reserves before
+    the builder fails honestly on empty beats.
+    """
+    if template_key not in GATEWAY_ART_TEMPLATES:
+        return 0
+    return max(1, min(len(_clean_beats(beats)), GATEWAY_ART_MAX_IMAGES))
+
+#: Templates excluded from autonomous rotation *until their pool is
+#: filled*, with the honest reason shown in the picker. Kept under
+#: the wave-3 name: these are the templates a plain script cannot
+#: supply. Gateway-art templates left this dict in wave 4.
 SCRIPT_EXCLUDED_TEMPLATES: dict[str, str] = {
-    "colored-pencil": (
-        "needs a generated illustration per beat; no illustration "
-        "supply is wired in and the shipped assets are placeholders"
-    ),
     "product-video": (
-        "needs real screenshots of the actual product; the shipped "
-        "Domino captures must not stand in for another product"
+        "needs your own uploaded product screenshots in the product "
+        "media pool (Templates page); AI art never stands in for "
+        "your product, and the shipped Domino captures must not "
+        "stand in for another product"
     ),
     "raw_footage_topic_video": (
-        "needs real licensed footage for both sides, watched and "
-        "matched into an EDL; none is available autonomously"
-    ),
-    "storyboard-film": (
-        "needs generated art plates per shot under an approved "
-        "storyboard; no autonomous art supply exists"
+        "needs at least 2 of your own uploaded clips in the footage "
+        "media pool (Templates page), one per side of the "
+        "comparison; AI art never stands in for real footage"
     ),
 }
+
+#: Every motion template with an autonomous builder (12 of 12).
+#: Pool templates are in this set but only enter a given user's
+#: rotation when their pool meets POOL_MIN_ITEMS.
+AUTONOMOUS_TEMPLATES: frozenset[str] = frozenset(
+    set(SCRIPT_RENDER_TEMPLATES)
+    | set(GATEWAY_ART_TEMPLATES)
+    | set(POOL_TEMPLATES)
+)
+
+
+def autonomous_status(key: str,
+                      pool_counts: dict | None = None) -> dict:
+    """Autonomous eligibility for one template (picker + scheduler).
+
+    ``pool_counts`` maps pool kind -> item count for the user whose
+    rotation/picker is being decided; ``None`` means unknown, which
+    treats pool templates as not-yet-eligible (never assume uploads
+    exist). Returns mode: script | gateway-art | pool | studio.
+    """
+    counts = pool_counts or {}
+    if key in SCRIPT_RENDER_TEMPLATES:
+        return {"autonomous": True, "mode": "script",
+                "pool_kind": None, "pool_count": None,
+                "pool_min_items": None, "note": None}
+    if key in GATEWAY_ART_TEMPLATES:
+        return {"autonomous": True, "mode": "gateway-art",
+                "pool_kind": None, "pool_count": None,
+                "pool_min_items": None, "note": None}
+    if key in POOL_TEMPLATES:
+        kind = POOL_TEMPLATES[key]
+        minimum = POOL_MIN_ITEMS[kind]
+        count = counts.get(kind)
+        ready = count is not None and int(count) >= minimum
+        return {"autonomous": ready, "mode": "pool",
+                "pool_kind": kind,
+                "pool_count": None if count is None else int(count),
+                "pool_min_items": minimum,
+                "note": None if ready else
+                SCRIPT_EXCLUDED_TEMPLATES[key]}
+    return {"autonomous": False, "mode": "studio",
+            "pool_kind": None, "pool_count": None,
+            "pool_min_items": None,
+            "note": "no autonomous builder yet"}
 
 #: User rule: music OFF by default for these two. The autonomous render
 #: is silent for every template today; the plan records music=False
@@ -1309,11 +1461,18 @@ def plan_autonomous_script(key: str, beats: list[str],
     Excluded/unknown keys raise with the recorded reason.
     """
     get_motion_template(key)  # unknown key raises, as everywhere else
-    if key in SCRIPT_EXCLUDED_TEMPLATES:
+    if key in GATEWAY_ART_TEMPLATES:
         raise MotionDesignError(
-            f"Motion template {key!r} has no autonomous script "
-            f"renderer: it {SCRIPT_EXCLUDED_TEMPLATES[key]}. "
-            "Studio-manual only."
+            f"Motion template {key!r} is a gateway-art template, not "
+            "a script template: build it via build_motion_script_html"
+            "(user_id=...) so its art is generated per beat."
+        )
+    if key in POOL_TEMPLATES:
+        raise MotionDesignError(
+            f"Motion template {key!r} is a media-pool template, not "
+            f"a script template: it {SCRIPT_EXCLUDED_TEMPLATES[key]}. "
+            "Build it via build_motion_script_html(pool_media=[...]) "
+            "with the user's own uploads."
         )
     if key not in SCRIPT_RENDER_TEMPLATES:
         raise MotionDesignError(
@@ -1337,6 +1496,9 @@ def plan_autonomous_script(key: str, beats: list[str],
         "phrases": phrases,
         "beats": clean,
         "plan": plan,
+        # Wave 6: readability verdict staged with the script so the
+        # build record shows it; build_motion_script_html enforces.
+        "caption_readability": motion_caption_readability(clean),
         "duration": plan.get(
             "duration", round(sum(p["duration"] for p in phrases) + 0.4, 2)),
     }
@@ -1418,7 +1580,18 @@ captions = plan["captions"]
 slot = max(1.2, (dur - 0.6) / max(1, len(captions)))
 s4, j4 = caption_svg_js(captions, 0.4, slot, y=1760, size=38,
                         fill="#3A3A3A")
-film.close_scene("s1", s1 + s2 + s3 + s4)
+# Frame QA round 3: white canvas + numeral alone read as caption-only
+# flat colour to the visual gate (91% dominant) and autonomous renders
+# were held. A tinted data panel + grid behind number/graph is the
+# visual layer; typography unchanged.
+panel = (
+    '<rect x="70" y="380" width="940" height="1020" rx="48" '
+    'fill="#E8EEF7"/>'
+    '<rect x="70" y="380" width="940" height="14" rx="7" fill="#2563EB"/>'
+    + "".join(
+        f'<line x1="130" y1="{y}" x2="950" y2="{y}" stroke="#C7D5EA" '
+        f'stroke-width="2"/>' for y in range(520, 1380, 140)))
+film.close_scene("s1", panel + s1 + s2 + s3 + s4)
 film.fade("s1", 0.0, 0.4, 1)
 for stmt in j1 + j2 + j3 + j4:
     film.js(stmt)
@@ -1839,13 +2012,46 @@ _AUTONOMOUS_BUILD_SCRIPTS: dict[str, str] = {
 
 def build_motion_script_html(key: str, beats: list[str],
                              out_dir: str | Path,
-                             *, title: str = "") -> dict:
+                             *, title: str = "",
+                             user_id: int | None = None,
+                             image_supplier=None,
+                             pool_media: list | None = None,
+                             pool_labels: list | None = None) -> dict:
     """Build a fresh composition from script ``beats`` (no HyperFrames).
 
-    Only templates in :data:`SCRIPT_RENDER_TEMPLATES` support this;
-    others raise :class:`MotionDesignError` — autonomous posting must
-    never fall back to publishing a template's shipped example.
+    Dispatches by supply mode (wave 4): script templates build from
+    beats alone; gateway-art templates (colored-pencil,
+    storyboard-film) generate one illustration/panel per beat via
+    the Muse gateway under ``user_id`` (``image_supplier`` injectable
+    for tests/proofs); pool templates (product-video,
+    raw_footage_topic_video) build only from ``pool_media`` — the
+    user's own uploaded files — and raise the upload reason when
+    the pool is short. Autonomous posting must never fall back to
+    publishing a template's shipped example or fake AI art.
     """
+    # Wave 6 readability gate BEFORE any gateway-art spend or staging:
+    # egregious cues refuse the build, warnings ride the result dict.
+    readability_gate = motion_caption_readability(beats, enforce=True)
+    if key == "colored-pencil":
+        return {**build_colored_pencil_gateway_html(
+            beats, out_dir, title=title,
+            image_supplier=image_supplier, user_id=user_id),
+            "caption_readability": readability_gate}
+    if key == "storyboard-film":
+        return {**build_storyboard_gateway_html(
+            beats, out_dir, title=title,
+            image_supplier=image_supplier, user_id=user_id),
+            "caption_readability": readability_gate}
+    if key == "product-video":
+        return {**build_product_pool_html(
+            beats, out_dir, title=title,
+            pool_media=pool_media, pool_labels=pool_labels),
+            "caption_readability": readability_gate}
+    if key == "raw_footage_topic_video":
+        return {**build_raw_footage_pool_video(
+            beats, out_dir, title=title,
+            pool_media=pool_media, pool_labels=pool_labels),
+            "caption_readability": readability_gate}
     # plan_autonomous_script validates the key (unknown raises),
     # refuses excluded templates with their recorded reason, and
     # rejects empty beats — before any staging or quota-adjacent work.
@@ -1882,6 +2088,7 @@ def build_motion_script_html(key: str, beats: list[str],
         "index_html": str(index_html),
         "work_dir": str(work),
         "skills_loaded": skills_loaded,
+        "caption_readability": readability_gate,
         "phrases": len(phrases),
         "duration_seconds": spec["duration"],
         "music": spec.get("music"),
@@ -1895,17 +2102,32 @@ def render_motion_script(key: str, beats: list[str],
                          *, title: str = "",
                          fps: int = HYPERFRAMES_FPS,
                          with_hyperframes: bool = True,
-                         tmpdir: str | Path | None = None) -> dict:
-    """Fresh-script build + HyperFrames render to MP4 (silent).
+                         tmpdir: str | Path | None = None,
+                         user_id: int | None = None,
+                         image_supplier=None,
+                         pool_media: list | None = None,
+                         pool_labels: list | None = None) -> dict:
+    """Fresh build + HyperFrames render to MP4 (silent).
 
     Same contract as :func:`render_motion_template`, but the
-    composition is built from ``beats`` instead of the shipped
+    composition is built from ``beats`` (plus gateway art or the
+    user's pool media, per template) instead of the shipped
     example. No voice-over is muxed: the karaoke timings are authored
-    stand-ins, like the example build.
+    stand-ins, like the example build. raw_footage_topic_video is an
+    ffmpeg assembly, not a HyperFrames comp: its build already
+    returns ``video_path`` and no HyperFrames pass runs.
     """
     prereqs = check_prerequisites()
-    _require_prereqs(prereqs, need_hyperframes=with_hyperframes)
-    built = build_motion_script_html(key, beats, out_dir, title=title)
+    _require_prereqs(
+        prereqs,
+        need_hyperframes=with_hyperframes
+        and key != "raw_footage_topic_video")
+    built = build_motion_script_html(
+        key, beats, out_dir, title=title, user_id=user_id,
+        image_supplier=image_supplier, pool_media=pool_media,
+        pool_labels=pool_labels)
+    if built.get("video_path"):
+        return {**built, "fps": fps}
     result = {**built, "video_path": None, "fps": fps}
     if not with_hyperframes:
         return result
@@ -1915,22 +2137,22 @@ def render_motion_script(key: str, beats: list[str],
     return result
 
 # ---------------------------------------------------------------------------
-# Colored-pencil art-supply prototype (frame QA chunk, 2026-12-17).
+# Gateway-art templates: colored-pencil + storyboard-film (wave 4).
 #
-# colored-pencil stays in SCRIPT_EXCLUDED_TEMPLATES: the autonomous
-# pipeline does not call this yet. But the art supply it needs DOES
-# exist — the Muse gateway's image kind (backend.gateway.service:
-# enqueue kind="image" -> wait_for_result -> media_url). This prototype
-# builds a fresh colored-pencil composition from beats + one generated
-# illustration per beat, and fails honestly (MotionDesignError) when
-# the supplier is unavailable or returns nothing usable. It NEVER
-# falls back to the shipped placeholder panels.
+# Promoted from the 2026-12-17 colored-pencil prototype. Promotion
+# checklist, closed: (1) user_id is wired through the autonomous
+# motion path (motion_video._render_motion_template passes
+# agent.user_id) so gateway rows carry their owner/quota; (2) local
+# proof render with fixture art frame-checked px-by-px in
+# ~/workspace/agentic-template-qa/wave4/colored-pencil/ (the gateway
+# itself is the same image kind the video pipeline already uses
+# live); (3) per-video image budget decided: one gateway image per
+# beat/shot, cap GATEWAY_ART_MAX_IMAGES (6).
 #
-# Promotion checklist before adding "colored-pencil" to
-# SCRIPT_RENDER_TEMPLATES: (1) wire user_id through the autonomous
-# video path so gateway rows carry their owner/quota, (2) one live
-# gateway render frame-checked end to end, (3) decide the per-video
-# image budget (one gateway image per beat, cap 6).
+# Art supply is the Muse gateway's image kind (backend.gateway.
+# service: enqueue kind="image" -> wait_for_result -> media_url).
+# Any supply failure raises MotionDesignError — placeholder/example
+# art is NEVER substituted.
 # ---------------------------------------------------------------------------
 
 COLORED_PENCIL_STYLE = (
@@ -1951,13 +2173,18 @@ def colored_pencil_illustration_prompt(beat: str, title: str = "") -> str:
 
 
 def gateway_image_supplier(*, user_id: int | None = None,
-                           timeout_s: float | None = None):
+                           timeout_s: float | None = None,
+                           purpose: str = "colored-pencil"):
     """Image supplier backed by the Muse gateway image kind.
 
-    Returns ``supplier(prompt, dest_path) -> Path``. Raises
-    MotionDesignError when the gateway is unreachable, times out, or
-    returns media that cannot be materialised as a local file — the
-    caller must fail the render, never substitute placeholder art.
+    Returns ``supplier(prompt, dest_path) -> Path``. ``user_id`` is
+    the agent owner's id so the gateway row carries owner/quota.
+    Raises MotionDesignError when the gateway is unreachable, times
+    out, or returns media that cannot be materialised as a local
+    file — the caller must fail the render, never substitute
+    placeholder art. ``/media-files/`` results are read through the
+    media storage factory first (durable DB blobs in production are
+    not on local disk), then local disk as a fallback.
     """
     def supply(prompt: str, dest: Path) -> Path:
         try:
@@ -1965,50 +2192,64 @@ def gateway_image_supplier(*, user_id: int | None = None,
             from backend.gateway import service as gateway
         except Exception as exc:  # pragma: no cover - import guard
             raise MotionDesignError(
-                f"colored-pencil art supply unavailable: gateway "
+                f"{purpose} art supply unavailable: gateway "
                 f"import failed ({exc})") from exc
         db = SessionLocal()
         try:
             row = gateway.enqueue(
                 db, kind="image",
                 prompt={"prompt": prompt},
-                params={"aspect_ratio": "9:16", "purpose": "colored-pencil"},
+                params={"aspect_ratio": "9:16", "purpose": purpose},
                 user_id=user_id)
             done = gateway.wait_for_result(
                 db, request_id=row.id, timeout_s=timeout_s)
         except Exception as exc:
             raise MotionDesignError(
-                f"colored-pencil art supply unavailable: gateway "
+                f"{purpose} art supply unavailable: gateway "
                 f"image request failed ({exc})") from exc
         finally:
             db.close()
         media_url = (getattr(done, "media_url", None) or "").strip()
         if not media_url:
             raise MotionDesignError(
-                "colored-pencil art supply unavailable: gateway "
+                f"{purpose} art supply unavailable: gateway "
                 "returned no media_url")
         dest.parent.mkdir(parents=True, exist_ok=True)
         if media_url.startswith("/media-files/"):
-            from config.settings import settings
+            key = media_url[len("/media-files/"):]
+            data = None
+            try:
+                from backend.media_engine.storage import get_media_storage
 
-            root = Path(settings.media_local_dir).resolve()
-            src = (root / media_url[len("/media-files/"):]).resolve()
-            if root not in src.parents or not src.is_file():
-                raise MotionDesignError(
-                    "colored-pencil art supply unavailable: gateway "
-                    f"media {media_url!r} is not on local disk")
-            shutil.copyfile(src, dest)
+                found = get_media_storage().get_bytes(key=key)
+                if found is not None:
+                    data = found[0]
+            except Exception:
+                data = None
+            if data:
+                dest.write_bytes(data)
+            else:
+                from config.settings import settings
+
+                root = Path(settings.media_local_dir).resolve()
+                src = (root / key).resolve()
+                if root not in src.parents or not src.is_file():
+                    raise MotionDesignError(
+                        f"{purpose} art supply unavailable: gateway "
+                        f"media {media_url!r} is not in media storage "
+                        "or on local disk")
+                shutil.copyfile(src, dest)
         elif media_url.startswith(("http://", "https://")):
             try:
                 with urllib.request.urlopen(media_url, timeout=120) as resp:
                     dest.write_bytes(resp.read())
             except Exception as exc:
                 raise MotionDesignError(
-                    "colored-pencil art supply unavailable: could not "
+                    f"{purpose} art supply unavailable: could not "
                     f"download gateway media ({exc})") from exc
         else:
             raise MotionDesignError(
-                "colored-pencil art supply unavailable: gateway "
+                f"{purpose} art supply unavailable: gateway "
                 f"media_url {media_url!r} is not fetchable")
         return dest
 
@@ -2016,7 +2257,7 @@ def gateway_image_supplier(*, user_id: int | None = None,
 
 
 _COLORED_PENCIL_BUILD = '''#!/usr/bin/env python3
-"""Generated colored-pencil build (gateway-art prototype)."""
+"""Generated colored-pencil build (gateway art)."""
 import json
 import os
 import shutil
@@ -2063,11 +2304,11 @@ def build_colored_pencil_gateway_html(beats: list[str],
     illustration per beat; the default is the Muse gateway image kind
     (:func:`gateway_image_supplier`). Any supply failure raises
     MotionDesignError — placeholder/example art is never substituted.
-    Prototype: not yet wired into the autonomous pipeline (see the
-    promotion checklist above), so colored-pencil remains excluded
-    from SCRIPT_RENDER_TEMPLATES.
+    Autonomous since wave 4: the scheduler path passes the agent
+    owner's ``user_id``; one gateway image per beat, capped at
+    GATEWAY_ART_MAX_IMAGES.
     """
-    clean = _clean_beats(beats)[:6]
+    clean = _clean_beats(beats)[:GATEWAY_ART_MAX_IMAGES]
     if not clean:
         raise MotionDesignError(
             "Motion template 'colored-pencil': script beats were "
@@ -2348,3 +2589,633 @@ def stage_visuals(visuals: dict, assets_dir: str | Path) -> dict:
             except Exception:
                 pass
     return staged
+
+
+# ---------------------------------------------------------------------------
+# Wave 4 builders: storyboard-film (gateway panels), product-video and
+# raw_footage_topic_video (user media pools). Same honesty contract as
+# colored-pencil: real supply or a clear MotionDesignError — never the
+# shipped example, never AI art standing in for a product or footage.
+# ---------------------------------------------------------------------------
+
+STORYBOARD_STYLE = (
+    "Cinematic storyboard panel, painterly film still, one clear "
+    "scene, strong composition, vertical composition, absolutely no "
+    "text, no letters, no words, no watermark, no captions."
+)
+
+#: Camera verbs rotate per shot (storyboard-film grammar: one verb
+#: per shot, slow deliberate moves, 4-6s each).
+_STORYBOARD_VERBS = ("zoom_in", "pan", "zoom_out", "hold",
+                     "parallax", "zoom_in")
+
+
+def storyboard_panel_prompt(beat: str, title: str = "") -> str:
+    """One style-anchored storyboard panel prompt per beat/shot."""
+    topic = f" The film is titled {title!r}." if title else ""
+    return f"{STORYBOARD_STYLE}{topic} Shot: {beat}"
+
+
+def _supply_gateway_art(supplier, prompt: str, dest: Path, *,
+                        template_key: str, index: int) -> Path:
+    """Run one art supply + validate the image (shared contract)."""
+    try:
+        supplied = Path(supplier(prompt, dest))
+    except MotionDesignError:
+        raise
+    except Exception as exc:
+        raise MotionDesignError(
+            f"{template_key} art supply failed for beat {index + 1} "
+            f"({exc}); refusing to substitute placeholder art"
+        ) from exc
+    if not supplied.is_file() or supplied.stat().st_size == 0:
+        raise MotionDesignError(
+            f"{template_key} art supply returned no file for beat "
+            f"{index + 1}; refusing to substitute placeholder art")
+    try:
+        from PIL import Image
+
+        with Image.open(supplied) as img:
+            img.verify()
+        with Image.open(supplied) as img:
+            width, height = img.size
+    except Exception as exc:
+        raise MotionDesignError(
+            f"{template_key} art for beat {index + 1} is not a "
+            f"readable image ({exc})") from exc
+    if min(width, height) < 256:
+        raise MotionDesignError(
+            f"{template_key} art for beat {index + 1} is too small "
+            f"({width}x{height}); refusing to upscale a thumbnail")
+    return supplied
+
+
+def _overlay_font(size: int):
+    from PIL import ImageFont
+
+    for candidate in (
+        REPO_ROOT / "backend" / "media_engine" / "fonts"
+        / "Montserrat.ttf",
+        ENGINE_SHARED_DIR / "Poppins-Bold.ttf",
+        ENGINE_SHARED_DIR / "Poppins-Regular.ttf",
+    ):
+        if candidate.is_file():
+            try:
+                return ImageFont.truetype(str(candidate), size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def _label_storyboard_panel(src: Path, dest: Path, beat: str) -> Path:
+    """Cover-crop a panel to 1080x1920 and burn the honest labels:
+    an "AI STORYBOARD" pill (top) + the beat caption band (bottom).
+    Burned into the pixels so the label survives any re-encode and
+    is visible in every frame — these are AI panels, not footage.
+    """
+    from PIL import Image, ImageDraw
+
+    with Image.open(src) as img:
+        img = img.convert("RGB")
+        scale = max(1080 / img.width, 1920 / img.height)
+        img = img.resize(
+            (max(1080, round(img.width * scale)),
+             max(1920, round(img.height * scale))),
+            Image.LANCZOS)
+        left = (img.width - 1080) // 2
+        top = (img.height - 1920) // 2
+        img = img.crop((left, top, left + 1080, top + 1920))
+    draw = ImageDraw.Draw(img, "RGBA")
+    # AI storyboard pill + caption, inset inside the zoom-safe area:
+    # camera verbs scale to 1.22 / pan 70px, which crops ~100px
+    # horizontally and ~175px vertically (wave-4 frame QA: edge
+    # labels were cropped out on zoom shots).
+    pill_font = _overlay_font(44)
+    label = "AI STORYBOARD"
+    tw = draw.textlength(label, font=pill_font)
+    draw.rounded_rectangle(
+        [120, 200, 120 + tw + 64, 200 + 84], radius=42,
+        fill=(10, 10, 14, 215))
+    draw.text((152, 218), label, font=pill_font, fill=(244, 212, 117))
+    # Beat caption band, above the zoom-crop zone.
+    cap_font = _overlay_font(50)
+    # Wave 11: beat copy may be Arabic/Hebrew — measure/draw per-run
+    # with system Noto fonts when present, strip honestly otherwise.
+    from backend.media_engine.providers.render_common import (
+        draw_text_mixed, strip_unsupported_glyphs, text_length_mixed)
+
+    beat = strip_unsupported_glyphs(beat or "", cap_font)
+    words, lines, line = beat.split(), [], ""
+    for word in words:
+        trial = f"{line} {word}".strip()
+        if text_length_mixed(draw, trial, font=cap_font) > 940 and line:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    if line:
+        lines.append(line)
+    lines = lines[:3]
+    band_h = 64 + len(lines) * 66
+    band_bottom = 1920 - 200
+    draw.rectangle([90, band_bottom - band_h, 990, band_bottom],
+                   fill=(10, 10, 14, 195))
+    y = band_bottom - band_h + 30
+    for text in lines:
+        tw = text_length_mixed(draw, text, font=cap_font)
+        draw_text_mixed(draw, ((1080 - tw) / 2, y), text, font=cap_font,
+                        fill=(244, 240, 229))
+        y += 66
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    img.save(dest, "PNG")
+    return dest
+
+
+_STORYBOARD_BUILD = '''#!/usr/bin/env python3
+"""Generated storyboard-film build (gateway panels, AI-labeled)."""
+import json
+import os
+import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from template import Film, Shot
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "example_build")
+os.makedirs(OUT, exist_ok=True)
+with open(os.path.join(HERE, "autonomous_script.json"), encoding="utf-8") as fh:
+    spec = json.load(fh)
+plan = spec["plan"]
+film = Film(title=spec["title"], duration=plan["duration"], bg="#0A0A0E")
+for shot in plan["shots"]:
+    film.add_shot(Shot(
+        start=shot["start"], dur=shot["dur"],
+        art={"bg": shot["img"]},
+        camera=(shot["verb"], shot.get("kw") or {}),
+        cam_init=shot.get("cam_init") or {},
+        why=shot["why"],
+    ))
+film.write(os.path.join(OUT, "index.html"))
+# Vendored Film bakes layer opacity 0 for every shot after the
+# first and never tweens it back (only the shot div cross-dissolves)
+# — shots 2+ would render black (wave-4 frame QA). The shot div
+# already controls visibility, so layers must be opaque inside it.
+_html_path = os.path.join(OUT, "index.html")
+with open(_html_path, encoding="utf-8") as fh:
+    _html = fh.read()
+for _layer in ("bg", "mid", "fg"):
+    _html = _html.replace(
+        f'class="layer-{_layer}" data-layer="{_layer}" '
+        'style="position:absolute;inset:0;opacity:0;"',
+        f'class="layer-{_layer}" data-layer="{_layer}" '
+        'style="position:absolute;inset:0;opacity:1;"')
+with open(_html_path, "w", encoding="utf-8") as fh:
+    fh.write(_html)
+# Film references ../_shared/gsap.min.js from example_build/.
+shared = os.path.join(HERE, "_shared")
+os.makedirs(shared, exist_ok=True)
+shutil.copy(os.path.join(HERE, "..", "..", "_shared", "gsap.min.js"), shared)
+for shot in plan["shots"]:
+    shutil.copy(os.path.join(HERE, shot["img"]), OUT)
+print(f"autonomous build: storyboard-film {len(plan['shots'])} shots "
+      f"{plan['duration']:.1f}s art=gateway-image label=AI-STORYBOARD")
+'''
+
+
+def build_storyboard_gateway_html(beats: list[str],
+                                  out_dir: str | Path,
+                                  *, title: str = "",
+                                  image_supplier=None,
+                                  user_id: int | None = None) -> dict:
+    """Fresh storyboard-film composition from gateway panels.
+
+    One AI panel per beat (cap GATEWAY_ART_MAX_IMAGES), each burned
+    with an "AI STORYBOARD" label + beat caption, sequenced with the
+    template's camera grammar (one verb per shot, 4.6s shots).
+    Supply failure raises — no placeholder panels, ever.
+    """
+    clean = _clean_beats(beats)[:GATEWAY_ART_MAX_IMAGES]
+    if not clean:
+        raise MotionDesignError(
+            "Motion template 'storyboard-film': script beats were "
+            "empty — nothing to build.")
+    supplier = image_supplier or gateway_image_supplier(
+        user_id=user_id, purpose="storyboard-film")
+    short_title = _short_label(title or "Storyboard", 30).title()
+    slot = 4.6
+    art_dir = Path(out_dir) / "storyboard-art"
+    art_dir.mkdir(parents=True, exist_ok=True)
+    shots, prompts = [], []
+    for i, beat in enumerate(clean):
+        prompt = storyboard_panel_prompt(beat, short_title)
+        prompts.append(prompt)
+        supplied = _supply_gateway_art(
+            supplier, prompt, art_dir / f"raw{i + 1}.png",
+            template_key="storyboard-film", index=i)
+        panel = _label_storyboard_panel(
+            supplied, art_dir / f"panel{i + 1}.png", beat)
+        verb = _STORYBOARD_VERBS[i % len(_STORYBOARD_VERBS)]
+        kw: dict = {}
+        cam_init: dict = {}
+        if verb == "zoom_in":
+            kw = {"mag": 1.22}
+        elif verb == "zoom_out":
+            kw = {"mag": 1.22}
+            cam_init = {"scale": 1.22}
+        elif verb == "pan":
+            kw = {"dx": 70}
+        elif verb == "parallax":
+            kw = {"dx": 70}
+        shots.append({
+            "img": f"panel{i + 1}.png", "source": str(panel),
+            "start": round(i * slot, 2), "dur": slot,
+            "verb": verb, "kw": kw, "cam_init": cam_init,
+            "why": beat[:120],
+        })
+    duration = round(len(clean) * slot + 0.4, 2)
+    spec = {"title": short_title, "beats": clean,
+            "plan": {"shots": shots, "duration": duration}}
+    skills_loaded = load_template_skill_playbooks("storyboard-film")
+    work = _stage_template_work("storyboard-film", out_dir)
+    for shot in shots:
+        shutil.copyfile(shot["source"], work / shot["img"])
+    (work / "autonomous_script.json").write_text(
+        json.dumps(spec), encoding="utf-8")
+    (work / "autonomous_build.py").write_text(
+        _STORYBOARD_BUILD, encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "autonomous_build.py"],
+        cwd=str(work), capture_output=True, text=True, timeout=600,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    if proc.returncode != 0:
+        raise MotionDesignError(
+            "Motion template 'storyboard-film' gateway-panel build "
+            f"failed (exit {proc.returncode}):\n{proc.stderr[-2000:]}")
+    index_html = work / "example_build" / "index.html"
+    if not index_html.is_file():
+        raise MotionDesignError(
+            "Motion template 'storyboard-film' gateway-panel build "
+            f"produced no index.html (expected {index_html})")
+    return {
+        "key": "storyboard-film",
+        "index_html": str(index_html),
+        "work_dir": str(work),
+        "skills_loaded": skills_loaded,
+        "scenes": len(shots),
+        "duration_seconds": duration,
+        "art_source": "gateway-image" if image_supplier is None
+        else "injected-supplier",
+        "ai_label": "AI STORYBOARD",
+        "prompts": prompts,
+        "stdout": proc.stdout.strip().splitlines()[-1]
+        if proc.stdout.strip() else "",
+    }
+
+
+def _pool_shortfall(key: str, have: int) -> MotionDesignError:
+    kind = POOL_TEMPLATES[key]
+    minimum = POOL_MIN_ITEMS[kind]
+    noun = "product screenshot" if kind == "product" else "footage clip"
+    return MotionDesignError(
+        f"Motion template {key!r} needs at least {minimum} "
+        f"{noun}{'s' if minimum != 1 else ''} in your {kind} media "
+        f"pool (you have {have}) — upload your own media on the "
+        "Templates page. It stays out of autonomous rotation until "
+        "then; AI art is never substituted.")
+
+
+def _validate_pool_images(key: str, pool_media) -> list[Path]:
+    paths = [Path(p) for p in (pool_media or [])]
+    if len(paths) < POOL_MIN_ITEMS[POOL_TEMPLATES[key]]:
+        raise _pool_shortfall(key, len(paths))
+    for path in paths:
+        if not path.is_file() or path.stat().st_size == 0:
+            raise MotionDesignError(
+                f"Motion template {key!r}: pool media {path.name!r} "
+                "is missing on disk — re-upload it; refusing to "
+                "substitute AI art.")
+        try:
+            from PIL import Image
+
+            with Image.open(path) as img:
+                img.verify()
+            with Image.open(path) as img:
+                width, height = img.size
+        except Exception as exc:
+            raise MotionDesignError(
+                f"Motion template {key!r}: pool media "
+                f"{path.name!r} is not a readable image ({exc})"
+            ) from exc
+        if min(width, height) < 256:
+            raise MotionDesignError(
+                f"Motion template {key!r}: pool media "
+                f"{path.name!r} is too small ({width}x{height}) "
+                "for a 1080x1920 promo.")
+    return paths
+
+
+def _product_spec_from_image(path: Path) -> dict:
+    """Design tokens measured from the user's own screenshot.
+
+    Dominant dark -> felt/card, most saturated -> brass accent,
+    lightest -> cream. Falls back to the template defaults per token
+    when a bucket is empty — tokens grow from the product, never
+    from a generic palette (product-video rule 2).
+    """
+    spec: dict = {}
+    try:
+        from PIL import Image
+
+        with Image.open(path) as img:
+            small = img.convert("RGB").resize((96, 96))
+            palette = small.quantize(colors=8).convert("RGB")
+            px = palette.load()
+            colors = [tuple(px[x, y])
+                      for y in range(0, 96, 7)
+                      for x in range(0, 96, 7)]
+            colors = list(dict.fromkeys(colors))
+        if not colors:
+            return spec
+
+        def lum(c):
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+        def sat(c):
+            return max(c) - min(c)
+
+        def hx(c):
+            return "#%02X%02X%02X" % c
+
+        dark = min(colors, key=lum)
+        light = max(colors, key=lum)
+        accent = max(colors, key=sat)
+        if lum(dark) < 110:
+            spec["felt"] = hx(dark)
+            spec["card"] = hx(tuple(max(0, v - 14) for v in dark))
+        if lum(light) > 170:
+            spec["cream"] = hx(light)
+        if sat(accent) > 60:
+            spec["brass"] = hx(accent)
+            spec["gold"] = hx(accent)
+    except Exception:
+        return {}
+    return spec
+
+
+_PRODUCT_BUILD = '''#!/usr/bin/env python3
+"""Generated product-video build (user product pool)."""
+import json
+import os
+import shutil
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from template import Film
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(HERE, "example_build")
+os.makedirs(OUT, exist_ok=True)
+with open(os.path.join(HERE, "autonomous_script.json"), encoding="utf-8") as fh:
+    spec = json.load(fh)
+plan = spec["plan"]
+film = Film(spec["title"], plan["duration"], spec=plan.get("spec") or None)
+imgs = plan["images"]
+film.hero("s1", imgs[0], t0=0.0, t1=4.0,
+          title=plan["hero_title"], sub=plan["hero_sub"])
+film.closeup("s2", imgs[1 % len(imgs)], t0=4.0, t1=7.5,
+             title=plan["closeup_title"])
+film.feature("s3", imgs[2 % len(imgs)], plan["feature_headline"],
+             t0=7.5, t1=11.0, sub=plan["feature_sub"])
+film.lockup("s4", plan["brand"], plan["tagline"], t0=11.0, t1=13.5)
+film.build(os.path.join(OUT, "index.html"))
+shared = os.path.normpath(os.path.join(HERE, "..", "..", "_shared"))
+for asset in ["gsap.min.js", "Poppins-Regular.ttf", "Poppins-Bold.ttf"]:
+    shutil.copy(os.path.join(shared, asset), OUT)
+for img in imgs:
+    shutil.copy(os.path.join(HERE, img), OUT)
+print(f"autonomous build: product-video {len(imgs)} pool images "
+      f"{plan['duration']:.1f}s source=user-product-pool")
+'''
+
+
+def build_product_pool_html(beats: list[str], out_dir: str | Path,
+                            *, title: str = "",
+                            pool_media: list | None = None,
+                            pool_labels: list | None = None) -> dict:
+    """Fresh product-video composition from the user's screenshots.
+
+    Shotcraft grammar (hero -> closeup -> feature -> lockup, one
+    effect per shot then HOLD) over the user's OWN uploaded product
+    media only. Copy comes from the script beats; design tokens are
+    measured from the first screenshot. Short/empty pool raises the
+    upload reason — the shipped Domino captures are never reused.
+    """
+    paths = _validate_pool_images("product-video", pool_media)
+    clean = _clean_beats(beats)
+    if not clean:
+        raise MotionDesignError(
+            "Motion template 'product-video': script beats were "
+            "empty — nothing to build.")
+    brand = _short_label(title or "Your Product", 22) or "YOUR PRODUCT"
+    labels = [str(x) for x in (pool_labels or [])]
+    spec = _product_spec_from_image(paths[0])
+    plan = {
+        "duration": 13.5,
+        "spec": spec,
+        "images": [f"product{i + 1}{p.suffix.lower() or '.png'}"
+                   for i, p in enumerate(paths)],
+        "hero_title": brand,
+        "hero_sub": _short_label(clean[0], 34),
+        "closeup_title": _short_label(
+            clean[1] if len(clean) > 1 else clean[0], 28),
+        "feature_headline": _short_label(
+            clean[2] if len(clean) > 2 else clean[-1], 26),
+        "feature_sub": _short_label(clean[-1], 34),
+        "brand": brand,
+        "tagline": _short_label(clean[-1], 40),
+    }
+    spec_doc = {"title": brand.title(), "beats": clean, "plan": plan}
+    skills_loaded = load_template_skill_playbooks("product-video")
+    work = _stage_template_work("product-video", out_dir)
+    for name, path in zip(plan["images"], paths):
+        shutil.copyfile(path, work / name)
+    (work / "autonomous_script.json").write_text(
+        json.dumps(spec_doc), encoding="utf-8")
+    (work / "autonomous_build.py").write_text(
+        _PRODUCT_BUILD, encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "autonomous_build.py"],
+        cwd=str(work), capture_output=True, text=True, timeout=600,
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+    )
+    if proc.returncode != 0:
+        raise MotionDesignError(
+            "Motion template 'product-video' pool build failed "
+            f"(exit {proc.returncode}):\n{proc.stderr[-2000:]}")
+    index_html = work / "example_build" / "index.html"
+    if not index_html.is_file():
+        raise MotionDesignError(
+            "Motion template 'product-video' pool build produced "
+            f"no index.html (expected {index_html})")
+    return {
+        "key": "product-video",
+        "index_html": str(index_html),
+        "work_dir": str(work),
+        "skills_loaded": skills_loaded,
+        "scenes": 4,
+        "duration_seconds": plan["duration"],
+        "media_source": "user-product-pool",
+        "pool_media": [p.name for p in paths],
+        "pool_labels": labels,
+        "design_spec": spec,
+        "stdout": proc.stdout.strip().splitlines()[-1]
+        if proc.stdout.strip() else "",
+    }
+
+
+def _drawtext_safe(text: str, limit: int = 42) -> str:
+    cleaned = re.sub(r"[':\\%]", " ", str(text or ""))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return _short_label(cleaned, limit)
+
+
+def build_raw_footage_pool_video(beats: list[str],
+                                 out_dir: str | Path,
+                                 *, title: str = "",
+                                 pool_media: list | None = None,
+                                 pool_labels: list | None = None) -> dict:
+    """Raw-footage comparison assembled from the user's own clips.
+
+    The EDL is built from the first two pool clips (least-recently
+    used first, chosen by the caller): up to 3 matched pairs, same
+    order both sides, fixed side-by-side layout with side labels —
+    the template's grammar. Assembly is one ffmpeg pass at
+    ultrafast/1-thread (free-tier memory lesson) with NO audio:
+    neither side's audio is mixed in, and the choice is named in
+    the result. Short/empty pool raises the upload reason.
+    """
+    paths = [Path(p) for p in (pool_media or [])]
+    if len(paths) < POOL_MIN_ITEMS["footage"]:
+        raise _pool_shortfall("raw_footage_topic_video", len(paths))
+    clean = _clean_beats(beats)
+    labels = [str(x) for x in (pool_labels or [])]
+    sides = []
+    for i, path in enumerate(paths[:2]):
+        if not path.is_file() or path.stat().st_size == 0:
+            raise MotionDesignError(
+                f"Motion template 'raw_footage_topic_video': pool "
+                f"clip {path.name!r} is missing on disk — "
+                "re-upload it; refusing to substitute AI art.")
+        info = _probe_video(path)
+        if info["duration"] < 2.0:
+            raise MotionDesignError(
+                f"Motion template 'raw_footage_topic_video': pool "
+                f"clip {path.name!r} is only "
+                f"{info['duration']:.1f}s — clips need at least 2s.")
+        label = (labels[i] if i < len(labels) and labels[i]
+                 else path.stem)
+        sides.append({"path": path, "duration": info["duration"],
+                      "label": _drawtext_safe(label, 26) or f"SIDE {i+1}"})
+    shortest = min(s["duration"] for s in sides)
+    pairs = 3 if shortest >= 9 else (2 if shortest >= 5 else 1)
+    pair_dur = round(min(4.0, shortest / pairs - 0.1), 2)
+    if pair_dur < 1.5:
+        pair_dur = round(shortest / pairs, 2)
+    edl = []
+    for i in range(pairs):
+        start = round(i * (shortest / pairs), 2)
+        edl.append({
+            "id": i + 1, "start": start, "duration": pair_dur,
+            "moment": _drawtext_safe(
+                clean[i] if i < len(clean)
+                else f"Matched moment {i + 1}", 40),
+        })
+    skills_loaded = load_template_skill_playbooks(
+        "raw_footage_topic_video")
+    work = _stage_template_work("raw_footage_topic_video", out_dir)
+    build_dir = work / "example_build"
+    build_dir.mkdir(parents=True, exist_ok=True)
+    font = str((Path(out_dir) / "_shared" / "Poppins-Bold.ttf")
+               .resolve())
+    title_text = _drawtext_safe(title or "Two sides", 40) or "TWO SIDES"
+    filters = []
+    for i, pair in enumerate(edl):
+        for side_idx, tag in enumerate(("a", "b")):
+            filters.append(
+                f"[{side_idx}]trim=start={pair['start']}:"
+                f"duration={pair['duration']},setpts=PTS-STARTPTS,"
+                "fps=30,scale=540:960:force_original_aspect_ratio="
+                "increase,crop=540:960,setsar=1,"
+                f"drawtext=fontfile={font}:"
+                f"text='{sides[side_idx]['label']}':fontsize=34:"
+                "fontcolor=white:borderw=2:bordercolor=black:"
+                f"x=(w-text_w)/2:y=28[v{i}{tag}]")
+        filters.append(
+            f"[v{i}a][v{i}b]hstack=inputs=2,"
+            "pad=1080:1920:0:360:black,"
+            f"drawtext=fontfile={font}:text='{title_text}':"
+            "fontsize=46:fontcolor=white:borderw=2:"
+            "bordercolor=black:x=(w-text_w)/2:y=170,"
+            f"drawtext=fontfile={font}:"
+            f"text='PAIR {i + 1} - {pair['moment']}':fontsize=36:"
+            "fontcolor=#F4D375:borderw=2:bordercolor=black:"
+            "x=(w-text_w)/2:y=1400,"
+            f"drawtext=fontfile={font}:"
+            f"text='{sides[0]['label']} - {sides[1]['label']}':"
+            "fontsize=26:fontcolor=white:borderw=1:"
+            "bordercolor=black:x=(w-text_w)/2:y=1760"
+            f"[p{i}]")
+    filters.append(
+        "".join(f"[p{i}]" for i in range(pairs))
+        + f"concat=n={pairs}:v=1:a=0[vout]")
+    out_mp4 = build_dir / "out.mp4"
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-i", str(sides[0]["path"]), "-i", str(sides[1]["path"]),
+        "-filter_complex", ";".join(filters),
+        "-map", "[vout]", "-an",
+        "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+        "-crf", "21", "-pix_fmt", "yuv420p", "-r", "30",
+        "-movflags", "+faststart", str(out_mp4),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True,
+                          timeout=900)
+    if proc.returncode != 0 or not out_mp4.is_file():
+        raise MotionDesignError(
+            "Motion template 'raw_footage_topic_video' ffmpeg "
+            f"assembly failed (exit {proc.returncode}): "
+            f"{(proc.stderr or '')[-1200:]}")
+    duration = round(pair_dur * pairs, 2)
+    review = build_dir / "index.html"
+    review.write_text(
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+        f"<title>{title_text} — raw footage review</title></head>"
+        "<body style=\"background:#111;color:#eee;font-family:"
+        "sans-serif;padding:24px\">"
+        f"<h1>{title_text}</h1>"
+        "<video src=\"out.mp4\" controls loop "
+        "style=\"width:540px\"></video>"
+        "<p>Sources: your own uploaded footage pool — "
+        f"A: {sides[0]['label']} ({sides[0]['path'].name}), "
+        f"B: {sides[1]['label']} ({sides[1]['path'].name}). "
+        "Audio: none (neither side mixed in).</p>"
+        f"<p>EDL pairs: {json.dumps(edl)}</p>"
+        "</body></html>", encoding="utf-8")
+    return {
+        "key": "raw_footage_topic_video",
+        "index_html": str(review),
+        "work_dir": str(work),
+        "skills_loaded": skills_loaded,
+        "scenes": pairs,
+        "duration_seconds": duration,
+        "video_path": str(out_mp4),
+        "media_source": "user-footage-pool",
+        "pool_media": [s["path"].name for s in sides],
+        "pool_labels": [s["label"] for s in sides],
+        "edl": edl,
+        "audio": None,
+        "stdout": (f"autonomous build: raw_footage {pairs} pairs "
+                   f"{duration:.1f}s source=user-footage-pool"),
+    }

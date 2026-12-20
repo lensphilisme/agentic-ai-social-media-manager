@@ -116,7 +116,7 @@ def run_engagement_tick(*, agent_id: int | None = None, user_id: int | None = No
                     try:
                         anyio.run(_like_post)
                         posts_liked += 1
-                        db.add(AgentActionLog(agent_id=agent.id, action_type="like_any", target_id=str(p.platform_post_id)))
+                        db.add(AgentActionLog(agent_id=agent.id, action_type="like_any", target_id=str(p.platform_post_id), detail={"actor": f"agent:{agent.id}"}))
                         db.commit()
                     except Exception:
                         pass
@@ -144,7 +144,7 @@ def run_engagement_tick(*, agent_id: int | None = None, user_id: int | None = No
                     try:
                         anyio.run(_like_comment)
                         comments_liked += 1
-                        db.add(AgentActionLog(agent_id=agent.id, action_type="like_any", target_id=str(c.comment_id)))
+                        db.add(AgentActionLog(agent_id=agent.id, action_type="like_any", target_id=str(c.comment_id), detail={"actor": f"agent:{agent.id}"}))
                         db.commit()
                     except Exception:
                         pass

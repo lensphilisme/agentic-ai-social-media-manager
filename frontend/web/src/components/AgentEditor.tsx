@@ -14,7 +14,7 @@ import { EditorTabBar } from "@/components/InfluencerEditor";
 
 type TextKey = "name" | "description" | "personality" | "tone" | "writing_style" | "instructions" | "hashtags_strategy" | "engagement_style";
 type NumberKey = "posting_frequency" | "max_replies_per_hour" | "max_likes_per_hour" | "hashtags_per_post" | "pin_min_like_count" | "pin_top_n" | "story_delay_seconds" | "recent_headlines_days";
-type BoolKey = "auto_reply_enabled" | "autolike_enabled" | "like_comments_enabled" | "pin_enabled" | "story_enabled" | "story_share_all_posts" | "instagram_crosspost_enabled";
+type BoolKey = "auto_reply_enabled" | "autolike_enabled" | "like_comments_enabled" | "pin_enabled" | "story_enabled" | "story_share_all_posts" | "instagram_crosspost_enabled" | "dm_automation_enabled";
 
 const TABS = [
   { id: "identity", label: "Identity & writing" },
@@ -174,8 +174,8 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           {notice}
         </p>
       ) : null}
-      <EditorTabBar tabs={TABS} active={activeTab} onChange={(id) => setActiveTab(id as TabId)} label="Agent configuration" />
-      <section className={`panel space-y-4 ${hidden("identity")}`}>
+      <EditorTabBar tabs={TABS} active={activeTab} onChange={(id) => setActiveTab(id as TabId)} label="Agent configuration" idPrefix="agent-config" />
+      <section id="agent-config-panel-identity" role="tabpanel" aria-labelledby="agent-config-tab-identity" className={`panel space-y-4 ${hidden("identity")}`}>
         <h2 className="font-semibold">Identity &amp; writing</h2>
         <div className="grid gap-4 sm:grid-cols-2">
           {textFields([
@@ -187,6 +187,18 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
             ["instructions", "Writing instructions", true],
           ])}
         </div>
+        <label className="block text-sm">
+          Caption language
+          <select className="field mt-1 min-h-11" value={draft.caption_language || "en"}
+            onChange={(e) => setDraft((d) => ({ ...d, caption_language: e.target.value }))}>
+            <option value="en">English</option>
+            <option value="es">Español (Spanish)</option>
+            <option value="ht">Kreyòl ayisyen (Haitian Creole)</option>
+            <option value="fr">Français (French)</option>
+            <option value="pt">Português (Portuguese)</option>
+          </select>
+          <span className="mt-1 block text-xs text-muted">Generated captions, posts and replies are written in this language, and burned-in video captions are transcribed in it. A Page can override it on the Pages screen.</span>
+        </label>
         <div>
           <h3 className="text-sm font-medium">Pages this agent feeds</h3>
           <p className="mb-2 text-xs text-muted">
@@ -203,7 +215,7 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           )}
         </div>
       </section>
-      <section className={`panel space-y-4 ${hidden("schedule")}`}>
+      <section id="agent-config-panel-schedule" role="tabpanel" aria-labelledby="agent-config-tab-schedule" className={`panel space-y-4 ${hidden("schedule")}`}>
         <h2 className="font-semibold">Posting schedule</h2>
         <div className="grid gap-4 sm:grid-cols-2">
           {numberFields([["posting_frequency", "Posts per day", 1, 48]])}
@@ -237,7 +249,7 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
         ) : null}
         <p className="text-xs text-muted">Leave the timezone blank to follow your account timezone. Recurring schedules account for daylight-saving changes.</p>
       </section>
-      <section className={`panel space-y-4 ${hidden("mix")}`}>
+      <section id="agent-config-panel-mix" role="tabpanel" aria-labelledby="agent-config-tab-mix" className={`panel space-y-4 ${hidden("mix")}`}>
         <h2 className="font-semibold">Content mix</h2>
         <p className="text-sm text-muted">Relative weights control the format mix. They do not need to total 100.</p>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -256,7 +268,7 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           ))}
         </div>
       </section>
-      <section className={`panel space-y-4 ${hidden("review")}`}>
+      <section id="agent-config-panel-review" role="tabpanel" aria-labelledby="agent-config-tab-review" className={`panel space-y-4 ${hidden("review")}`}>
         <h2 className="font-semibold">Review &amp; engagement</h2>
         <label className="flex min-h-11 items-center gap-3 text-sm">
           <input
@@ -273,6 +285,7 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
             ["autolike_enabled", "Automatically like relevant comments"],
             ["like_comments_enabled", "Allow comment likes"],
             ["pin_enabled", "Automatically pin top comments"],
+            ["dm_automation_enabled", "Comment-to-DM keyword automation (needs Meta messaging permission — see Growth)"],
           ])}
           {numberFields([
             ["max_replies_per_hour", "Maximum replies per hour", 0, 300],
@@ -292,7 +305,7 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           </label>
         </div>
       </section>
-      <section className={`panel space-y-4 ${hidden("hashtags")}`}>
+      <section id="agent-config-panel-hashtags" role="tabpanel" aria-labelledby="agent-config-tab-hashtags" className={`panel space-y-4 ${hidden("hashtags")}`}>
         <h2 className="font-semibold">Hashtags &amp; Stories</h2>
         <div className="grid gap-4 sm:grid-cols-2">
           {textFields([["hashtags_strategy", "Hashtag strategy"]])}
@@ -333,7 +346,7 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           </label>
         </div>
       </section>
-      <section className={`panel space-y-4 ${hidden("templates")}`}>
+      <section id="agent-config-panel-templates" role="tabpanel" aria-labelledby="agent-config-tab-templates" className={`panel space-y-4 ${hidden("templates")}`}>
         <h2 className="font-semibold">Templates</h2>
         <p className="text-sm text-muted">
           Pick the templates this agent may use — quote/image, carousel, video, motion and story.
@@ -346,7 +359,7 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           onChange={setPreferredTemplates}
         />
       </section>
-      <section className={`panel space-y-4 ${hidden("advanced")}`}>
+      <section id="agent-config-panel-advanced" role="tabpanel" aria-labelledby="agent-config-tab-advanced" className={`panel space-y-4 ${hidden("advanced")}`}>
         <h2 className="font-semibold">Advanced template weights</h2>
         <p className="text-sm text-muted">Existing template choices are preserved. Edit these weights only when you need precise template selection.</p>
         <label className="block text-sm">

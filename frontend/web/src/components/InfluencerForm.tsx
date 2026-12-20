@@ -49,7 +49,10 @@ export function InfluencerForm({ pages }: { pages: Page[]; templates?: Template[
   const [error, setError] = useState("");
   const errorRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
-    if (error) errorRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (error) {
+      errorRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+      errorRef.current?.focus({ preventScroll: true });
+    }
   }, [error]);
 
   // Wizard state lives here in the parent, so Back never loses typed input.
@@ -206,7 +209,7 @@ export function InfluencerForm({ pages }: { pages: Page[]; templates?: Template[
         </div>
       ) : null}
       {error ? (
-        <p ref={errorRef} role="alert" className="panel scroll-mt-24 border-rose-400/40 bg-rose-400/10 text-sm text-danger">
+        <p ref={errorRef} id="influencer-wizard-error" role="alert" tabIndex={-1} className="panel scroll-mt-24 border-rose-400/40 bg-rose-400/10 text-sm text-danger">
           {error}
         </p>
       ) : null}
@@ -216,7 +219,7 @@ export function InfluencerForm({ pages }: { pages: Page[]; templates?: Template[
           <h2 className="font-semibold">Identity</h2>
           <p className="text-sm text-muted">
             The influencer runs itself once it has pages: it picks topics in its niche, drafts,
-            passes the judge, and adapts each post to every selected channel.
+            passes a quality check, and adapts each post to every selected channel.
           </p>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <label className="block text-sm">
@@ -224,6 +227,7 @@ export function InfluencerForm({ pages }: { pages: Page[]; templates?: Template[
               <input
                 className={`field mt-1 ${error === "Give the influencer a name." ? "border-rose-400/70 ring-2 ring-rose-400/30" : ""}`}
                 aria-invalid={error === "Give the influencer a name." || undefined}
+                aria-describedby={error === "Give the influencer a name." ? "influencer-wizard-error" : undefined}
                 value={name}
                 onChange={(e) => { setName(e.target.value); if (error === "Give the influencer a name.") setError(""); }}
                 placeholder="Anna"
@@ -281,11 +285,10 @@ export function InfluencerForm({ pages }: { pages: Page[]; templates?: Template[
                   placeholder="Search niches — e.g. science, finance, true crime"
                   aria-label="Search niches"
                 />
-                <div className="max-h-72 space-y-2 overflow-y-auto pr-1" role="listbox" aria-label="Niches">
+                <div className="max-h-72 space-y-2 overflow-y-auto pr-1" role="group" aria-label="Niches">
                   <button
                     type="button"
-                    role="option"
-                    aria-selected={selectedNiche === ""}
+                    aria-pressed={selectedNiche === ""}
                     onClick={() => setSelectedNiche("")}
                     className={`block w-full rounded-lg border p-3 text-left text-sm ${
                       selectedNiche === "" ? "border-emerald-400/70 bg-emerald-400/10" : "border-stroke bg-white/[0.03]"
@@ -298,8 +301,7 @@ export function InfluencerForm({ pages }: { pages: Page[]; templates?: Template[
                     <button
                       key={n.id}
                       type="button"
-                      role="option"
-                      aria-selected={selectedNiche === n.id}
+                      aria-pressed={selectedNiche === n.id}
                       onClick={() => setSelectedNiche(n.id)}
                       className={`block w-full rounded-lg border p-3 text-left text-sm ${
                         selectedNiche === n.id ? "border-emerald-400/70 bg-emerald-400/10" : "border-stroke bg-white/[0.03]"

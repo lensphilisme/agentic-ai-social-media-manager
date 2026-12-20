@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
+from backend.validation import StrictBaseModel
 
 AiProvider = Literal["env", "muse", "gemini", "groq", "openai", "anthropic"]
 
 
-class AiSettingsUpdate(BaseModel):
+class AiSettingsUpdate(StrictBaseModel):
     """Save the caller's provider choice, optionally with a new key.
 
     ``api_key`` is intentionally untyped here: it is validated manually in
@@ -22,7 +23,7 @@ class AiSettingsUpdate(BaseModel):
     api_key: Any = None
 
 
-class AiSettingsTest(BaseModel):
+class AiSettingsTest(StrictBaseModel):
     """Test connection: typed provider/key win, else saved, else env."""
 
     model_config = ConfigDict(extra="forbid")
@@ -31,7 +32,7 @@ class AiSettingsTest(BaseModel):
     api_key: Any = None
 
 
-class AiSettingsOut(BaseModel):
+class AiSettingsOut(StrictBaseModel):
     provider: str
     has_saved_key: bool
     saved_key_masked: str | None
@@ -42,7 +43,7 @@ class AiSettingsOut(BaseModel):
     updated_at: str | None
 
 
-class AiSettingsTestOut(BaseModel):
+class AiSettingsTestOut(StrictBaseModel):
     ok: bool
     provider: str
     detail: str

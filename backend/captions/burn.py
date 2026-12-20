@@ -178,6 +178,10 @@ def _burn_gradient(src: Path, transcript: Transcript, out: Path,
             "Cannot burn captions: transcript has no caption cues "
             "(no speech detected in the media)"
         )
+    # Wave 6 readability gate (egregious = refuse before the encode;
+    # warn = recorded in the sidecar below, never silently ignored).
+    readability_gate = caption_readability_for_burn(
+        words, style, template, secondary)
     tmp = Path(tempfile.mkdtemp(prefix="grad-captions-"))
     try:
         inputs: list[str] = [str(src)]
@@ -241,7 +245,8 @@ def _burn_gradient(src: Path, transcript: Transcript, out: Path,
         ]
         if _has_audio(src):
             cmd += ["-map", "0:a", "-c:a", "copy"]
-        cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-crf", "23", str(out)]
+        cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23",
+            "-movflags", "+faststart", str(out)]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         except subprocess.TimeoutExpired as exc:
@@ -258,6 +263,7 @@ def _burn_gradient(src: Path, transcript: Transcript, out: Path,
     sidecar = _style_sidecar(style, template)
     sidecar["highlights"] = highlights
     sidecar["groups"] = len(groups)
+    sidecar["caption_readability"] = readability_gate
     sidecar["render_path"] = "gradient_png_overlay"
     out.with_suffix(".caption_style.json").write_text(
         json.dumps(sidecar, indent=2), encoding="utf-8"
@@ -333,7 +339,15 @@ def watermark_filter(style: "CaptionStyle", video_width: int | None) -> str | No
     set — an empty text means no watermark. Size is 3–5% of the video
     width (DESIGN-SPECS §6b), opacity 50%.
     """
-    text = (style.watermark_text or "").strip()
+    # drawtext uses Montserrat directly (no fallback): strip
+    # emoji/RTL/unsupported glyphs instead of burning tofu.
+    # keep_rtl=False: Wave 11 RTL drawing is Pillow-card only.
+    from backend.media_engine.providers.render_common import (
+        _bundled_font, strip_unsupported_glyphs)
+
+    text = strip_unsupported_glyphs(
+        style.watermark_text or "", _bundled_font("sans", 32),
+        keep_rtl=False)
     if not style.watermark_enabled or not text:
         return None
     fontfile = Path(__file__).resolve().parents[1] / "media_engine" / "providers" / "fonts" / "Montserrat.ttf"
@@ -371,6 +385,83 @@ def _words_from_segments(segments) -> list:
             words.append(Word(text=tok, start=round(seg.start + i * step, 3),
                               end=round(seg.start + (i + 1) * step, 3), probability=1.0))
     return words
+
+
+
+def _transcript_words(transcript: Transcript) -> list:
+    """Words the burn will actually draw (segment words, else
+    synthesised evenly-spaced timings for segment-only transcripts)."""
+    words = list(transcript.words)
+    if not words:
+        for seg in transcript.segments:
+            words.extend(seg.words)
+    if not words:
+        words = _words_from_segments(transcript.segments)
+    return words
+
+
+def caption_cues_for_words(words, template) -> list[dict]:
+    """The cues as drawn: one per caption group (the template's own
+    grouping), text = the on-screen line, timing = group span."""
+    groups = group_words(
+        words, max_words=template.max_words,
+        max_gap_s=template.max_gap_s, max_chars=template.max_chars)
+    return [{"text": g.text, "start": g.start, "end": g.end}
+            for g in groups if g.text.strip()]
+
+
+def caption_readability_for_burn(words, style: "CaptionStyle",
+                                 template, secondary=None) -> dict:
+    """Wave 6 gate for a burn: cues from the actual grouping, colours
+    from the resolved template (primary vs outline, or vs the box on
+    boxed templates; gradient endpoints checked individually, worst
+    verdict wins; the secondary/finance track checked on its own
+    colours). Raises CaptionReadabilityError only when egregious;
+    warnings are returned for the sidecar, never dropped."""
+    from backend.content_qa import enforce_caption_readability
+
+    def _bg(tpl):
+        return tpl.box_colour if tpl.boxed else tpl.outline
+
+    cues = caption_cues_for_words(words, template)
+    gates = [enforce_caption_readability(
+        cues, fg=template.primary, bg=_bg(template),
+        outline=template.outline_width > 0, source="caption burn-in")]
+    override = style.caption_override
+    if override is not None and override.has_gradient:
+        # Fill-gradient endpoints sit on the outline; stroke-gradient
+        # endpoints sit behind the fill — check each pair as drawn.
+        pairs = []
+        if override.fill_gradient.enabled:
+            pairs += [(c, _bg(template)) for c in (
+                override.fill_gradient.color1,
+                override.fill_gradient.color2)]
+        if override.stroke_gradient.enabled:
+            pairs += [(template.primary, c) for c in (
+                override.stroke_gradient.color1,
+                override.stroke_gradient.color2)]
+        for fg, bg in pairs:
+            if fg and bg:
+                gates.append(enforce_caption_readability(
+                    cues, fg=fg, bg=bg,
+                    outline=template.outline_width > 0,
+                    source="caption burn-in (gradient)"))
+    if secondary is not None:
+        digit_cues = [c for c in cues
+                      if any(ch.isdigit() for ch in c["text"])]
+        if digit_cues:
+            gates.append(enforce_caption_readability(
+                digit_cues, fg=secondary.primary, bg=_bg(secondary),
+                outline=secondary.outline_width > 0,
+                source="caption burn-in (secondary track)"))
+    worst = max(gates, key=lambda g: (
+        {"pass": 0, "warn": 1, "hard_fail": 2}[g["verdict"]],
+        len(g["warnings"])))
+    if len(gates) > 1:
+        worst = {**worst, "tracks_checked": len(gates),
+                 "warnings": sorted({w for g in gates
+                                     for w in g["warnings"]})}
+    return worst
 
 
 def burn_in(
@@ -422,13 +513,29 @@ def burn_in(
 
     if style.captions_mode == "none":
         # Visual-first clip: no captions at all. Watermark still applies.
+        # Record the skipped readability check explicitly (wave 6).
+        out.with_suffix(".caption_style.json").write_text(
+            json.dumps({
+                "captions_mode": "none",
+                "caption_readability": {
+                    "verdict": "skipped",
+                    "passed": True,
+                    "hard_fail": False,
+                    "warnings": [],
+                    "egregious_reasons": [],
+                    "source": "caption burn-in",
+                    "contrast_note": "captions_mode=none — no captions "
+                                     "by design, nothing to read",
+                },
+                "render_path": "none",
+            }, indent=2), encoding="utf-8")
         wm = watermark_filter(style, probe_width(src))
         if wm:
             cmd = [
                 "ffmpeg", "-y", "-i", str(src),
                 "-vf", wm,
-                "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-crf", "23",
-                "-c:a", "copy", str(out),
+                "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23",
+                "-movflags", "+faststart", "-c:a", "copy", str(out),
             ]
         else:
             shutil.copyfile(src, out)
@@ -460,14 +567,9 @@ def burn_in(
         return _burn_gradient(src, transcript, out, style, width, height)
     template = style.resolve_template()
     speaker_mode = any(getattr(w, "speaker", None) for w in transcript.words)
-    words = list(transcript.words)
-    if not words:
-        for seg in transcript.segments:
-            words.extend(seg.words)
-    if not words:
-        # Segment-only transcript (manual AI-video beats): synthesise
-        # evenly-spaced word timings so the ASS has real events.
-        words = _words_from_segments(transcript.segments)
+    # Segment-only transcript (manual AI-video beats): synthesise
+    # evenly-spaced word timings so the ASS has real events.
+    words = _transcript_words(transcript)
     # P5: two-system burn (finance) — groups that carry a number get the
     # secondary template (headline card), the rest stay on the base
     # caption track. No secondary configured -> single-track, unchanged.
@@ -477,6 +579,11 @@ def burn_in(
         def group_template(group_index, group, _secondary=secondary):
             text = " ".join((w.text or "") for w in group.words)
             return _secondary if any(ch.isdigit() for ch in text) else None
+    # Wave 6 readability gate on the cues as drawn (grouped lines +
+    # template colours): egregious refuses before the encode, warn is
+    # recorded in the style sidecar — never silently ignored.
+    readability_gate = caption_readability_for_burn(
+        words, style, template, secondary)
     ass_path = out.with_suffix(".ass")
     _, ass_report = write_ass(
         ass_path, words, template,
@@ -487,6 +594,7 @@ def burn_in(
     sidecar = _style_sidecar(style, template)
     sidecar["highlights"] = ass_report.get("highlights", [])
     sidecar["groups"] = ass_report.get("groups")
+    sidecar["caption_readability"] = readability_gate
     sidecar["render_path"] = "ass"
     out.with_suffix(".caption_style.json").write_text(
         json.dumps(sidecar, indent=2), encoding="utf-8"
@@ -499,9 +607,14 @@ def burn_in(
     wm = watermark_filter(style, width)
     if wm:
         vf = f"{vf},{wm}"
+    # Explicit ultrafast/1-thread: without these libx264 defaults to
+    # preset=medium + auto threads, peaking ~330MB at 720x1280 and
+    # OOM-killing the 512MB free-tier web process mid-render.
     cmd = [
-        "ffmpeg", "-y", "-i", str(src),
+        "ffmpeg", "-y", "-filter_threads", "1", "-i", str(src),
         "-vf", vf,
+        "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
+        "-crf", "23", "-movflags", "+faststart",
         "-c:a", "copy", str(out),
     ]
     try:

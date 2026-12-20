@@ -77,25 +77,27 @@ class AutonomousBuildTests(unittest.TestCase):
 
 
 class ExcludedTemplateTests(unittest.TestCase):
-    def test_excluded_keys_raise_with_reason(self):
+    def test_pool_keys_raise_upload_reason_without_pool(self):
+        # Wave 4: only the two pool templates stay excluded, and
+        # only until the user's pool is filled. Gateway-art
+        # templates (colored-pencil, storyboard-film) promoted.
         self.assertEqual(
             set(md.SCRIPT_EXCLUDED_TEMPLATES),
-            {"colored-pencil", "product-video",
-             "raw_footage_topic_video", "storyboard-film"})
-        # Autonomous and excluded sets partition the 12 templates.
+            {"product-video", "raw_footage_topic_video"})
+        self.assertEqual(set(md.POOL_TEMPLATES),
+                         set(md.SCRIPT_EXCLUDED_TEMPLATES))
+        # Script + gateway-art + pool partition the 12 templates.
+        self.assertEqual(len(md.AUTONOMOUS_TEMPLATES), 12)
         self.assertFalse(
             md.SCRIPT_RENDER_TEMPLATES & set(md.SCRIPT_EXCLUDED_TEMPLATES))
-        self.assertEqual(
-            len(md.SCRIPT_RENDER_TEMPLATES)
-            + len(md.SCRIPT_EXCLUDED_TEMPLATES), 12)
-        for key, reason in md.SCRIPT_EXCLUDED_TEMPLATES.items():
+        for key in md.SCRIPT_EXCLUDED_TEMPLATES:
             with self.subTest(key=key), \
                     tempfile.TemporaryDirectory() as tmp:
                 with self.assertRaises(md.MotionDesignError) as ctx:
                     md.build_motion_script_html(key, BEATS, tmp)
                 message = str(ctx.exception)
-                self.assertIn("no autonomous script renderer", message)
-                self.assertIn(reason[:40], message)
+                self.assertIn("media pool", message)
+                self.assertIn("never substituted", message)
 
     def test_empty_beats_raise(self):
         for key in sorted(md.SCRIPT_RENDER_TEMPLATES):
@@ -198,18 +200,26 @@ class PickerDataTests(unittest.TestCase):
         motion = {t["id"]: t for t in families["motion"]}
         self.assertEqual(len(motion), 12)
         autonomous = {k for k, t in motion.items() if t["autonomous"]}
-        self.assertEqual(autonomous, set(md.SCRIPT_RENDER_TEMPLATES))
+        # No pool counts: script + gateway-art auto-render, pool
+        # templates badge Needs-upload with the reason.
+        self.assertEqual(
+            autonomous,
+            set(md.SCRIPT_RENDER_TEMPLATES)
+            | set(md.GATEWAY_ART_TEMPLATES))
         for key, reason in md.SCRIPT_EXCLUDED_TEMPLATES.items():
             self.assertFalse(motion[key]["autonomous"])
             self.assertEqual(motion[key]["autonomous_note"], reason)
+            self.assertEqual(motion[key]["autonomous_mode"], "pool")
 
     def test_template_dict_exposes_autonomous_status(self):
         for tpl in md.list_motion_templates():
             self.assertEqual(
                 tpl["autonomous_render"],
-                tpl["key"] in md.SCRIPT_RENDER_TEMPLATES)
+                tpl["key"] in md.SCRIPT_RENDER_TEMPLATES
+                or tpl["key"] in md.GATEWAY_ART_TEMPLATES)
             if tpl["key"] in md.SCRIPT_EXCLUDED_TEMPLATES:
                 self.assertTrue(tpl["autonomous_exclusion"])
+                self.assertEqual(tpl["autonomous_mode"], "pool")
             else:
                 self.assertIsNone(tpl["autonomous_exclusion"])
 

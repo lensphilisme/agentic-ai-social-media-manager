@@ -11,16 +11,11 @@ type DiscoveredPage = { page_id: string; page_name?: string | null };
 type ConnectedPage = { id: number; page_id: string; page_name?: string | null };
 
 function connectionError(cause: unknown, fallback: string, token: string) {
-  if (!(cause instanceof Error)) return fallback;
-  const payload = cause.message.match(/^API \d+: ([\s\S]*)$/)?.[1];
-  if (!payload) return fallback;
-  try {
-    const { detail } = JSON.parse(payload) as { detail?: unknown };
-    if (typeof detail !== "string") return fallback;
-    return token ? detail.replaceAll(token, "[hidden]").slice(0, 500) : detail.slice(0, 500);
-  } catch {
-    return fallback;
-  }
+  if (!(cause instanceof Error) || !cause.message.trim()) return fallback;
+  // The api helpers already throw plain language; just make sure a
+  // pasted token can never echo back into the page.
+  const message = cause.message.slice(0, 500);
+  return token ? message.replaceAll(token, "[hidden]") : message;
 }
 
 export default function ConnectPage() {
@@ -120,9 +115,9 @@ export default function ConnectPage() {
       if (reconnect && pages.some((pg) => pg.page_id === reconnect.pageId)) {
         setSelected(new Set([reconnect.pageId]));
       }
-      setStatus(pages.length ? `${pages.length} Facebook Pages found. Select the Pages you want to connect.` : "No managed Pages were returned. Check the token and Page permissions.");
+      setStatus(pages.length ? `${pages.length} Facebook Pages found. Select the Pages you want to connect.` : "No Pages came back for that token. Check that you pasted the right access token and that it is allowed to manage your Pages.");
     } catch (cause) {
-      setError(connectionError(cause, "Page discovery failed. Check the token and Page permissions.", userToken.trim()));
+      setError(connectionError(cause, "Your Pages could not be loaded. Check that you pasted the right access token and that it is allowed to manage your Pages.", userToken.trim()));
     } finally {
       setBusy(null);
     }
@@ -140,7 +135,7 @@ export default function ConnectPage() {
         page_ids: [...selected],
       });
       if (pages.length) openConnections();
-      else setError("Facebook did not return credentials for the selected Pages. Check the token and Page permissions.");
+      else setError("Facebook did not give access to the selected Pages. Check that your token is allowed to manage them, then try again.");
     } catch (cause) {
       setError(connectionError(cause, "Could not connect the selected Pages.", userToken.trim()));
     } finally {
@@ -205,6 +200,30 @@ export default function ConnectPage() {
           </button>
         )}
         {oauthError ? <p role="alert" className="break-words text-sm text-danger">{oauthError}</p> : null}
+        <div className="space-y-2 text-sm text-muted">
+          <h3 className="font-medium text-foreground">What you are granting</h3>
+          <p>Facebook Login asks Meta for exactly these permissions, each for one job:</p>
+          <ul className="list-disc space-y-1 pl-5">
+            <li><strong className="text-foreground">See the Pages you manage</strong> (pages_show_list) — so you can pick which Pages to connect.</li>
+            <li><strong className="text-foreground">Read Page posts, comments and insights</strong> (pages_read_engagement) — for the comments inbox and analytics.</li>
+            <li><strong className="text-foreground">Publish posts and photos</strong> (pages_manage_posts) — only the content your agents create or schedule for a Page you connected.</li>
+            <li><strong className="text-foreground">Reply to comments</strong> (pages_manage_engagement) — when comment replies are turned on for an agent.</li>
+            <li><strong className="text-foreground">See the linked Instagram account</strong> (instagram_basic) and <strong className="text-foreground">publish to it</strong> (instagram_content_publish) — for cross-posting to the Instagram professional account linked to your Page.</li>
+          </ul>
+          <p>
+            We do <strong className="text-foreground">not</strong> ask for your Facebook or Instagram password,
+            access to your personal profile or friends, or permission to send Messenger/Instagram
+            direct messages. Page access tokens are stored encrypted on the server and never shown
+            in your browser. You can disconnect a Page here at any time (its stored token is deleted)
+            or revoke the app in your Facebook settings. Content your agents publish may be
+            AI-generated — you stay in control of each agent and can require approval before publishing.
+          </p>
+          <p className="flex flex-wrap gap-x-4 gap-y-1">
+            <Link href="/privacy" className="underline underline-offset-4">Privacy Policy</Link>
+            <Link href="/terms" className="underline underline-offset-4">Terms of Service</Link>
+            <Link href="/data-deletion" className="underline underline-offset-4">Data Deletion</Link>
+          </p>
+        </div>
       </div>
       <div className="panel max-w-2xl space-y-5" aria-busy={busy !== null}>
         <h2 className="break-words text-base font-medium">{oauth === "unavailable" ? "Connect with an access token" : "Other ways to connect"}</h2>

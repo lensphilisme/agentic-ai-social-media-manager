@@ -18,8 +18,15 @@ up to a per-post recycle cap. Rules that keep this safe:
 - Approval gate (per-agent override -> admin global toggle, default
   autonomous) variants land as unapproved drafts instead of
   auto-scheduled posts, same rule as the scheduler.
-- Caption variation is opt-in per post and best-effort: any AI/quota
-  failure falls back to the original caption, never blocks recycling.
+- Caption variation is opt-in per post. When it is on, the variant
+  is guaranteed NOT to be an identical duplicate: an AI rewrite is
+  used only if it actually differs from the original and from every
+  previous variant, otherwise a deterministic formula remix
+  (``backend.wave5_features.remix_evergreen_content``) is used. AI
+  failure therefore never blocks recycling and never silently
+  re-posts the identical caption the user asked to vary. When
+  variation is off, the original caption is reused verbatim, as
+  before.
 """
 from __future__ import annotations
 
@@ -169,7 +176,24 @@ def recycle_due_evergreen(
 
         existing_variants = db.query(Post.id).filter(Post.evergreen_source_id == source.id).count()
         recycle_number = int(source.evergreen_recycle_count or 0) + existing_variants + 1
-        content = _varied_caption(agent, source) if source.evergreen_vary_caption else source.content
+        if source.evergreen_vary_caption:
+            # Dedupe against the original AND every previous variant:
+            # an AI rewrite that comes back identical (or repeats an
+            # earlier remix) is replaced by a formula variation.
+            previous = [row[0] for row in db.query(Post.content).filter(
+                Post.evergreen_source_id == source.id).all()]
+            from backend.wave5_features import remix_evergreen_content
+
+            candidate = _varied_caption(agent, source)
+            normalised = " ".join((candidate or "").split()).lower()
+            banned = {" ".join((source.content or "").split()).lower()}
+            banned |= {" ".join((p or "").split()).lower() for p in previous}
+            content = candidate if normalised and normalised not in banned else (
+                remix_evergreen_content(
+                    source.content, recycle_number=recycle_number,
+                    avoid=previous))
+        else:
+            content = source.content
         from backend.orchestrator.approval import effective_require_human_approval
 
         preview = effective_require_human_approval(dict(agent.guardrails or {}))

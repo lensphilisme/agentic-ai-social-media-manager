@@ -14,7 +14,8 @@ carousel (cover + body slides + end) as a JSON list of preview URLs.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 from sqlalchemy.orm import Session
 
 from backend import wave4
@@ -27,6 +28,7 @@ from backend.media_engine.providers.phase2_templates import (
     render_template,
 )
 from backend.security.auth import require_user
+from backend.security.roles import effective_owner_id
 from backend.video_pipeline.video_templates import (
     get_video_template,
     list_video_templates,
@@ -108,10 +110,16 @@ def template_picker(request: Request, db: Session = Depends(get_db)) -> dict:
     favourites / recently-used keys for the picker shortcuts.
     """
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
+    from backend.media_pools import pool_counts
     from backend.template_catalog import picker_families
 
-    families = picker_families()
-    styles = wave4.list_styles(db, user_id=user.id)
+    try:
+        counts = pool_counts(db, owner_id)
+    except Exception:
+        counts = None
+    families = picker_families(counts)
+    styles = wave4.list_styles(db, user_id=owner_id)
     if styles:
         families = [{
             "id": "my-styles", "label": "My styles",
@@ -122,7 +130,7 @@ def template_picker(request: Request, db: Session = Depends(get_db)) -> dict:
             } for style in styles],
         }] + families
     return {"families": families,
-            "preferences": wave4.preferences_public(db, user_id=user.id),
+            "preferences": wave4.preferences_public(db, user_id=owner_id),
             "user_styles": [wave4.style_public(style) for style in styles]}
 
 
@@ -289,24 +297,24 @@ def preview_template(template_id: str, request: Request, text: str | None = None
 # Defined after /{template_id}/preview; paths are distinct (extra segment).
 # ---------------------------------------------------------------------------
 
-class StyleRequest(BaseModel):
+class StyleRequest(StrictBaseModel):
     name: str = Field(default="", max_length=80)
     base_template_id: str = Field(max_length=128)
     style: dict = Field(default_factory=dict)
 
 
-class DuplicateStyleRequest(BaseModel):
+class DuplicateStyleRequest(StrictBaseModel):
     base_template_id: str | None = Field(default=None, max_length=128)
     style_id: int | None = None
     name: str | None = Field(default=None, max_length=80)
 
 
-class StylePatch(BaseModel):
+class StylePatch(StrictBaseModel):
     name: str | None = Field(default=None, max_length=80)
     style: dict | None = None
 
 
-class PreferenceRequest(BaseModel):
+class PreferenceRequest(StrictBaseModel):
     template_key: str = Field(max_length=192)
     favorite: bool | None = None
     used: bool = False
@@ -322,8 +330,9 @@ def _style_error(exc: Exception) -> HTTPException:
 @router.get("/styles")
 def list_user_styles(request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    return {"styles": [wave4.style_public(s) for s in wave4.list_styles(db, user_id=user.id)],
-            "preferences": wave4.preferences_public(db, user_id=user.id)}
+    owner_id = effective_owner_id(request, user.id)
+    return {"styles": [wave4.style_public(s) for s in wave4.list_styles(db, user_id=owner_id)],
+            "preferences": wave4.preferences_public(db, user_id=owner_id)}
 
 
 @router.post("/styles")
@@ -331,8 +340,9 @@ def create_user_style(payload: StyleRequest, request: Request,
                       db: Session = Depends(get_db)) -> dict:
     """Save the editor's current look as a named user style."""
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     try:
-        row = wave4.create_style(db, user_id=user.id, name=payload.name,
+        row = wave4.create_style(db, user_id=owner_id, name=payload.name,
                                  base_template_id=payload.base_template_id,
                                  style=payload.style)
     except (ValueError, LookupError) as exc:
@@ -345,8 +355,9 @@ def duplicate_user_style(payload: DuplicateStyleRequest, request: Request,
                          db: Session = Depends(get_db)) -> dict:
     """Duplicate a built-in template's style, or one of your own styles."""
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     try:
-        row = wave4.duplicate_style(db, user_id=user.id,
+        row = wave4.duplicate_style(db, user_id=owner_id,
                                     base_template_id=payload.base_template_id,
                                     style_id=payload.style_id, name=payload.name)
     except (ValueError, LookupError) as exc:
@@ -358,14 +369,15 @@ def duplicate_user_style(payload: DuplicateStyleRequest, request: Request,
 def patch_user_style(style_id: int, payload: StylePatch, request: Request,
                      db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    row = wave4.owned_style(db, user_id=user.id, style_id=style_id)
+    owner_id = effective_owner_id(request, user.id)
+    row = wave4.owned_style(db, user_id=owner_id, style_id=style_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Style not found")
     try:
         if payload.style is not None:
             row.style = wave4.validate_style(payload.style)
         if payload.name:
-            row.name = wave4._unique_style_name(db, user.id, payload.name) \
+            row.name = wave4._unique_style_name(db, owner_id, payload.name) \
                 if payload.name.strip().lower() != row.name.lower() else row.name
     except ValueError as exc:
         db.rollback()
@@ -379,7 +391,8 @@ def patch_user_style(style_id: int, payload: StylePatch, request: Request,
 def delete_user_style(style_id: int, request: Request,
                       db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    row = wave4.owned_style(db, user_id=user.id, style_id=style_id)
+    owner_id = effective_owner_id(request, user.id)
+    row = wave4.owned_style(db, user_id=owner_id, style_id=style_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Style not found")
     db.delete(row)
@@ -392,7 +405,8 @@ def user_style_preview(style_id: int, request: Request, text: str | None = None,
                        db: Session = Depends(get_db)) -> Response:
     """Preview a saved style with the user's own text (or its saved text)."""
     user = require_user(request)
-    row = wave4.owned_style(db, user_id=user.id, style_id=style_id)
+    owner_id = effective_owner_id(request, user.id)
+    row = wave4.owned_style(db, user_id=owner_id, style_id=style_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Style not found")
     sample = (text or "").strip() or (row.style or {}).get("preview_text") \
@@ -410,7 +424,8 @@ def user_style_preview(style_id: int, request: Request, text: str | None = None,
 @router.get("/preferences")
 def get_template_preferences(request: Request, db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    return wave4.preferences_public(db, user_id=user.id)
+    owner_id = effective_owner_id(request, user.id)
+    return wave4.preferences_public(db, user_id=owner_id)
 
 
 @router.post("/preferences")
@@ -418,9 +433,10 @@ def set_template_preference(payload: PreferenceRequest, request: Request,
                             db: Session = Depends(get_db)) -> dict:
     """Star/unstar a template, and/or mark it recently used (on select)."""
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     try:
-        wave4.set_preference(db, user_id=user.id, template_key=payload.template_key,
+        wave4.set_preference(db, user_id=owner_id, template_key=payload.template_key,
                              favorite=payload.favorite, used=payload.used)
     except (ValueError, LookupError) as exc:
         raise _style_error(exc) from exc
-    return {"ok": True, **wave4.preferences_public(db, user_id=user.id)}
+    return {"ok": True, **wave4.preferences_public(db, user_id=owner_id)}

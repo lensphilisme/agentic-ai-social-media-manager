@@ -205,7 +205,7 @@ def analyze_and_adjust(state: AgentCycleState) -> AgentCycleState:
         for key, delta in deltas.items():
             mix[key] = float(mix[key]) + delta * fraction
         agent.content_mix = mix
-        db.add(AgentActionLog(agent_id=agent.id, action_type="optimize_strategy", target_id=None))
+        db.add(AgentActionLog(agent_id=agent.id, action_type="optimize_strategy", target_id=None, detail={"actor": f"agent:{agent.id}"}))
         db.commit()
         state["adjustments"] = {"content_mix": mix}
     except Exception as exc:

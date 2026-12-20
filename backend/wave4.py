@@ -74,7 +74,10 @@ def validate_style(raw: dict | None) -> dict:
     if raw.get("watermark_text") not in (None, ""):
         out["watermark_text"] = str(raw["watermark_text"]).strip()[:80]
     if raw.get("watermark_enabled") is not None:
-        out["watermark_enabled"] = bool(raw["watermark_enabled"])
+        # Strict bool (wave 12): bool(1)/bool("false") both meant True.
+        if not isinstance(raw["watermark_enabled"], bool):
+            raise ValueError("watermark_enabled must be true or false.")
+        out["watermark_enabled"] = raw["watermark_enabled"]
     if raw.get("watermark_position") not in (None, ""):
         pos = str(raw["watermark_position"]).strip()
         if pos not in WATERMARK_POSITIONS:
@@ -495,6 +498,29 @@ def week_window(*, timezone_name: str | None, week_start: str | None = None,
     return start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc), zone
 
 
+def _instagram_block(db: Session, published: list, *, before: datetime) -> dict:
+    """Real Instagram numbers only from stored snapshots taken before the
+    week ends (latest per post); no snapshot -> the unmeasured block with
+    no numeric engagement fields, never zeros. See instagram_insights."""
+    from backend.analytics.instagram_insights import summarize_snapshots
+    from backend.models.instagram_metric import InstagramMetric
+
+    crossposted = [p for p in published
+                   if getattr(p, "instagram_media_id", None)
+                   and (getattr(p, "instagram_status", None) in (None, "published"))]
+    latest: dict[int, InstagramMetric] = {}
+    if crossposted:
+        rows = (db.query(InstagramMetric)
+                .filter(InstagramMetric.post_id.in_([p.id for p in crossposted]),
+                        InstagramMetric.timestamp < before)
+                .order_by(InstagramMetric.timestamp.desc(), InstagramMetric.id.desc())
+                .all())
+        for row in rows:
+            latest.setdefault(int(row.post_id), row)
+    return summarize_snapshots(crossposted=len(crossposted),
+                               latest_rows=list(latest.values()))
+
+
 def weekly_report(db: Session, *, user_id: int, timezone_name: str | None = "UTC",
                   week_start: str | None = None, agent_id: int | None = None,
                   page_id: int | None = None, now: datetime | None = None) -> dict:
@@ -514,10 +540,14 @@ def weekly_report(db: Session, *, user_id: int, timezone_name: str | None = "UTC
             query = query.filter(Post.page_id == page_id)
         return query
 
-    published = (scoped(db.query(Post))
+    # Fetch one past the cap so truncation is disclosed, never silent:
+    # totals over a capped set must not read as complete-week totals.
+    published_rows = (scoped(db.query(Post))
                  .filter(Post.post_status == "published", Post.published_time.isnot(None),
                          Post.published_time >= start, Post.published_time < end)
-                 .order_by(Post.published_time.asc()).limit(1000).all())
+                 .order_by(Post.published_time.asc()).limit(1001).all())
+    posts_truncated = len(published_rows) > 1000
+    published = published_rows[:1000]
     latest: dict[int, Analytics] = {}
     if published:
         rows = (db.query(Analytics).filter(Analytics.post_id.in_([p.id for p in published]))
@@ -528,17 +558,23 @@ def weekly_report(db: Session, *, user_id: int, timezone_name: str | None = "UTC
     def metrics(post: Post) -> dict:
         row = latest.get(post.id)
         if row is None:
+            # Unmeasured: zeros are shape only, labelled measured=False.
+            # The post's stored engagement_points is NOT used — without a
+            # snapshot it is a stale/default value, not a measurement.
             return {"likes": 0, "comments": 0, "shares": 0, "impressions": 0,
-                    "engagement_points": int(post.engagement_points or 0), "measured": False}
+                    "engagement_points": 0, "measured": False}
         return {"likes": int(row.likes), "comments": int(row.comments),
                 "shares": int(row.shares), "impressions": int(row.impressions),
                 "engagement_points": int(row.engagement_points), "measured": True}
 
-    totals = {k: sum(metrics(p)[k] for p in published)
+    # Totals and the top post come from measured posts only, so the
+    # average's numerator and denominator describe the same posts.
+    measured_posts = [p for p in published if p.id in latest]
+    totals = {k: sum(metrics(p)[k] for p in measured_posts)
               for k in ("likes", "comments", "shares", "impressions", "engagement_points")}
-    measured = sum(1 for p in published if p.id in latest)
-    ranked = sorted(published, key=lambda p: (metrics(p)["engagement_points"],
-                                              _aware(p.published_time) or start), reverse=True)
+    measured = len(measured_posts)
+    ranked = sorted(measured_posts, key=lambda p: (metrics(p)["engagement_points"],
+                                                   _aware(p.published_time) or start), reverse=True)
     top_post = None
     if ranked:
         post = ranked[0]
@@ -556,20 +592,44 @@ def weekly_report(db: Session, *, user_id: int, timezone_name: str | None = "UTC
     if page_id is not None:
         pages_query = pages_query.filter(Page.id == page_id)
     follower_pages = []
-    for page in pages_query.order_by(Page.id).limit(50).all():
+    page_rows = pages_query.order_by(Page.id).limit(51).all()
+    pages_truncated = len(page_rows) > 50
+    for page in page_rows[:50]:
         def sample(before: datetime):
-            row = (db.query(PageMetric)
-                   .filter(PageMetric.page_id == page.id, PageMetric.timestamp < before)
-                   .order_by(PageMetric.timestamp.desc(), PageMetric.id.desc()).first())
-            if row is None:
-                return None
-            value = row.followers_count if row.followers_count is not None else row.fan_count
-            return int(value) if value is not None else None
-        current, baseline = sample(end), sample(start)
+            return (db.query(PageMetric)
+                    .filter(PageMetric.page_id == page.id, PageMetric.timestamp < before)
+                    .order_by(PageMetric.timestamp.desc(), PageMetric.id.desc()).first())
+        current_row, baseline_row = sample(end), sample(start)
+
+        def value(row, field):
+            raw = getattr(row, field) if row is not None else None
+            return int(raw) if raw is not None else None
+
+        # Same field on both sides (followers preferred, else fans) —
+        # never followers-now minus fans-then.
+        field = ("followers_count"
+                 if value(current_row, "followers_count") is not None
+                 and value(baseline_row, "followers_count") is not None
+                 else "fan_count")
+        current, baseline = value(current_row, field), value(baseline_row, field)
+        # A delta needs a sample taken during the week that is newer than
+        # the baseline. One pre-week sample alone is not a 0 change.
+        current_at = _aware(current_row.timestamp) if current_row is not None else None
+        baseline_at = _aware(baseline_row.timestamp) if baseline_row is not None else None
+        if current is None:
+            delta, delta_reason = None, "no follower sample yet"
+        elif baseline is None or baseline_at is None:
+            delta, delta_reason = None, "no baseline sample before this week"
+        elif current_at is None or current_at < start or current_at <= baseline_at:
+            delta, delta_reason = None, "no follower sample taken during this week"
+        else:
+            delta, delta_reason = current - baseline, None
         follower_pages.append({
             "page_id": page.id, "page_name": page.page_name, "platform": page.platform,
-            "followers": current,
-            "delta": (current - baseline) if current is not None and baseline is not None else None,
+            "followers": current, "delta": delta, "delta_reason": delta_reason,
+            "metric": field,
+            "sampled_at": _iso(current_row.timestamp) if current_row is not None else None,
+            "baseline_at": _iso(baseline_row.timestamp) if baseline_row is not None else None,
         })
     deltas = [p["delta"] for p in follower_pages if p["delta"] is not None]
 
@@ -602,10 +662,17 @@ def weekly_report(db: Session, *, user_id: int, timezone_name: str | None = "UTC
         "avg_engagement_points": (totals["engagement_points"] / measured) if measured else None,
         "top_post": top_post,
         "followers": {"pages": follower_pages,
+                      "pages_measured": len(deltas),
                       "total_delta": sum(deltas) if deltas else None},
+        # Instagram: real totals only for posts with a stored insights
+        # snapshot (permission granted + collector ran); otherwise the
+        # unmeasured block — labelled, never zero-filled.
+        "instagram": _instagram_block(db, published, before=end),
         "next_week_queue": queue_items,
         "next_week_scheduled": len(queue_items),
         "drafts_waiting": drafts,
+        "posts_truncated": posts_truncated,
+        "pages_truncated": pages_truncated,
     }
     report["copy_text"] = weekly_copy_text(report)
     return report
@@ -616,16 +683,43 @@ def weekly_copy_text(report: dict) -> str:
     lines = [
         f"Weekly report — {report['week_start']} to {report['week_end']} ({report['timezone']})",
         f"Posts published: {report['posts_published']} ({report['posts_measured']} measured)",
-        (f"Engagement: {eng['likes']} likes · {eng['comments']} comments · "
+        (f"Engagement (measured posts only): {eng['likes']} likes · {eng['comments']} comments · "
          f"{eng['shares']} shares · {eng['impressions']} impressions · "
-         f"{eng['engagement_points']} points"),
+         f"{eng['engagement_points']} points")
+        if report["posts_measured"] else
+        "Engagement: not measured yet for this week's posts — no numbers to report.",
     ]
     top = report.get("top_post")
-    lines.append(f"Top post: {top['snippet']} ({top['engagement_points']} points)"
-                 if top else "Top post: none published this week.")
+    if top:
+        lines.append(f"Top post: {top['snippet']} ({top['engagement_points']} points)")
+    elif report["posts_published"]:
+        lines.append("Top post: none measured yet, so no top post is claimed.")
+    else:
+        lines.append("Top post: none published this week.")
+    ig = report.get("instagram") or {}
+    if ig.get("posts_crossposted") and ig.get("measured"):
+        totals = ig.get("totals") or {}
+        covered = ig.get("totals_measured_posts") or {}
+        parts = [f"{totals[m]} {m}" for m in ("reach", "likes", "comments", "shares", "saved")
+                 if totals.get(m) is not None]
+        lines.append(
+            f"Instagram: {ig['posts_crossposted']} post(s) cross-posted, "
+            f"{ig.get('posts_measured', 0)} measured"
+            + (f" — {' · '.join(parts)} (measured posts only)" if parts
+               else " — Meta returned no metric values for them")
+            + (f"; the other {ig['posts_crossposted'] - ig['posts_measured']} "
+               "remain unmeasured (needs the instagram_manage_insights permission)."
+               if ig.get("posts_measured", 0) < ig["posts_crossposted"] else "."))
+    elif ig.get("posts_crossposted"):
+        lines.append(
+            f"Instagram: {ig['posts_crossposted']} post(s) cross-posted; Instagram "
+            "engagement is not measured yet (needs the instagram_manage_insights "
+            "permission, Meta App Review), so no Instagram numbers are reported.")
     delta = report["followers"]["total_delta"]
     lines.append(f"Followers: {'+' if delta and delta > 0 else ''}{delta} this week"
                  if delta is not None else "Followers: no baseline sample yet, so no delta to report.")
+    if report.get("posts_truncated") or report.get("pages_truncated"):
+        lines.append("Note: totals cover the first 1,000 published posts / 50 Pages only (report cap reached).")
     lines.append(f"Next week: {report['next_week_scheduled']} scheduled, "
                  f"{report['drafts_waiting']} draft(s) waiting.")
     for item in report["next_week_queue"][:10]:

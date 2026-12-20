@@ -126,8 +126,28 @@ def _truncate_body(body: str, limit: int = BODY_MAX_CHARS) -> str:
     return cut + "..."
 
 
+_TOPIC_TRAILING_STOPWORDS = {
+    "that", "which", "who", "whom", "with", "for", "to", "of", "and",
+    "or", "the", "a", "an", "in", "on", "at", "by", "your", "you",
+    "is", "are", "was", "were", "be", "as", "from", "into", "without",
+}
+
+
 def _topic_short(topic: str) -> str:
-    return " ".join((topic or "").split()[:3]).strip() or "this topic"
+    """Short topic phrase for mid-sentence formula copy.
+
+    Wave 8 round 6 frame inspection: a 3-word cut of "Tiny habits that
+    stick" produced "Most people get Tiny habits that wrong" — drop
+    trailing function words left dangling by the cut, and lowercase the
+    first word (it lands mid-sentence; acronyms keep their case).
+    """
+    words = (topic or "").split()[:3]
+    while len(words) > 1 and words[-1].strip(".,:;!?").lower() in _TOPIC_TRAILING_STOPWORDS:
+        words.pop()
+    short = " ".join(words).strip(" .,;:") or "this topic"
+    if len(short) > 1 and short[0].isupper() and short[1].islower():
+        short = short[0].lower() + short[1:]
+    return short
 
 
 @dataclass

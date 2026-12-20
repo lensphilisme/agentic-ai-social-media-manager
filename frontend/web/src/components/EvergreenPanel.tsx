@@ -188,7 +188,7 @@ export function EvergreenPanel({ zone }: { zone: string }) {
             <p className="mt-1 text-xs text-muted">
               {item.agent_name} · published{" "}
               {item.published_time ? formatWhen(item.published_time, zone) : "—"} ·{" "}
-              <Link className="underline" href={item.href}>
+              <Link className="inline-block px-1 py-2.5 -my-2.5 underline" href={item.href}>
                 Open in Studio
               </Link>
             </p>

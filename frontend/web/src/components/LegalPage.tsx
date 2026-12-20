@@ -4,7 +4,7 @@ import { ThemeToggle } from "./ThemeToggle";
 
 export const APP_NAME = "Agentic AI Social Media Manager";
 export const CONTACT_EMAIL = "workwithlensepic@gmail.com";
-export const EFFECTIVE_DATE = "December 12, 2026";
+export const EFFECTIVE_DATE = "December 19, 2026";
 
 const linkClass =
   "text-success underline decoration-emerald-300/40 underline-offset-4 hover:text-success";

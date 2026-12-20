@@ -9,7 +9,7 @@ export default async function AgentHealthPage() {
       <TopBar title="Agent health" />
       <p className="text-sm text-muted">
         One plain status per agent: last run, queue depth, failures, Page
-        connection, quota use and what is scheduled next — with pause, resume
+        connection, daily-limit use and what is scheduled next — with pause, resume
         and run-now in one click.
       </p>
       <AgentHealthDashboard zone={user?.timezone || "America/New_York"} />

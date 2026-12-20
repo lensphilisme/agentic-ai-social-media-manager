@@ -134,6 +134,21 @@ def render_caption_block(
     scale = height / REFERENCE_HEIGHT
     size_px = max(8, round(height * template.size_ratio))
     font = _load_font(template, size_px * _SS)
+    # Word-by-word highlight layout is LTR-only: drop emoji/RTL/
+    # unsupported glyphs per-font instead of burning tofu (QA
+    # round 7; keep_rtl=False — Wave 11 RTL is Pillow-card only,
+    # burned ASS captions keep RTL via libass). Latin
+    # diacritics (è ò á ñ ü) are in every caption face and stay.
+    from backend.media_engine.providers.render_common import (
+        strip_unsupported_glyphs)
+
+    words = [w for w in (strip_unsupported_glyphs(w, font, keep_rtl=False) for w in words) if w]
+    if keyword_index is not None and keyword_index >= len(words):
+        keyword_index = None
+    if not words:
+        buf = BytesIO()
+        Image.new("RGBA", (1, 1), (0, 0, 0, 0)).save(buf, format="PNG")
+        return CaptionBlock(png_bytes=buf.getvalue(), x=0, y=0, width=1, height=1)
     stroke_px = max(0, round(template.outline_width * scale)) * _SS
     margin_x = round(width * 0.03)
     max_w = (width - 2 * margin_x) * _SS

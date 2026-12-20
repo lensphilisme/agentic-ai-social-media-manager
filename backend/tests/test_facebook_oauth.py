@@ -35,6 +35,7 @@ REDIRECT_URI = 'https://agentic-ai-social-media-manager.vercel.app/pages/connect
 SHORT_TOKEN = 'short-lived-user-token'
 LONG_TOKEN = 'long-lived-user-token'
 PAGE_TOKENS = {'111': 'page-token-111', '222': 'page-token-222', '333': 'page-token-333'}
+FB_USER_ID = '102030405060708'  # app-scoped id returned by GET /me
 
 
 class FakeResponse:
@@ -76,6 +77,11 @@ class FakeGraph:
             assert params['code'] == 'fixture-code'
             assert params['redirect_uri'] == REDIRECT_URI
             return FakeResponse({'access_token': SHORT_TOKEN, 'token_type': 'bearer'})
+
+        if split.path.endswith('/me'):
+            assert (headers or {}).get('Authorization') == f'Bearer {LONG_TOKEN}'
+            assert params.get('fields') == 'id'
+            return FakeResponse({'id': FB_USER_ID})
 
         if split.path.endswith('/me/accounts'):
             assert (headers or {}).get('Authorization') == f'Bearer {LONG_TOKEN}'
@@ -269,11 +275,11 @@ class FacebookOAuthTests(unittest.TestCase):
             {'page_id': '333', 'page_name': 'Page Three', 'instagram_id': '9003',
              'instagram_username': 'page.three', 'already_connected': False},
         ])
-        # Two token calls (code -> short-lived -> long-lived) and two
-        # paginated /me/accounts calls.
+        # Two token calls (code -> short-lived -> long-lived), the /me
+        # app-scoped-id lookup, and two paginated /me/accounts calls.
         paths = [call[0] for call in self.graph.calls]
         self.assertEqual(paths, ['/v23.0/oauth/access_token', '/v23.0/oauth/access_token',
-                                 '/v23.0/me/accounts', '/v23.0/me/accounts'])
+                                 '/v23.0/me', '/v23.0/me/accounts', '/v23.0/me/accounts'])
         # No token or secret material reaches the browser.
         for secret in (SHORT_TOKEN, LONG_TOKEN, APP_SECRET, *PAGE_TOKENS.values()):
             self.assertNotIn(secret, result.text)
@@ -317,6 +323,7 @@ class FacebookOAuthTests(unittest.TestCase):
         self.assertEqual(pages[1]['instagram_username'], 'page.three')
         for secret in PAGE_TOKENS.values():
             self.assertNotIn(secret, result.text)
+        self.assertNotIn(FB_USER_ID, result.text)
 
         with self.sessions() as db:
             stored = {p.page_id: p for p in db.query(Page).filter_by(user_id=1).all()}
@@ -324,6 +331,10 @@ class FacebookOAuthTests(unittest.TestCase):
             self.assertEqual(decrypt_token(stored['111'].access_token), PAGE_TOKENS['111'])
             self.assertEqual(decrypt_token(stored['333'].access_token), PAGE_TOKENS['333'])
             self.assertEqual(stored['333'].instagram_id, '9003')
+            # App-scoped Facebook user id persisted for the data-deletion
+            # callback mapping; never exposed in the API response above.
+            self.assertEqual(stored['111'].facebook_user_id, FB_USER_ID)
+            self.assertEqual(stored['333'].facebook_user_id, FB_USER_ID)
             events = db.query(SecurityEvent).filter_by(
                 user_id=1, event_type='page_credentials_updated').count()
             self.assertEqual(events, 2)

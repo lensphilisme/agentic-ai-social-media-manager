@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 
 
-class StabilityImageInput(BaseModel):
+class StabilityImageInput(StrictBaseModel):
     """
     Provide exactly one of:
     - image_url (http/https)
@@ -15,14 +16,14 @@ class StabilityImageInput(BaseModel):
     mime_type: str | None = Field(default=None, description="Optional MIME type override, e.g. image/png")
 
 
-class RemoveBackgroundRequest(BaseModel):
+class RemoveBackgroundRequest(StrictBaseModel):
     agent_id: int | None = Field(default=None, description="Optional agent id to associate the stored asset")
     input: StabilityImageInput
     output_format: str = Field(default="png", description='png or webp (Stability remove-background)')
     return_b64: bool = False
 
 
-class RemoveBackgroundResponse(BaseModel):
+class RemoveBackgroundResponse(StrictBaseModel):
     asset_id: int | None = None
     url: str
     content_type: str
@@ -30,7 +31,7 @@ class RemoveBackgroundResponse(BaseModel):
     b64_image: str | None = None
 
 
-class ReplaceBgRelightStartRequest(BaseModel):
+class ReplaceBgRelightStartRequest(StrictBaseModel):
     subject_image: StabilityImageInput
     background_prompt: str | None = None
     background_reference: StabilityImageInput | None = None
@@ -48,24 +49,24 @@ class ReplaceBgRelightStartRequest(BaseModel):
     output_format: str = Field(default="png", description="png or webp")
 
 
-class ReplaceBgRelightStartResponse(BaseModel):
+class ReplaceBgRelightStartResponse(StrictBaseModel):
     job_id: str
 
 
-class AsyncResultStatusResponse(BaseModel):
+class AsyncResultStatusResponse(StrictBaseModel):
     job_id: str
     status: str  # running|succeeded
     endpoint_used: str | None = None
 
 
-class ReplaceBgRelightDownloadAndStoreRequest(BaseModel):
+class ReplaceBgRelightDownloadAndStoreRequest(StrictBaseModel):
     job_id: str
     agent_id: int | None = Field(default=None, description="Optional agent id to associate the stored asset")
     output_format: str = Field(default="png", description="png or webp")
     return_b64: bool = False
 
 
-class ReplaceBgRelightDownloadAndStoreResponse(BaseModel):
+class ReplaceBgRelightDownloadAndStoreResponse(StrictBaseModel):
     asset_id: int | None = None
     url: str
     content_type: str

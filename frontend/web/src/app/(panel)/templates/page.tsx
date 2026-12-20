@@ -2,6 +2,7 @@ import { TopBar } from "@/components/TopBar";
 import { SectionTabs } from "@/components/SectionTabs";
 import { CaptionStylesSection } from "@/components/CaptionStylesSection";
 import { MotionTemplateCard } from "@/components/MotionTemplateCard";
+import { MediaPoolsPanel } from "@/components/MediaPoolsPanel";
 import { LazyPreviewImage } from "@/components/LazyPreviewImage";
 import { TemplateStyleEditor } from "@/components/TemplateStyleEditor";
 import { cleanDescription, humanTitle } from "@/lib/template-names";
@@ -244,7 +245,7 @@ export default async function TemplatesPage() {
           </div>
         ) : (
           <div className="panel text-sm text-muted">
-            The video templates could not be loaded (the backend video endpoint did not answer).
+            The video templates could not be loaded. Refresh the page to try again — the other template families below still work.
           </div>
         )}
       </section>
@@ -271,11 +272,16 @@ export default async function TemplatesPage() {
           </div>
         ) : (
           <div className="panel text-sm text-muted">
-            The motion templates could not be loaded (the backend motion endpoint did not answer).
+            The motion templates could not be loaded. Refresh the page to try again — the other template families still work.
           </div>
         )}
       </section>
             ),
+          },
+          {
+            id: "media-pools",
+            label: "Media pools",
+            content: <MediaPoolsPanel />,
           },
           {
             id: "carousel",
@@ -333,8 +339,8 @@ export default async function TemplatesPage() {
           </div>
         ) : (
           <div className="panel text-sm text-muted">
-            The live carousel sample could not be rendered (the backend set endpoint did not
-            answer) — the three carousel templates are still listed below.
+            The live carousel sample could not be loaded. Refresh to try
+            again — the three carousel templates are still listed below.
           </div>
         )}
       </section>
@@ -367,7 +373,7 @@ export default async function TemplatesPage() {
               placeholderClassName="aspect-[4/5] w-full rounded-xl"
             />
             <div className="flex flex-wrap items-start justify-between gap-2">
-              <h2 className="font-semibold">{t.name}</h2>
+              <h3 className="font-semibold">{t.name}</h3>
               <span className="status-pill">
                 {humanTitle(t.form)} · {t.size[0]}×{t.size[1]}
               </span>

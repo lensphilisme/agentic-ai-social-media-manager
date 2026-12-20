@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 
 
-class GeminiVideoInput(BaseModel):
+class GeminiVideoInput(StrictBaseModel):
     """
     Gemini video understanding input.
 
@@ -28,12 +29,12 @@ class VideoUnderstandRequest(GeminiVideoInput):
     )
 
 
-class VideoUnderstandResponse(BaseModel):
+class VideoUnderstandResponse(StrictBaseModel):
     text: str
     raw_text: str
 
 
-class VeoMediaInput(BaseModel):
+class VeoMediaInput(StrictBaseModel):
     """
     Veo media input. Provide exactly one of url, b64, or file_uri.
     """
@@ -44,12 +45,12 @@ class VeoMediaInput(BaseModel):
     mime_type: str | None = Field(default=None, description="Optional MIME type override")
 
 
-class VeoReferenceImageInput(BaseModel):
+class VeoReferenceImageInput(StrictBaseModel):
     image: VeoMediaInput
     reference_type: str = Field(default="asset", description="asset or style (Veo 3.1 reference images)")
 
 
-class VeoGenerateRequest(BaseModel):
+class VeoGenerateRequest(StrictBaseModel):
     prompt: str
     model: str | None = Field(default=None, description="Overrides default Veo model from settings")
     aspect_ratio: str | None = Field(default=None, description='e.g. "16:9" or "9:16"')
@@ -66,7 +67,7 @@ class VeoGenerateRequest(BaseModel):
     # Interpolation end frame
     last_frame: VeoMediaInput | None = None
     # Reference images (Veo 3.1 only)
-    reference_images: list[VeoReferenceImageInput] | None = None
+    reference_images: list[VeoReferenceImageInput] | None = Field(default=None, max_length=4)
     # Video extension input (Veo 3.1 only)
     video: VeoMediaInput | None = None
 
@@ -75,32 +76,32 @@ class VeoGenerateRequest(BaseModel):
     )
 
 
-class VeoGenerateResponse(BaseModel):
+class VeoGenerateResponse(StrictBaseModel):
     operation_name: str
     done: bool = False
     raw_operation: dict
 
 
-class VeoOperationStatusResponse(BaseModel):
+class VeoOperationStatusResponse(StrictBaseModel):
     operation_name: str
     done: bool
     video_uris: list[str] = Field(default_factory=list)
     raw_operation: dict
 
 
-class VeoWaitRequest(BaseModel):
+class VeoWaitRequest(StrictBaseModel):
     operation_name: str
     max_wait_seconds: int = Field(default=600, description="Max time to block waiting for completion")
     poll_interval_seconds: int = Field(default=10, description="Polling interval")
 
 
-class VeoDownloadAndStoreRequest(BaseModel):
+class VeoDownloadAndStoreRequest(StrictBaseModel):
     video_uri: str | None = Field(default=None, description="Direct URI to a Veo-generated video")
     operation_name: str | None = Field(default=None, description="Operation name to resolve into video uri(s)")
     agent_id: int | None = Field(default=None, description="Optional agent id to associate the stored asset")
 
 
-class VeoDownloadAndStoreResponse(BaseModel):
+class VeoDownloadAndStoreResponse(StrictBaseModel):
     asset_id: int | None = None
     url: str
     bytes_len: int

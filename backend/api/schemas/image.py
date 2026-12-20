@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 
 
-class ImageGenerateRequest(BaseModel):
+class ImageGenerateRequest(StrictBaseModel):
     prompt: str
     size: str = Field(default="1024x1024", description="OpenAI size string like 1024x1024")
 
 
-class ImageGenerateResponse(BaseModel):
+class ImageGenerateResponse(StrictBaseModel):
     provider: str
     model: str
     prompt: str

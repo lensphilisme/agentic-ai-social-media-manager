@@ -179,7 +179,7 @@ export default function BrowserCapturePage() {
               </div>
             ) : (
               <div className="rounded-xl border border-stroke bg-inset p-4 text-sm text-foreground/70">
-                No capture yet.
+                No screenshot yet. Enter a web address above and capture it — the picture will appear here.
               </div>
             )}
           </div>

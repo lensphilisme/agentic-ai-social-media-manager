@@ -514,8 +514,30 @@ def _build_ass_style(template: CaptionTemplate, *, height: int, scale: float) ->
     return style
 
 
+# Burned-caption text safety (QA round 7): libass shapes bidi and
+# falls back to system fonts, so Arabic/Hebrew captions render (the
+# Docker image installs fonts-noto-core for that fallback) — RTL is
+# KEPT here, unlike the Pillow templates which have no fallback.
+# Emoji are stripped: no bundled/system colour-emoji face renders in
+# libass here, they burned as hex tofu boxes. Bidi controls and ASS
+# override braces/backslashes are stripped so caption copy can never
+# reorder surrounding words or inject {\pos...} style tags.
+_CAPTION_STRIP = re.compile(
+    "[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u20E3"
+    "\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF{}]"
+)
+
+
+def sanitize_caption_text(text: str) -> str:
+    import unicodedata
+
+    cleaned = unicodedata.normalize("NFC", text or "")
+    cleaned = _CAPTION_STRIP.sub("", cleaned.replace("\\", ""))
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+
+
 def _text_of(word, template: CaptionTemplate) -> str:
-    text = (word.text or "").strip()
+    text = sanitize_caption_text(word.text or "")
     return text.upper() if template.all_caps else text
 
 

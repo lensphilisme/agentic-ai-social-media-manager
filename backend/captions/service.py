@@ -33,7 +33,18 @@ def _source_kind(filename: str) -> str:
 
 
 def _save_bytes(data: bytes, filename: str, *, user_id: int | None = None) -> Path:
-    suffix = Path(filename).suffix.lower() or ".bin"
+    # Upload validation (Wave 5): only real audio/video containers are
+    # stored. An .svg/.html/.py upload would otherwise be written under
+    # captions/user_<id>/ and fed to ffmpeg/Whisper (and, in a team
+    # workspace, planted in the owner's media). The stored name is a
+    # uuid, so the client filename never reaches the path — but its
+    # suffix did, and suffix drives serving mime + parser choice.
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in AUDIO_SUFFIXES | VIDEO_SUFFIXES:
+        raise ValueError(
+            f"Unsupported caption source type {suffix or '(none)'} — "
+            f"upload an audio/video file "
+            f"({', '.join(sorted(AUDIO_SUFFIXES | VIDEO_SUFFIXES))})")
     directory = captions_dir()
     if user_id is not None:
         # Per-user dir so a later source_path can be caller-scoped to it
@@ -81,6 +92,7 @@ def start_transcription(
     if sum(sources) != 1:
         raise ValueError("Provide exactly one of source_path, media_url, or an uploaded file")
     agent_ids: list[int] = []
+    language_hint: str | None = None
     if agent_id is not None:
         from backend.models.agent import Agent
 
@@ -88,6 +100,15 @@ def start_transcription(
             agent = db.get(Agent, agent_id)
             if not agent or agent.user_id != user_id:
                 raise ValueError("Agent not found")
+            # Caption language: transcribe in the agent's configured
+            # language instead of Whisper auto-detect guessing.
+            from backend.content_engine.language import resolve_language, whisper_language
+            page = None
+            try:
+                page = agent.page
+            except Exception:
+                page = None
+            language_hint = whisper_language(resolve_language(agent, page))
         agent_ids = [agent_id]
     if source_path:
         path = validate_media_path(
@@ -113,6 +134,7 @@ def start_transcription(
             source_path=stored,
             source_kind=kind,
             status="pending",
+            language=language_hint,
             model=model or settings.whisper_model,
         )
         db.add(job)
@@ -141,7 +163,8 @@ def transcribe_job(job_id: int, *, transcriber=None) -> CaptionJob:
         db.commit()
         try:
             transcript = transcribe_file(
-                job.source_path, model=job.model, transcriber=transcriber
+                job.source_path, model=job.model, transcriber=transcriber,
+                language=job.language or None,
             )
             srt_path = captions_dir() / f"{job.id}.srt"
             srt_path.write_text(to_srt(transcript), encoding="utf-8")

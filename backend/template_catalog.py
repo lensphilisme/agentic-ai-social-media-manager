@@ -87,7 +87,7 @@ def _legacy_item(tid: str, label: str, description: str) -> dict:
     }
 
 
-def picker_families() -> list[dict]:
+def picker_families(pool_counts: dict | None = None) -> list[dict]:
     """Grouped catalog for the picker UI, previews included."""
     from backend.video_pipeline.motion_design import list_motion_templates
     from backend.video_pipeline.video_templates import list_video_templates
@@ -114,21 +114,28 @@ def picker_families() -> list[dict]:
         for t in list_video_templates()
     ]
 
-    motion = [
-        {
+    from backend.video_pipeline.motion_design import autonomous_status
+
+    motion = []
+    for t in list_motion_templates():
+        # Wave 3+4: autonomous status mirrors the backend supply
+        # registries (script / gateway-art / pool) so picker badges
+        # are data-driven, never a hardcoded key list in the
+        # frontend. Pool templates annotate with THIS user's pool
+        # counts: ready -> Auto-renders; short -> upload reason.
+        status = autonomous_status(t["key"], pool_counts)
+        motion.append({
             "id": t["key"],
             "name": _humanize(t["key"]),
             "description": t.get("description", ""),
             "preview_path": f"/templates/motion/{t['key']}/thumbnail",
-            # Wave 3: autonomous fresh-script status mirrors the
-            # backend SCRIPT_RENDER_TEMPLATES set (via motion_design's
-            # to_dict) so picker badges are data-driven, never a
-            # hardcoded key list in the frontend.
-            "autonomous": bool(t.get("autonomous_render")),
-            "autonomous_note": t.get("autonomous_exclusion"),
-        }
-        for t in list_motion_templates()
-    ]
+            "autonomous": bool(status["autonomous"]),
+            "autonomous_mode": status["mode"],
+            "autonomous_note": status["note"],
+            "pool_kind": status["pool_kind"],
+            "pool_count": status["pool_count"],
+            "pool_min_items": status["pool_min_items"],
+        })
 
     story = [
         _phase2_item(tid)

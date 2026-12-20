@@ -19,6 +19,7 @@ class AgentStyle:
     hashtags_per_post: int
     engagement_style: str
     guardrails: dict
+    caption_language: str = "en"
 
 
 def _load_pack_system_prompt() -> str:
@@ -56,8 +57,11 @@ def _agent_style_block(style: AgentStyle) -> str:
     voice_notes = g.get("voice_notes") or g.get("voice") or ""
     preview_mode = g.get("preview_mode")
 
+    from backend.content_engine.language import language_directive
+
     return (
         "Agent Profile:\n"
+        f"- {language_directive(style.caption_language)}\n"
         f"- Name: {style.name}\n"
         f"- Description: {style.description}\n"
         f"- Personality: {style.personality}\n"

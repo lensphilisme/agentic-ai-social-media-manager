@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { apiGetJson, apiPostJson } from "@/lib/api";
+import { apiGetJson, apiPostJson, friendlyApiError, friendlyNetworkError } from "@/lib/api";
 import { dateRange, formatWhen } from "@/lib/display-time";
 import { EmptyState } from "@/components/EmptyState";
 
@@ -157,11 +157,9 @@ export function ActivityClient({ zone }: { zone: string }) {
       for (const [key, value] of new URLSearchParams(scopeQuery)) params.set(key, value);
       if (reportStatus) params.set("status", reportStatus);
       params.set("include_metadata", "true");
-      const response = await fetch("/api/backend/operations/export.csv?" + params, { cache: "no-store", signal: AbortSignal.timeout(60000) });
-      if (!response.ok) {
-        const body = await response.json().catch(() => null);
-        throw new Error(typeof body?.detail === "string" ? body.detail : "Could not export performance.");
-      }
+      const response = await fetch("/api/backend/operations/export.csv?" + params, { cache: "no-store", signal: AbortSignal.timeout(60000) })
+        .catch((cause: unknown) => { throw friendlyNetworkError(cause); });
+      if (!response.ok) throw new Error(friendlyApiError(response.status, await response.text().catch(() => "")));
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement("a");
       link.href = url;

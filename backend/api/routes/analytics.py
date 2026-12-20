@@ -27,6 +27,7 @@ from backend.db.session import get_db
 from backend.models.agent import Agent
 from backend.models.page import Page
 from backend.security.auth import require_user
+from backend.security.roles import effective_owner_id
 from backend.workers.tasks import analytics_tick
 
 router = APIRouter()
@@ -61,6 +62,7 @@ def _parse_bound(value: str | None, *, timezone_name: str, end_of_day: bool) -> 
 
 def _filters(request: Request, db: Session, *, agent_id, page_id, date_from, date_to):
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     if agent_id is not None and db.get(Agent, agent_id) is None:
         raise HTTPException(404, "Agent not found")
     if page_id is not None and db.get(Page, page_id) is None:
@@ -72,13 +74,13 @@ def _filters(request: Request, db: Session, *, agent_id, page_id, date_from, dat
             raise HTTPException(400, "The end date must be after the start date.")
         if end - start > timedelta(days=366):
             raise HTTPException(400, "Pick a date range of a year or less.")
-    return user, {"user_id": user.id, "agent_id": agent_id, "page_id": page_id,
+    return user, {"user_id": owner_id, "agent_id": agent_id, "page_id": page_id,
                   "date_from": start, "date_to": end}
 
 
 @router.post("/tick")
 def tick(request: Request) -> dict:
-    job = analytics_tick.delay(user_id=require_user(request).id)
+    job = analytics_tick.delay(user_id=effective_owner_id(request))
     return {"ok": True, "job_id": job.id}
 
 
@@ -87,14 +89,15 @@ def follower_growth(page_id: int, request: Request,
                     days: int = Query(30, ge=1, le=365),
                     db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     if db.get(Page, page_id) is None:
         raise HTTPException(404, "Page not found")
     tz = user.timezone or "UTC"
     return {"page_id": page_id, "timezone": tz,
             "series": follower_growth_over_time(db=db, page_id=page_id, days=days,
-                                                user_id=user.id, timezone_name=tz),
+                                                user_id=owner_id, timezone_name=tz),
             "followers_series": follower_growth_over_time(
-                db=db, page_id=page_id, days=days, user_id=user.id,
+                db=db, page_id=page_id, days=days, user_id=owner_id,
                 followers=True, timezone_name=tz)}
 
 
@@ -135,7 +138,8 @@ def best_content_type(request: Request, agent_id: int | None = None,
 def post_insights_endpoint(post_id: int, request: Request,
                            db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
-    result = post_insights(db=db, post_id=post_id, user_id=user.id)
+    owner_id = effective_owner_id(request, user.id)
+    result = post_insights(db=db, post_id=post_id, user_id=owner_id)
     if result is None:
         raise HTTPException(404, "Post not found")
     return result
@@ -173,10 +177,50 @@ def weekly_report_endpoint(request: Request, week_start: str | None = None,
     from backend import wave4
 
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     try:
-        return wave4.weekly_report(db, user_id=user.id, timezone_name=user.timezone,
+        return wave4.weekly_report(db, user_id=owner_id, timezone_name=user.timezone,
                                    week_start=week_start, agent_id=agent_id, page_id=page_id)
     except LookupError as exc:
         raise HTTPException(404, str(exc) or "Not found") from exc
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/weekly-report/export")
+def weekly_report_export(request: Request, format: str = "html",
+                         week_start: str | None = None,
+                         agent_id: int | None = None, page_id: int | None = None,
+                         db: Session = Depends(get_db)):
+    """Downloadable email-ready weekly report (HTML or plain text).
+
+    Export only — no SMTP, no email is sent. Same tenant scoping and
+    measured-only data as the in-app weekly report.
+    """
+    from fastapi.responses import Response
+
+    from backend import wave4
+    from backend.report_export import (
+        render_html_email, render_text_email, report_filename, report_subject)
+
+    if format not in {"html", "text"}:
+        raise HTTPException(422, "format must be html or text")
+    user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
+    try:
+        report = wave4.weekly_report(db, user_id=owner_id, timezone_name=user.timezone,
+                                     week_start=week_start, agent_id=agent_id, page_id=page_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc) or "Not found") from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if format == "html":
+        body, media, ext = render_html_email(report), "text/html; charset=utf-8", "html"
+    else:
+        body, media, ext = render_text_email(report), "text/plain; charset=utf-8", "txt"
+    return Response(
+        content=body, media_type=media,
+        headers={
+            "Content-Disposition": f'attachment; filename="{report_filename(report, ext)}"',
+            "X-Report-Subject": report_subject(report).encode("ascii", "replace").decode(),
+        })

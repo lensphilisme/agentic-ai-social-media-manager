@@ -340,9 +340,14 @@ def estimate_text_overflow(text: str, *, box_width_px: float,
 
 def run_content_qa(*, slides=None, frames=None,
                    has_visual_track: bool | None = None,
-                   texts=None) -> dict:
+                   texts=None, caption_cues=None, caption_fg="#FFFFFF",
+                   caption_bg="#000000", hook_text=None,
+                   duplicate_text=None, recent_posts=None) -> dict:
     """Aggregate gate. ``texts`` is a list of dicts accepted by
     :func:`estimate_text_overflow` (``text`` + box parameters).
+    Wave 5: ``caption_cues`` runs caption readability, ``hook_text``
+    records hook strength (signal only, never a hard fail here), and
+    ``duplicate_text`` + ``recent_posts`` hard-fails a near-duplicate.
     Returns ``{passed, hard_fails, checks}``; any failed check is a
     hard fail with its reasons flattened into ``hard_fails``."""
     checks: dict = {}
@@ -369,5 +374,483 @@ def run_content_qa(*, slides=None, frames=None,
                     f"Text overflow: {str(t.get('text', ''))[:60]!r} "
                     f"needs {fit['line_count']} lines, box allows "
                     f"{fit['max_lines']}.")
+    if caption_cues is not None:
+        checks["caption_readability"] = check_caption_readability(
+            caption_cues, fg=caption_fg, bg=caption_bg)
+        hard_fails.extend(checks["caption_readability"]["reasons"])
+    if hook_text is not None:
+        checks["hook_strength"] = hook_strength(hook_text)
+    if duplicate_text is not None and recent_posts is not None:
+        checks["duplicate_content"] = check_duplicate_content(
+            duplicate_text, recent_posts)
+        if checks["duplicate_content"]["action"] == "hold":
+            hard_fails.extend(checks["duplicate_content"]["reasons"])
     return {"passed": not hard_fails, "hard_fails": hard_fails,
             "checks": checks}
+
+
+# ---------------------------------------------------------------------------
+# Wave 5 round 4: caption readability, hook strength, duplicate detection
+# ---------------------------------------------------------------------------
+
+# Broadcast caption guidance: ~17 chars/sec comfortable, >21 unreadable
+# for most viewers; <=42 chars/line (Netflix timed-text), warn >37.
+CAPTION_CPS_WARN = 17.0
+CAPTION_CPS_MAX = 21.0
+CAPTION_LINE_WARN = 37
+CAPTION_LINE_MAX = 42
+CAPTION_CONTRAST_MIN = 4.5  # WCAG AA normal text; captions are large/bold
+# but sit on moving video, so AA is the safe floor, not the 3.0 large one.
+
+# Render-gate thresholds (wave 6): check_caption_readability FAILS at
+# 21 cps / 42 chars / 4.5:1, but a render must not be killed for a
+# brisk-but-readable cue — the narration is already recorded and
+# re-cueing is a review fix. Only EGREGIOUS cues hard-fail a render:
+# >32 cps (a 3-word group flashing past), a >64-char line (wider than
+# any caption template draws), contrast under 2:1 (text effectively
+# invisible against its outline/box), a majority of cues over the
+# 21 cps ceiling (systemically too fast, not one fast phrase), or no
+# cues at all when captions were requested. Everything between the
+# readability ceiling and egregious is a recorded WARNING.
+CAPTION_CPS_EGREGIOUS = 32.0
+CAPTION_LINE_EGREGIOUS = 64
+CAPTION_CONTRAST_EGREGIOUS = 2.0
+
+
+def _parse_color(color) -> tuple[int, int, int] | None:
+    if isinstance(color, (list, tuple)) and len(color) == 3:
+        try:
+            return tuple(max(0, min(255, int(c))) for c in color)  # type: ignore[return-value]
+        except (TypeError, ValueError):
+            return None
+    text = str(color or "").strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(c * 2 for c in text)
+    if len(text) != 6:
+        return None
+    try:
+        return (int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16))
+    except ValueError:
+        return None
+
+
+def contrast_ratio(fg, bg) -> float | None:
+    """WCAG contrast ratio between two colours (hex or RGB tuple)."""
+    def _lum(rgb) -> float:
+        def _chan(v: int) -> float:
+            s = v / 255.0
+            return s / 12.92 if s <= 0.03928 else ((s + 0.055) / 1.055) ** 2.4
+        r, g, b = rgb
+        return 0.2126 * _chan(r) + 0.7152 * _chan(g) + 0.0722 * _chan(b)
+
+    fg_rgb, bg_rgb = _parse_color(fg), _parse_color(bg)
+    if fg_rgb is None or bg_rgb is None:
+        return None
+    hi, lo = sorted((_lum(fg_rgb), _lum(bg_rgb)), reverse=True)
+    return round((hi + 0.05) / (lo + 0.05), 2)
+
+
+def _cue_fields(cue) -> dict:
+    if isinstance(cue, dict):
+        text = str(cue.get("text") or "")
+        start, end = cue.get("start"), cue.get("end")
+        duration = cue.get("duration_s", cue.get("duration"))
+    elif isinstance(cue, (list, tuple)) and len(cue) >= 3:
+        start, end, text = cue[0], cue[1], str(cue[2])
+        duration = None
+    else:
+        text = str(getattr(cue, "text", "") or "")
+        start, end = getattr(cue, "start", None), getattr(cue, "end", None)
+        duration = None
+    if duration is None and start is not None and end is not None:
+        try:
+            duration = float(end) - float(start)
+        except (TypeError, ValueError):
+            duration = None
+    return {"text": text.strip(),
+            "duration_s": float(duration) if duration else None}
+
+
+def check_caption_readability(cues, *, fg="#FFFFFF", bg="#000000",
+                              outline: bool = True) -> dict:
+    """Caption readability metrics: chars/sec, line length, contrast.
+
+    ``cues`` is a list of ``{text, start, end}`` (or ``duration_s``)
+    dicts / ``(start, end, text)`` tuples. Fails when any cue exceeds
+    21 chars/sec, a line exceeds 42 chars, or fg/bg contrast is under
+    4.5:1. Warnings (17-21 cps, 38-42 char lines) are reported but do
+    not fail. ``outline=True`` (the burned-in caption default: heavy
+    stroke/shadow) is recorded; it never rescues a low contrast ratio
+    on its own because outline colour is not measured here.
+    Returns ``{passed, score, metrics, cues, reasons, warnings}``.
+    """
+    norm = [_cue_fields(c) for c in (cues or [])]
+    norm = [c for c in norm if c["text"]]
+    reasons: list[str] = []
+    warnings: list[str] = []
+    per_cue: list[dict] = []
+    if not norm:
+        return {"passed": False, "score": 0,
+                "metrics": {"cue_count": 0, "max_chars_per_second": None,
+                            "max_line_chars": 0,
+                            "contrast_ratio": contrast_ratio(fg, bg)},
+                "cues": [], "reasons": ["No caption cues to check."],
+                "warnings": []}
+    max_cps = 0.0
+    max_line = 0
+    for i, cue in enumerate(norm, start=1):
+        chars = len(cue["text"].replace("\n", " "))
+        lines = [ln.strip() for ln in cue["text"].splitlines() if ln.strip()]
+        line_max = max((len(ln) for ln in lines), default=chars)
+        max_line = max(max_line, line_max)
+        cps = None
+        if cue["duration_s"] and cue["duration_s"] > 0:
+            cps = round(chars / cue["duration_s"], 1)
+            max_cps = max(max_cps, cps)
+            if cps > CAPTION_CPS_MAX:
+                reasons.append(
+                    f"Cue {i}: {cps:.0f} chars/sec (maximum "
+                    f"{CAPTION_CPS_MAX:.0f}) — too fast to read.")
+            elif cps > CAPTION_CPS_WARN:
+                warnings.append(
+                    f"Cue {i}: {cps:.0f} chars/sec is brisk "
+                    f"(comfortable <= {CAPTION_CPS_WARN:.0f}).")
+        else:
+            warnings.append(f"Cue {i}: no duration — chars/sec not measured.")
+        if line_max > CAPTION_LINE_MAX:
+            reasons.append(
+                f"Cue {i}: line of {line_max} chars (maximum "
+                f"{CAPTION_LINE_MAX}) — split the cue.")
+        elif line_max > CAPTION_LINE_WARN:
+            warnings.append(
+                f"Cue {i}: line of {line_max} chars is long "
+                f"(comfortable <= {CAPTION_LINE_WARN}).")
+        per_cue.append({"index": i, "chars": chars,
+                        "duration_s": cue["duration_s"],
+                        "chars_per_second": cps,
+                        "max_line_chars": line_max})
+    ratio = contrast_ratio(fg, bg)
+    if ratio is None:
+        warnings.append("Caption colours unparseable — contrast not measured.")
+    elif ratio < CAPTION_CONTRAST_MIN:
+        reasons.append(
+            f"Caption contrast {ratio:.1f}:1 (minimum "
+            f"{CAPTION_CONTRAST_MIN:.1f}:1) — not contrast-safe on video.")
+    score = 100
+    score -= 25 * len(reasons)
+    score -= 5 * len(warnings)
+    return {
+        "passed": not reasons,
+        "score": max(0, min(100, score)),
+        "metrics": {
+            "cue_count": len(norm),
+            "max_chars_per_second": round(max_cps, 1) if max_cps else None,
+            "max_line_chars": max_line,
+            "contrast_ratio": ratio,
+            "contrast_safe": bool(ratio is not None
+                                  and ratio >= CAPTION_CONTRAST_MIN),
+            "outline": bool(outline),
+        },
+        "cues": per_cue,
+        "reasons": reasons,
+        "warnings": warnings,
+    }
+
+
+class CaptionReadabilityError(ValueError):
+    """Egregiously unreadable captions — the render must not proceed.
+
+    Carries the full gate dict on ``.gate`` so callers can record it
+    without re-running the check."""
+
+
+def caption_readability_gate(cues, *, fg="#FFFFFF", bg="#000000",
+                             outline: bool = True,
+                             measure_contrast: bool = True,
+                             source: str = "render") -> dict:
+    """Render-path verdict over :func:`check_caption_readability`.
+
+    Returns ``{verdict: pass|warn|hard_fail, passed, hard_fail,
+    egregious_reasons, warnings, readability, source}``. ``passed``
+    means "may render" (pass or warn); ``hard_fail`` is reserved for
+    the egregious thresholds above. A warn verdict always carries its
+    reasons in ``warnings`` — a render path must surface them (sidecar
+    / result dict / log), never silently ignore them.
+
+    ``measure_contrast=False`` is for paths whose template owns the
+    caption colours and does not expose them (motion templates): the
+    contrast ratio is recorded as unmeasured instead of being faked
+    with a default white-on-black.
+    """
+    readability = check_caption_readability(cues, fg=fg, bg=bg,
+                                            outline=outline)
+    egregious: list[str] = []
+    warnings: list[str] = []
+    per_cue = readability["cues"]
+    if not per_cue:
+        egregious.append(
+            "No caption cues — captions were requested but there is "
+            "nothing to read on screen.")
+    fast = 0
+    for cue in per_cue:
+        cps = cue["chars_per_second"]
+        if cps is not None and cps > CAPTION_CPS_MAX:
+            fast += 1
+            if cps > CAPTION_CPS_EGREGIOUS:
+                egregious.append(
+                    f"Cue {cue['index']}: {cps:.0f} chars/sec "
+                    f"(egregious above {CAPTION_CPS_EGREGIOUS:.0f}) — "
+                    "flashes past before it can be read.")
+        if cue["max_line_chars"] > CAPTION_LINE_EGREGIOUS:
+            egregious.append(
+                f"Cue {cue['index']}: line of {cue['max_line_chars']} "
+                f"chars (egregious above {CAPTION_LINE_EGREGIOUS}) — "
+                "wider than a caption line can draw.")
+    if len(per_cue) >= 3 and fast > len(per_cue) / 2:
+        egregious.append(
+            f"{fast} of {len(per_cue)} cues exceed "
+            f"{CAPTION_CPS_MAX:.0f} chars/sec — the whole caption "
+            "track is too fast to read, not one brisk phrase.")
+    ratio = readability["metrics"]["contrast_ratio"]
+    if measure_contrast and ratio is not None \
+            and ratio < CAPTION_CONTRAST_EGREGIOUS:
+        egregious.append(
+            f"Caption contrast {ratio:.1f}:1 (egregious below "
+            f"{CAPTION_CONTRAST_EGREGIOUS:.1f}:1) — text is "
+            "effectively invisible against its outline/box.")
+    # Every non-egregious readability failure/warning stays visible.
+    for reason in readability["reasons"]:
+        if not any(reason.split(":")[0] in e and
+                   ("chars/sec" in e or "line of" in e)
+                   for e in egregious):
+            if "contrast" in reason and any(
+                    "contrast" in e for e in egregious):
+                continue
+            if "No caption cues" in reason and egregious:
+                continue
+            warnings.append(reason)
+    for warning in readability["warnings"]:
+        if not measure_contrast and "contrast" in warning:
+            continue  # recorded as unmeasured below, not a warning
+        warnings.append(warning)
+    verdict = ("hard_fail" if egregious
+               else "warn" if warnings else "pass")
+    return {
+        "verdict": verdict,
+        "passed": verdict != "hard_fail",
+        "hard_fail": verdict == "hard_fail",
+        "egregious_reasons": egregious,
+        "warnings": warnings,
+        "readability": readability,
+        "source": source,
+        "contrast_measured": bool(measure_contrast and ratio is not None),
+        "contrast_note": (
+            None if measure_contrast
+            else "template owns caption colours — contrast not measured here"),
+    }
+
+
+def enforce_caption_readability(cues, *, fg="#FFFFFF", bg="#000000",
+                                outline: bool = True,
+                                measure_contrast: bool = True,
+                                source: str = "render") -> dict:
+    """Gate a render: raise on egregious, log + return on warn/pass.
+
+    Render paths call this BEFORE spending the encode and record the
+    returned dict in their sidecar/result, so a warning is never
+    silently dropped."""
+    import logging
+
+    gate = caption_readability_gate(
+        cues, fg=fg, bg=bg, outline=outline,
+        measure_contrast=measure_contrast, source=source)
+    if gate["hard_fail"]:
+        raise CaptionReadabilityError(
+            "Captions are unreadable — render refused: "
+            + " ".join(gate["egregious_reasons"]))
+    if gate["verdict"] == "warn":
+        logging.getLogger(__name__).warning(
+            "caption readability warning (%s): %s",
+            source, " ".join(gate["warnings"]))
+    return gate
+
+
+_HOOK_WEAK_RE = re.compile(
+    r"^\s*[\"'\(\[]?\s*(hey guys|hey everyone|hi guys|hi everyone|"
+    r"hello everyone|hello guys|welcome back|welcome to|in this video|"
+    r"in today'?s video|in this post|today we'?re going to|"
+    r"today we are going to)\b", re.IGNORECASE)
+_HOOK_STRONG_OPENERS = {
+    "stop", "watch", "listen", "imagine", "discover", "never", "how",
+    "why", "what", "did", "are", "is", "can", "this", "here", "your",
+    "you", "breaking", "secret",
+}
+_HOOK_CURIOSITY = (
+    "what if", "nobody", "never", "secret", "mistake", "wrong", "stop",
+    "before you", "the reason", "actually", "truth", "hidden",
+)
+
+
+def hook_strength(text: str, *, word_timings=None) -> dict:
+    """First-line / first-3-seconds hook strength, 0-100.
+
+    Deterministic signals only: question, number, second-person,
+    curiosity phrasing, specific name, strong opener, tight length;
+    greeting/summary opens are capped low. When ``word_timings``
+    ((start, end, word) tuples or dicts) are supplied, the words that
+    actually land in the first 3 seconds are reported and a hook whose
+    payoff word arrives after 3s is penalised. This is a ranking/QA
+    signal; the judge's own hook deduction stays the publish gate.
+    """
+    stripped = (text or "").strip()
+    first = next((ln.strip() for ln in stripped.splitlines() if ln.strip()), "")
+    signals: list[str] = []
+    reasons: list[str] = []
+    if not first:
+        return {"score": 0, "grade": "none", "first_line": "",
+                "first_3s_text": "", "signals": [],
+                "reasons": ["No hook text."]}
+    if _HOOK_WEAK_RE.search(first):
+        score = 15
+        reasons.append("Greeting/summary opener — no hook in the first line.")
+    else:
+        score = 20  # a real first line exists
+        if first.endswith("?"):
+            score += 25
+            signals.append("question")
+        if re.search(r"\d", first):
+            score += 15
+            signals.append("number")
+        if re.search(r"\b(you|your|yours)\b", first, re.IGNORECASE):
+            score += 15
+            signals.append("second-person")
+        lowered = first.lower()
+        if any(p in lowered for p in _HOOK_CURIOSITY):
+            score += 15
+            signals.append("curiosity")
+        if re.search(r"\s[A-Z][a-z]{2,}\b", first):
+            score += 10
+            signals.append("specific-name")
+        first_word = re.sub(r"[^a-z]", "", first.split()[0].lower()) \
+            if first.split() else ""
+        if first_word in _HOOK_STRONG_OPENERS:
+            score += 10
+            signals.append("strong-opener")
+        words = len(first.split())
+        if words <= 12:
+            score += 10
+            signals.append("tight")
+        elif words > 20:
+            score -= 15
+            reasons.append(f"Hook line is {words} words — too long to land.")
+        if len(first) > 120:
+            score -= 10
+            reasons.append("Hook line over 120 chars.")
+    first_3s = ""
+    if word_timings:
+        timed = []
+        for item in word_timings:
+            if isinstance(item, (list, tuple)) and len(item) >= 3:
+                timed.append((float(item[0]), str(item[2])))
+            elif isinstance(item, dict):
+                timed.append((float(item.get("start") or 0),
+                              str(item.get("text") or item.get("word") or "")))
+        early = [w for start, w in sorted(timed) if start < 3.0 and w]
+        first_3s = " ".join(early)
+        if timed and len(early) < 3:
+            score -= 20
+            reasons.append("Fewer than 3 words land in the first 3 seconds.")
+    score = max(0, min(100, score))
+    grade = ("strong" if score >= 70 else "ok" if score >= 45
+             else "weak" if score >= 25 else "none")
+    if not reasons and score < 45:
+        reasons.append("Hook has no question, number, second-person "
+                       "address, curiosity phrase, or specific name.")
+    return {"score": score, "grade": grade, "first_line": first,
+            "first_3s_text": first_3s, "signals": signals,
+            "reasons": reasons}
+
+
+def normalize_for_duplicate(text: str) -> str:
+    """Normalise post text for duplicate comparison: case, punctuation,
+    hashtags, mentions and URLs do not make a repost a new post."""
+    body = (text or "").lower()
+    body = re.sub(r"https?://\S+|www\.\S+", " ", body)
+    body = re.sub(r"[#@][\w.]+", " ", body)
+    return _norm_text(body)
+
+
+def text_similarity(a: str, b: str) -> float:
+    """0-1 similarity of two post texts after duplicate normalisation.
+
+    Max of token containment (overlap / smaller token set — catches a
+    repost with a line added/removed) and character sequence ratio
+    (catches light rewording). Short texts (<5 tokens) use Jaccard so
+    two different short posts sharing common words do not collide.
+    """
+    import difflib
+
+    na, nb = normalize_for_duplicate(a), normalize_for_duplicate(b)
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    ta, tb = set(na.split()), set(nb.split())
+    overlap = len(ta & tb)
+    if min(len(ta), len(tb)) >= 5:
+        token_score = overlap / min(len(ta), len(tb))
+    else:
+        token_score = overlap / len(ta | tb) if ta | tb else 0.0
+    seq = difflib.SequenceMatcher(None, na, nb).ratio()
+    return round(max(token_score, seq), 4)
+
+
+DUPLICATE_HOLD_SIMILARITY = 0.90
+DUPLICATE_WARN_SIMILARITY = 0.75
+
+
+def check_duplicate_content(text: str, recent_posts, *,
+                            hold_threshold: float = DUPLICATE_HOLD_SIMILARITY,
+                            warn_threshold: float = DUPLICATE_WARN_SIMILARITY) -> dict:
+    """Compare a draft against recent posts for the same page/agent.
+
+    ``recent_posts`` items are strings or dicts with ``text``/``content``
+    (+ optional ``id``). The caller scopes the list (same page/agent);
+    this check never widens that scope. Returns ``{duplicate, action
+    (hold|warn|ok), similarity, matched_id, reasons}`` — ``hold`` at
+    >= 0.90 similarity, ``warn`` at >= 0.75.
+    """
+    best_sim = 0.0
+    best_id = None
+    compared = 0
+    for item in recent_posts or []:
+        if isinstance(item, dict):
+            other = item.get("text") or item.get("content") or ""
+            item_id = item.get("id")
+        else:
+            other, item_id = str(item or ""), None
+        if not str(other).strip():
+            continue
+        compared += 1
+        sim = text_similarity(text, str(other))
+        if sim > best_sim:
+            best_sim, best_id = sim, item_id
+    if best_sim >= hold_threshold:
+        action = "hold"
+    elif best_sim >= warn_threshold:
+        action = "warn"
+    else:
+        action = "ok"
+    reasons = []
+    if action == "hold":
+        reasons.append(
+            f"Near-duplicate of a recent post ({best_sim:.0%} similar"
+            + (f", post {best_id}" if best_id is not None else "")
+            + ") — held instead of reposting the same content.")
+    elif action == "warn":
+        reasons.append(
+            f"Similar to a recent post ({best_sim:.0%} similar) — "
+            "vary the angle before publishing.")
+    return {"duplicate": action == "hold", "action": action,
+            "similarity": best_sim, "matched_id": best_id,
+            "compared": compared, "reasons": reasons}

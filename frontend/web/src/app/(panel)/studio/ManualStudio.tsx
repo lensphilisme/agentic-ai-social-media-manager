@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import { apiGetJson, apiPatchJson, apiPostJson, friendlyApiError, mediaPreviewUrl } from "@/lib/api";
+import { apiGetJson, apiPatchJson, apiPostJson, friendlyApiError, friendlyNetworkError, mediaPreviewUrl } from "@/lib/api";
 import { WizardDone, WizardNav, WizardProgress, type WizardStepDef } from "@/components/Wizard";
 import { HashtagSuggestions } from "@/components/HashtagSuggestions";
+import { BatchLimitsNote } from "@/components/GatewayHealth";
 import { localInputToUtc } from "@/lib/display-time";
 import type { WorkspaceAgent, WorkspacePage } from "@/lib/workspace";
 
@@ -75,7 +76,13 @@ const CAROUSEL_STYLES: { key: string; label: string; minIdeas: number; maxIdeas:
 /** API errors already arrive as plain sentences (lib/api.ts). */
 function readableError(e: unknown, fallback: string): string {
   const raw = e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : "";
-  return raw && !raw.startsWith("API ") ? raw : fallback;
+  // Browser network wording ("Failed to fetch", timeouts) is not copy.
+  if (!raw || raw.startsWith("API ") || /failed to fetch|networkerror|load failed/i.test(raw)) {
+    return e instanceof Error && e.name === "TimeoutError"
+      ? "That took too long and may still finish. Check Activity before trying again."
+      : raw ? "Could not reach the server. Check your connection and try again." : fallback;
+  }
+  return raw;
 }
 
 type Props = { agents: WorkspaceAgent[]; pages: WorkspacePage[]; accountZone: string; onCreated?: () => void };
@@ -174,6 +181,30 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   const [editAction, setEditAction] = useState("dm_guide");
   const [editActive, setEditActive] = useState(true);
 
+  // Idempotency (Wave 7): one key per submit intent, keyed by the exact
+  // payload. A retry after a failure / lost response re-sends the SAME
+  // key, so the backend returns the original posts instead of
+  // double-posting; any edit changes the payload and mints a new key
+  // (new intent). The key is dropped only after a confirmed success,
+  // so deliberately submitting the same post again afterwards is a
+  // fresh intent with a fresh key.
+  const submitKeys = useRef(new Map<string, string>());
+  async function postIdempotent<T>(path: string, body: Record<string, unknown>): Promise<T> {
+    const fingerprint = `${path}\n${JSON.stringify(body)}`;
+    let key = submitKeys.current.get(fingerprint);
+    if (!key) {
+      key = crypto.randomUUID();
+      if (submitKeys.current.size >= 50) {
+        const oldest = submitKeys.current.keys().next().value;
+        if (oldest) submitKeys.current.delete(oldest);
+      }
+      submitKeys.current.set(fingerprint, key);
+    }
+    const res = await apiPostJson<T>(path, { ...body, idempotency_key: key });
+    submitKeys.current.delete(fingerprint);
+    return res;
+  }
+
   const selectedAgent = agents.find((a) => a.id === Number(agentId)) || null;
   const timezone = selectedAgent?.posting_schedule?.timezone || accountZone;
 
@@ -231,7 +262,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   async function draftCarousel() {
     setBusy(true); setErr(null); setDone(null); setCarousel(null); setDraftPostIds([]);
     try {
-      const res = await apiPostJson<CarouselResult>("/manual/carousel", carouselBody(false));
+      const res = await postIdempotent<CarouselResult>("/manual/carousel", carouselBody(false));
       applyCarouselResult(res);
       if (!res.publishable && res.judge) {
         setErr(`Carousel did not pass the quality check (${res.judge.score}/100): ${res.judge.reasons.join(" ")} — held, nothing posted. Edit the slides below or draft again.`);
@@ -248,7 +279,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     if (!checkedPageIds.length) throw new Error("Pick at least one page (Setup step).");
     if (editSlides.length < 2) throw new Error("A carousel needs at least 2 slides.");
     if (editSlides.some((sl) => !sl.heading.trim())) throw new Error("Every slide needs a heading.");
-    const res = await apiPostJson<CarouselResult & { posts: CreatedPost[] }>("/manual/carousel", {
+    const res = await postIdempotent<CarouselResult & { posts: CreatedPost[] }>("/manual/carousel", {
       agent_id: Number(agentId),
       topic: carouselTopic.trim() || "Carousel",
       style: carouselStyle,
@@ -499,7 +530,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
       publish_now: opts.publishNow,
       story_share: effectiveStoryShare,
     };
-    const res = await apiPostJson<{ posts: CreatedPost[] }>("/manual/typed", body);
+    const res = await postIdempotent<{ posts: CreatedPost[] }>("/manual/typed", body);
     return res;
   }
 
@@ -521,7 +552,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
       if (!draft) throw new Error("Generate a draft first.");
       if (!checkedPageIds.length) throw new Error("Pick at least one page.");
       const { scheduled_time } = scheduleArg();
-      const res = await apiPostJson<{ posts: CreatedPost[]; judge: Judge }>("/manual/draft/approve", {
+      const res = await postIdempotent<{ posts: CreatedPost[]; judge: Judge }>("/manual/draft/approve", {
         agent_id: Number(agentId),
         page_ids: checkedPageIds,
         text: draftText.trim(),
@@ -705,11 +736,11 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     try {
       const form = new FormData();
       form.append("file", file);
-      const res = await fetch("/api/backend/manual/upload", { method: "POST", credentials: "same-origin", body: form, signal: AbortSignal.timeout(120000) });
+      const res = await fetch("/api/backend/manual/upload", { method: "POST", credentials: "same-origin", body: form, signal: AbortSignal.timeout(120000) }).catch((cause: unknown) => { throw friendlyNetworkError(cause, "POST"); });
       if (!res.ok) throw new Error(friendlyApiError(res.status, await res.text()));
       const body = (await res.json()) as { url: string };
       setUploadedUrl(body.url);
-      setDone(`Uploaded: ${body.url}`);
+      setDone("Upload ready — it will be attached to your post.");
     } catch (e: unknown) { fail(e, "Upload failed"); } finally { setBusy(false); }
   }
 
@@ -1012,6 +1043,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
             <div className="space-y-3">
               <div className="text-sm text-muted">Type a post</div>
               <textarea
+                aria-label="Type a post"
                 value={typedText}
                 onChange={(e) => setTypedText(e.target.value)}
                 rows={8}
@@ -1100,7 +1132,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
             <div className="space-y-3">
               <div className="text-sm text-muted">Review draft</div>
               {judgeBox}
-              <textarea value={draftText} onChange={(e) => setDraftText(e.target.value)} rows={8} className="w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
+              <textarea aria-label="Review draft" value={draftText} onChange={(e) => setDraftText(e.target.value)} rows={8} className="w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               <HashtagSuggestions caption={draftText} onChange={setDraftText} agentId={agentId ? Number(agentId) : null} />
               {templateField}
             </div>
@@ -1173,6 +1205,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
           {step >= 2 && !showCompletion && mode === "video" && modeStep === 2 ? (
             <div className="space-y-3">
               <div className="text-sm text-muted">Generate &amp; result</div>
+              <BatchLimitsNote kind="video" />
               <p className="text-xs text-muted-2">Prompt: {videoPrompt.trim() || "(from link)"} · Template: {videoTemplate} · Render: {videoRenderStyle === "ai" ? "AI video (hosted engine)" : "Local render"}{videoRenderStyle === "ai" && videoBackground ? " · Background job" : ""}</p>
               {videoRenderStyle === "ai" && videoBackground ? (
                 <button type="button" onClick={() => void enqueueAiVideo()} disabled={busy || (!videoPrompt.trim() && !linkUrl.trim())} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Starting background job…" : "Generate video in background"}</button>
@@ -1257,7 +1290,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
               </label>
               <label className="flex items-center gap-2 text-xs text-foreground/70">
                 <input type="checkbox" checked={shortsOwn} onChange={(e) => setShortsOwn(e.target.checked)} />
-                This is my own / licensed / public-domain video (required for URL ingest)
+                This is my own, licensed, or public-domain video (required to use a video link)
               </label>
             </div>
           ) : null}
@@ -1330,12 +1363,14 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
               {carouselIdeas.map((idea, i) => (
                 <div key={i} className="flex gap-2">
                   <input
+                    aria-label={`Idea ${i + 1} heading`}
                     value={idea.heading}
                     onChange={(e) => setCarouselIdeas((cur) => cur.map((row, k) => k === i ? { ...row, heading: e.target.value } : row))}
                     placeholder={`Idea ${i + 1} heading`}
                     className="min-w-0 flex-1 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                   />
                   <input
+                    aria-label={`Idea ${i + 1} body (optional)`}
                     value={idea.body}
                     onChange={(e) => setCarouselIdeas((cur) => cur.map((row, k) => k === i ? { ...row, body: e.target.value } : row))}
                     placeholder="Body (optional)"
@@ -1543,7 +1578,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                 </div>
               ) : null}
               <div className="space-y-2">
-                {keywords.length === 0 ? <p className="text-xs text-muted-2">No keywords configured for this agent yet.</p> : null}
+                {keywords.length === 0 ? <p className="text-xs text-muted-2">No keywords for this agent yet. Add one in Growth so commenters can ask for a guide by typing a word.</p> : null}
                 {keywords.map((k) => (
                   <div key={k.id} className="rounded-xl border border-stroke bg-inset px-3 py-2 text-xs text-foreground/70">
                     <div className="flex flex-wrap items-center justify-between gap-2">

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { apiGetJson } from "@/lib/api";
+import { apiDownload, apiGetJson } from "@/lib/api";
 
 type Report = {
   week_start: string;
@@ -19,7 +19,12 @@ type Report = {
   } | null;
   followers: {
     total_delta: number | null;
-    pages: { page_id: number; page_name: string | null; platform: string; followers: number | null; delta: number | null }[];
+    pages_measured?: number;
+    pages: { page_id: number; page_name: string | null; platform: string; followers: number | null; delta: number | null; delta_reason?: string | null; sampled_at?: string | null }[];
+  };
+  instagram?: {
+    posts_crossposted: number; posts_measured: number; measured: boolean; reason: string;
+    totals?: { reach: number | null; likes: number | null; comments: number | null; shares: number | null; saved: number | null };
   };
   next_week_queue: {
     post_id: number; content_type: string; snippet: string;
@@ -91,8 +96,8 @@ export function WeeklyReport() {
           <h2 className="text-lg font-semibold">Weekly report</h2>
           <p className="text-sm text-muted">
             {report
-              ? `${report.week_start} to ${report.week_end} (${report.timezone}) — in-app only, no email sent.`
-              : "Your week at a glance — in-app only, no email sent."}
+              ? `${report.week_start} to ${report.week_end} (${report.timezone}) — downloadable email-ready export — no email sent by the app.`
+              : "Your week at a glance — downloadable email-ready export — no email sent by the app."}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -112,6 +117,18 @@ export function WeeklyReport() {
             disabled={!report} onClick={() => void copyText()}>
             {copied ? "Copied ✓" : "Copy report text"}
           </button>
+          <button type="button" className="action min-h-11" disabled={!report}
+            onClick={() => report && void apiDownload(
+              `/analytics/weekly-report/export?format=html&week_start=${report.week_start}`,
+              `weekly-report-${report.week_start}.html`).catch(() => setError("Download failed. Try again."))}>
+            Download email HTML
+          </button>
+          <button type="button" className="action min-h-11" disabled={!report}
+            onClick={() => report && void apiDownload(
+              `/analytics/weekly-report/export?format=text&week_start=${report.week_start}`,
+              `weekly-report-${report.week_start}.txt`).catch(() => setError("Download failed. Try again."))}>
+            Download email text
+          </button>
         </div>
       </div>
 
@@ -123,20 +140,25 @@ export function WeeklyReport() {
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {stat("Posts published", String(report.posts_published),
               `${report.posts_measured} with measured engagement`)}
-            {stat("Engagement points", String(report.engagement.engagement_points),
+            {stat("Engagement points",
+              report.posts_measured ? String(report.engagement.engagement_points) : "—",
               report.avg_engagement_points == null
-                ? "No measured posts yet"
-                : `${report.avg_engagement_points.toFixed(1)} avg per measured post`)}
+                ? "Not measured yet — unmeasured posts are not counted as zero"
+                : `${report.avg_engagement_points.toFixed(1)} avg per measured post (measured posts only)`)}
             {stat("Likes · comments · shares",
-              `${report.engagement.likes} · ${report.engagement.comments} · ${report.engagement.shares}`,
-              `${report.engagement.impressions.toLocaleString()} impressions`)}
+              report.posts_measured
+                ? `${report.engagement.likes} · ${report.engagement.comments} · ${report.engagement.shares}`
+                : "—",
+              report.posts_measured
+                ? `${report.engagement.impressions.toLocaleString()} impressions (measured posts only)`
+                : "Not measured yet")}
             {stat("Follower change",
               report.followers.total_delta == null
                 ? "—"
                 : `${report.followers.total_delta > 0 ? "+" : ""}${report.followers.total_delta}`,
               report.followers.total_delta == null
-                ? "No baseline sample yet, so no delta to report"
-                : "Across your Pages this week")}
+                ? "No in-week follower sample with a baseline yet, so no delta to report"
+                : `Across ${report.followers.pages_measured ?? report.followers.pages.length} measured Page(s) this week`)}
           </div>
 
           <div className="grid gap-3 lg:grid-cols-2">
@@ -157,8 +179,41 @@ export function WeeklyReport() {
                   </p>
                 </>
               ) : (
-                <p className="text-sm text-muted">Nothing published this week yet.</p>
+                <p className="text-sm text-muted">
+                  {report.posts_published
+                    ? "None of this week's posts are measured yet, so no top post is claimed."
+                    : "Nothing published this week yet."}
+                </p>
               )}
+              {report.instagram?.posts_crossposted ? (
+                report.instagram.measured && report.instagram.totals ? (
+                  <p className="pt-2 text-sm text-muted">
+                    Instagram: {report.instagram.posts_crossposted} post(s) cross-posted,{" "}
+                    {report.instagram.posts_measured} measured —{" "}
+                    {([
+                      ["reach", report.instagram.totals.reach],
+                      ["likes", report.instagram.totals.likes],
+                      ["comments", report.instagram.totals.comments],
+                      ["shares", report.instagram.totals.shares],
+                      ["saved", report.instagram.totals.saved],
+                    ] as const)
+                      .filter(([, value]) => value != null)
+                      .map(([label, value]) => `${(value as number).toLocaleString()} ${label}`)
+                      .join(" · ") || "Meta returned no metric values"}
+                    {" "}(measured posts only)
+                    {report.instagram.posts_measured < report.instagram.posts_crossposted
+                      ? `; the rest remain unmeasured (needs the instagram_manage_insights permission).`
+                      : "."}
+                  </p>
+                ) : (
+                  <p className="pt-2 text-sm text-muted">
+                    Instagram: {report.instagram.posts_crossposted} post(s) cross-posted this week.
+                    Instagram engagement is not measured yet — it needs the
+                    instagram_manage_insights permission (Meta App Review) — so no
+                    Instagram numbers are shown rather than zeros.
+                  </p>
+                )
+              ) : null}
               {report.followers.pages.length ? (
                 <div className="space-y-1 pt-2">
                   <h4 className="text-sm font-medium">Followers by Page</h4>
@@ -167,7 +222,9 @@ export function WeeklyReport() {
                       <span className="min-w-0 break-words">{page.page_name || page.platform}</span>
                       <span>
                         {page.followers == null ? "no sample" : page.followers.toLocaleString()}
-                        {page.delta == null ? "" : ` (${page.delta > 0 ? "+" : ""}${page.delta})`}
+                        {page.delta == null
+                          ? page.delta_reason ? ` (${page.delta_reason})` : ""
+                          : ` (${page.delta > 0 ? "+" : ""}${page.delta})`}
                       </span>
                     </p>
                   ))}

@@ -75,7 +75,14 @@ def generate_draft(payload: DraftGenerateRequest, db: Session = Depends(get_db))
             spec=ViralPostSpec(topic=payload.topic, tone=[x for x in [agent.tone or "engaging", agent.writing_style or "", "short"] if x], include_question=True),
             max_chars=payload.max_chars,
         )
-        res = engine.generate(agent=agent, req=req)
+        try:
+            res = engine.generate(agent=agent, req=req)
+        except RuntimeError as exc:
+            # No AI provider configured: clean 400, not a bare 500
+            # (same mapping as /content/generate).
+            from backend.errors import safe_error_message
+            raise HTTPException(status_code=400, detail=safe_error_message(
+                exc, "That request could not be completed. Check the details and try again.")) from exc
         out = res.output or {}
         text = _compose_text(content_type=payload.content_type, out=out)
         issues = validate_post(text=text, guardrails=agent.guardrails or {})
@@ -92,6 +99,15 @@ def generate_draft(payload: DraftGenerateRequest, db: Session = Depends(get_db))
     variants = [DraftVariant(draft_id=draft.id, variant_index=index, content=text) for index, text in enumerate(prepared)]
     db.add_all(variants)
     db.commit()
+    # Wave 8 webhook: a pending draft is waiting on a human decision.
+    from backend.external_access import emit_event_best_effort
+
+    emit_event_best_effort(
+        user_id=agent.user_id, event_type="approval.needed",
+        event_id=f"approval.needed:draft:{draft.id}",
+        data={"draft_id": draft.id, "agent_id": agent.id,
+              "agent_name": agent.name, "page_id": page.id,
+              "topic": draft.topic, "content_type": draft.content_type})
     for v in variants:
         db.refresh(v)
 

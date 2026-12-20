@@ -2,6 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { TabScroller } from "@/components/TabScroller";
+import { useRovingTabs } from "@/components/useRovingTabs";
 
 export type EngagementTab = "queue" | "create" | "bulk";
 
@@ -39,16 +40,22 @@ export function EngagementTabs({ queue, create, bulk, initialTab }: Props) {
     }
   };
 
+  const roving = useRovingTabs(TABS.length, (i) => selectTab(TABS[i].id));
+
   return (
     <div className="space-y-5">
       <TabScroller label="Engagement sections">
-        {TABS.map((t) => (
+        {TABS.map((t, index) => (
           <button
             key={t.id}
+            ref={roving.tabRef(index)}
+            id={`engagement-tab-${t.id}`}
             type="button"
             role="tab"
             aria-selected={t.id === active}
             aria-controls={`engagement-panel-${t.id}`}
+            tabIndex={t.id === active ? 0 : -1}
+            onKeyDown={(e) => roving.onKeyDown(e, index)}
             onClick={() => selectTab(t.id)}
             className={`shrink-0 rounded-full border px-4 py-2 text-sm font-medium ${
               t.id === active
@@ -61,15 +68,15 @@ export function EngagementTabs({ queue, create, bulk, initialTab }: Props) {
         ))}
       </TabScroller>
 
-      <div id="engagement-panel-queue" role="tabpanel" hidden={active !== "queue"}>
+      <div id="engagement-panel-queue" role="tabpanel" aria-labelledby="engagement-tab-queue" hidden={active !== "queue"}>
         {queue}
       </div>
 
-      <div id="engagement-panel-create" role="tabpanel" hidden={active !== "create"}>
+      <div id="engagement-panel-create" role="tabpanel" aria-labelledby="engagement-tab-create" hidden={active !== "create"}>
         {create}
       </div>
 
-      <div id="engagement-panel-bulk" role="tabpanel" hidden={active !== "bulk"}>
+      <div id="engagement-panel-bulk" role="tabpanel" aria-labelledby="engagement-tab-bulk" hidden={active !== "bulk"}>
         {bulk}
       </div>
     </div>

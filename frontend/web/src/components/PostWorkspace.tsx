@@ -216,9 +216,9 @@ export function PostWorkspace({
       });
       setSelected(null);
       await refresh();
-      setNotice("Delivery reconciled.");
+      setNotice("Delivery confirmed — thanks for checking.");
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Delivery could not be reconciled.");
+      setError(cause instanceof Error ? cause.message : "That confirmation could not be saved. Try again.");
     } finally {
       mutation.current = false;
       setBusy(false);

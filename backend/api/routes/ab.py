@@ -13,7 +13,7 @@ from __future__ import annotations
 from statistics import mean
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from backend.validation import StrictBaseModel
 from sqlalchemy.orm import Session
 
 from backend.db.session import get_db
@@ -31,7 +31,7 @@ from backend.security.auth import require_user
 router = APIRouter()
 
 
-class ABTestCreate(BaseModel):
+class ABTestCreate(StrictBaseModel):
     agent_id: int | None = None
     niche: str
     topic: str | None = None
@@ -204,17 +204,72 @@ def get_test(test_id: int, request: Request, db: Session = Depends(get_db)) -> d
     return {"test": ab_test_detail(db, test), "results": [ab_result_to_dict(r) for r in results]}
 
 
+def _audit_actor(db: Session, request: Request, user, event_type: str,
+                 detail: str) -> None:
+    """SecurityEvent naming the actor (Wave 7 audit completeness).
+
+    ``apply_ab_winner`` already writes an AgentActionLog row atomically
+    with the settings change, but that row cannot say WHO clicked —
+    in a team workspace an editor's apply was indistinguishable from
+    the owner's. This row belongs to the workspace owner (tenant
+    scope) with the actor in ``detail``. Caller commits.
+    """
+    from backend.models.operations import SecurityEvent
+    from backend.security.roles import effective_owner_id
+
+    db.add(SecurityEvent(
+        user_id=effective_owner_id(request, user.id),
+        event_type=event_type,
+        detail=f"{detail} actor={user.id}"[:255]))
+
+
 @router.post("/tests/{test_id}/decide")
 def decide_test(test_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
-    require_user(request)
-    if db.get(ABTest, test_id) is None:
+    user = require_user(request)
+    test = db.get(ABTest, test_id)
+    if test is None:
         raise HTTPException(status_code=404, detail="AB test not found")
+    was_decided = test.status == "decided"
     # Pull the latest recorded metrics in first so one click is enough;
     # sync only creates rows from real Analytics snapshots (scoped session).
     synced = sync_ab_results_from_analytics(db)
     decide_ab_test(db, test_id)
     test = db.get(ABTest, test_id)
+    if not was_decided and test.status == "decided":
+        _audit_actor(db, request, user, "ab_test_decided",
+                     f"test={test.id} kind={test.kind} winner={test.winner}")
+        db.commit()
     return {"ok": True, "test": ab_test_detail(db, test), "synced": synced}
+
+
+@router.post("/tests/{test_id}/apply-winner")
+def apply_winner(test_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
+    """Explicitly apply a decided winner to the agent's settings.
+
+    This click is the user's consent for this one test, so the
+    per-agent auto-apply opt-in is not required here (the automatic
+    sweep in the analytics tick still requires it; default OFF).
+    Thin data applies nothing; applying twice is a no-op. Every real
+    application writes an ``ab_winner_applied`` audit log row.
+    """
+    user = require_user(request)
+    if db.get(ABTest, test_id) is None:
+        raise HTTPException(status_code=404, detail="AB test not found")
+    synced = sync_ab_results_from_analytics(db)
+    from backend.wave5_features import apply_ab_winner
+
+    result = apply_ab_winner(db, test_id, require_opt_in=False,
+                             actor=user.id)
+    test = db.get(ABTest, test_id)
+    if result.get("applied"):
+        # Only a real settings change is audited here (thin data /
+        # already-applied / unknown template change nothing and write
+        # no row, matching the AgentActionLog contract).
+        _audit_actor(db, request, user, "ab_winner_applied",
+                     f"test={test.id} kind={test.kind} winner={test.winner}")
+        db.commit()
+    return {"ok": True, **result, "synced": synced,
+            "test": ab_test_detail(db, test)}
 
 
 @router.post("/sync")

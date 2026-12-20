@@ -19,12 +19,14 @@ export function PageMultiSelect({
   onChange,
   invalid = false,
   disabled = false,
+  describedBy,
 }: {
   pages: SelectablePage[];
   selected: number[];
   onChange: (next: number[]) => void;
   invalid?: boolean;
   disabled?: boolean;
+  describedBy?: string;
 }) {
   const toggle = (id: number, checked: boolean) => {
     onChange(checked ? [...selected, id] : selected.filter((x) => x !== id));
@@ -34,7 +36,7 @@ export function PageMultiSelect({
       className={`rounded-xl border bg-inset p-2 ${invalid ? "border-rose-400/70 ring-2 ring-rose-400/30" : "border-stroke"}`}
       role="group"
       aria-label="Pages this agent feeds"
-      aria-invalid={invalid || undefined}
+      aria-describedby={invalid ? describedBy : undefined}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 px-1 pb-1">
         <span className="text-xs text-muted">
@@ -47,7 +49,7 @@ export function PageMultiSelect({
             type="button"
             disabled={disabled || selected.length === pages.length}
             onClick={() => onChange(pages.map((p) => p.id))}
-            className="min-h-11 rounded-lg px-2 text-xs font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-40 sm:min-h-0 sm:py-1"
+            className="min-h-11 rounded-lg px-2 text-xs font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-40"
           >
             Select all
           </button>
@@ -55,7 +57,7 @@ export function PageMultiSelect({
             type="button"
             disabled={disabled || selected.length === 0}
             onClick={() => onChange([])}
-            className="min-h-11 rounded-lg px-2 text-xs font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-40 sm:min-h-0 sm:py-1"
+            className="min-h-11 rounded-lg px-2 text-xs font-medium text-foreground underline-offset-2 hover:underline disabled:opacity-40"
           >
             Clear
           </button>

@@ -78,8 +78,35 @@ def safe_get(url: str, *, max_bytes: int = 15 * 1024 * 1024, timeout: float = 30
         raise RuntimeError('Outbound request deadline exceeded') from None
 
 
+def safe_post(url: str, *, body: bytes, max_bytes: int = 64 * 1024, timeout: float = 10,
+              headers: dict[str, str] | None = None) -> requests.Response:
+    """Bounded outbound POST with the same DNS-pinned public-destination
+    validation as safe_get. Redirects are NOT followed (a 3xx is returned
+    to the caller as-is): following one would re-send the signed body to
+    a second destination the user never configured."""
+    if len(body) > 1024 * 1024:
+        raise RuntimeError("Outbound request body exceeds the limit")
+    if not _download_slots.acquire(blocking=False):
+        raise RuntimeError('Outbound download capacity is busy')
+    deadline = time.monotonic() + timeout
+    try:
+        future = _download_pool.submit(
+            _fetch, url, max_bytes=max_bytes, deadline=deadline, headers=headers,
+            allowed_hosts=None, max_redirects=0, method="POST", body=body)
+    except BaseException:
+        _download_slots.release()
+        raise
+    future.add_done_callback(lambda _: _download_slots.release())
+    try:
+        return future.result(timeout=max(0, deadline - time.monotonic()))
+    except FutureTimeout:
+        future.cancel()
+        raise RuntimeError('Outbound request deadline exceeded') from None
+
+
 def _fetch(url: str, *, max_bytes: int, deadline: float, headers: dict[str, str] | None,
-           allowed_hosts: set[str] | None, max_redirects: int) -> requests.Response:
+           allowed_hosts: set[str] | None, max_redirects: int,
+           method: str = "GET", body: bytes | None = None) -> requests.Response:
     current = url
     for hop in range(max_redirects + 1):
         if time.monotonic() >= deadline:
@@ -92,9 +119,9 @@ def _fetch(url: str, *, max_bytes: int, deadline: float, headers: dict[str, str]
             session.mount(urlsplit(current).scheme + "://", _PinnedAdapter(host, port, ip))
             request_headers = dict(headers or {})
             request_headers["Host"] = host
-            with session.get(current, headers=request_headers, timeout=max(.1, min(10, deadline - time.monotonic())), stream=True,
+            with session.request(method, current, data=body, headers=request_headers, timeout=max(.1, min(10, deadline - time.monotonic())), stream=True,
                              allow_redirects=False) as response:
-                if response.status_code in {301, 302, 303, 307, 308}:
+                if method == "GET" and response.status_code in {301, 302, 303, 307, 308}:
                     location = response.headers.get("location")
                     if not location or hop == max_redirects:
                         raise RuntimeError("Invalid or excessive outbound redirects")

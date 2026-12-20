@@ -17,6 +17,8 @@ App-facing (user session, mounted in api_router under /gateway):
 - POST /gateway/media — enqueue image|video generation, returns
   request id immediately; UI polls status (never blocks minutes).
 - GET  /gateway/requests/{id} — status/result for own requests.
+- GET  /gateway/health — aggregate pickup health for any signed-in
+  user; detail fields (ages, last claim/answer times) admin-only.
 """
 from __future__ import annotations
 
@@ -26,13 +28,15 @@ import mimetypes
 import os
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 
 from backend.db.session import SessionLocal
 from backend.errors import safe_error_message
 from backend.gateway import service as gateway
 from backend.models.gateway_request import GatewayRequest
 from backend.security.auth import require_user
+from backend.security.roles import effective_owner_id
 from config.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -61,36 +65,36 @@ def _require_secret(request: Request) -> None:
         raise HTTPException(status_code=401, detail="invalid gateway secret")
 
 
-class ClaimBody(BaseModel):
+class ClaimBody(StrictBaseModel):
     limit: int = Field(default=5, ge=1, le=20)
 
 
-class RespondBody(BaseModel):
-    id: str
-    response_text: str | None = None
-    media_url: str | None = None
+class RespondBody(StrictBaseModel):
+    id: str = Field(max_length=64)
+    response_text: str | None = Field(default=None, max_length=200_000)
+    media_url: str | None = Field(default=None, max_length=4096)
 
 
-class FailBody(BaseModel):
-    id: str
-    error: str = "gateway request failed"
+class FailBody(StrictBaseModel):
+    id: str = Field(max_length=64)
+    error: str = Field(default="gateway request failed", max_length=4000)
 
 
 def _gateway_http(exc: gateway.GatewayError) -> HTTPException:
     if isinstance(exc, gateway.GatewayConflict):
         return HTTPException(status_code=409, detail=safe_error_message(
-            exc, "Gateway request is no longer pending."))
+            exc, "That request already finished. Refresh and try again."))
     if isinstance(exc, gateway.GatewayValidationError):
         return HTTPException(status_code=422, detail=safe_error_message(
-            exc, "That gateway request could not be completed. Check the details and try again."))
+            exc, "That request could not be completed. Check the details and try again."))
     if isinstance(exc, gateway.GatewayQueueFull):
         return HTTPException(status_code=429, detail=safe_error_message(
-            exc, "Gateway queue is full. Try again shortly."))
+            exc, "Too many requests are waiting right now. Wait a few minutes and try again."))
     return HTTPException(status_code=502, detail=safe_error_message(
-        exc, "Gateway request failed. Try again in a moment."))
+        exc, "That did not finish — it may be temporarily unavailable. Try again in a few minutes."))
 
 
-class MediaBody(BaseModel):
+class MediaBody(StrictBaseModel):
     kind: str  # image | video
     prompt: str = Field(min_length=1, max_length=8000)
     params: dict = Field(default_factory=dict)
@@ -142,11 +146,21 @@ async def respond(request: Request) -> dict:
                 raise HTTPException(
                     status_code=422, detail="multipart respond is for image/video requests"
                 )
-            data = await upload.read()
+            # Stream with a hard cap: read() unbounded would load an
+            # arbitrarily large body into RAM before the size check.
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = await upload.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _MAX_MEDIA_BYTES:
+                    raise HTTPException(status_code=413, detail="media file too large")
+                chunks.append(chunk)
+            data = b"".join(chunks)
             if not data:
                 raise HTTPException(status_code=422, detail="media file is empty")
-            if len(data) > _MAX_MEDIA_BYTES:
-                raise HTTPException(status_code=413, detail="media file too large")
             ctype = (getattr(upload, "content_type", "") or "").split(";")[0].strip().lower()
             ext = _MEDIA_EXT.get(ctype) or os.path.splitext(getattr(upload, "filename", "") or "")[1].lower()
             if ext not in set(_MEDIA_EXT.values()):
@@ -180,7 +194,16 @@ async def respond(request: Request) -> dict:
                     logger.exception("could not delete rejected gateway media %s", key)
                 raise HTTPException(status_code=404, detail="gateway request not found")
         else:
-            body = RespondBody(**(await request.json()))
+            try:
+                payload = await request.json()
+            except Exception:
+                raise HTTPException(status_code=422, detail="respond needs a JSON body") from None
+            if not isinstance(payload, dict):
+                raise HTTPException(status_code=422, detail="respond needs a JSON object")
+            try:
+                body = RespondBody(**payload)
+            except Exception:
+                raise HTTPException(status_code=422, detail="invalid respond body") from None
             try:
                 done = gateway.respond(
                     db,
@@ -213,13 +236,44 @@ def fail(body: FailBody, request: Request) -> dict:
         db.close()
 
 
+@app_router.get("/health")
+def hook_health(request: Request) -> dict:
+    """Hook/agent pickup health for the dashboard + account page.
+
+    Signed-in only; never prompts, responses, ids, or secrets.
+    Wave 11: regular users (and API keys, even an admin's) get the
+    aggregate view; detail fields are admin-only, mirroring
+    ``require_admin`` (plan == "admin", session auth).
+    """
+    user = require_user(request)
+    is_admin = (
+        getattr(user, "plan", None) == "admin"
+        and getattr(request.state, "auth_via", None) != "api_key"
+    )
+    db = SessionLocal()
+    try:
+        return {"health": gateway.hook_health(db, include_detail=is_admin)}
+    finally:
+        db.close()
+
+
+@app_router.get("/limits")
+def batch_limits(request: Request) -> dict:
+    """Batch/queue limits the Studio and account UI state in plain copy."""
+    require_user(request)
+    return {"limits": gateway.batch_limits()}
+
+
 @app_router.post("/media")
 def request_media(body: MediaBody, request: Request) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     if body.kind not in {"image", "video"}:
-        raise HTTPException(status_code=422, detail="kind must be image or video")
+        raise HTTPException(status_code=422, detail="Please choose an image or a video.")
     try:
         gateway.validate_params(body.params or {})
+        # Reject an over-size batch before any quota is reserved.
+        gateway.validate_batch_params(body.kind, body.params or {})
     except gateway.GatewayError as exc:
         raise _gateway_http(exc) from exc
     db = SessionLocal()
@@ -230,22 +284,28 @@ def request_media(body: MediaBody, request: Request) -> dict:
         from backend.security.quotas import check_generation_concurrency, reserve_generation
 
         active = db.query(_GR).filter(
-            _GR.user_id == user.id, _GR.status.in_(["pending", "processing"])
+            _GR.user_id == owner_id, _GR.status.in_(["pending", "processing"])
         ).count()
         check_generation_concurrency(active)
-        reserve_generation(user.id, "image")
+        reserve_generation(owner_id, "image")
         try:
             row = gateway.enqueue(
                 db,
                 kind=body.kind,
                 prompt={"prompt": body.prompt},
                 params=body.params or {},
-                user_id=user.id,
+                user_id=owner_id,
                 # Media takes longer than a text answer; give the
                 # agent a generous window before expiry.
                 ttl_seconds=max(settings.muse_gateway_timeout_s, 900),
             )
         except gateway.GatewayError as exc:
+            # Enqueue never happened (queue full / invalid): the work
+            # will not run, so give the reserved quota back instead
+            # of burning the user's daily image budget on a 429.
+            from backend.security.quotas import refund_generation
+
+            refund_generation(owner_id, "image")
             raise _gateway_http(exc) from exc
         return {"request": gateway.status_payload(row)}
     finally:
@@ -255,14 +315,15 @@ def request_media(body: MediaBody, request: Request) -> dict:
 @app_router.get("/requests/{request_id}")
 def request_status(request_id: str, request: Request) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     db = SessionLocal()
     try:
         gateway.sweep_expired(db)
         row = db.get(GatewayRequest, request_id)
         # Strict ownership: system rows (user_id NULL) are not
         # readable by any signed-in user either.
-        if row is None or row.user_id != user.id:
-            raise HTTPException(status_code=404, detail="gateway request not found")
+        if row is None or row.user_id != owner_id:
+            raise HTTPException(status_code=404, detail="That request could not be found — it may have been removed.")
         return {"request": gateway.status_payload(row)}
     finally:
         db.close()

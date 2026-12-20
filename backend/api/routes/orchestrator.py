@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from fastapi import HTTPException, Request, APIRouter
 from backend.errors import safe_error_message
-from pydantic import BaseModel, Field
+from pydantic import Field
+from backend.validation import StrictBaseModel
 
 from backend.db.session import SessionLocal
 from backend.models.agent import Agent
@@ -13,6 +14,7 @@ from backend.orchestrator.approval import (
 )
 from backend.orchestrator.graph_v2 import resume_run_v2, run_cycle_v2
 from backend.security.auth import require_user, require_admin
+from backend.security.roles import effective_owner_id
 
 from backend.workers.tasks import orchestrator_tick
 from backend.dev.heartbeat import snapshot
@@ -20,7 +22,7 @@ from backend.dev.heartbeat import snapshot
 router = APIRouter()
 
 
-class RunRequest(BaseModel):
+class RunRequest(StrictBaseModel):
     agent_id: int
     draft_text: str | None = None
     # Test/dev only: skip the human gate for this one run.
@@ -32,11 +34,11 @@ class RunRequest(BaseModel):
     niche: str | None = None
 
 
-class DecisionRequest(BaseModel):
+class DecisionRequest(StrictBaseModel):
     decision: str = Field(pattern="^(approved|rejected)$")
 
 
-class OrchestratorSettingsRequest(BaseModel):
+class OrchestratorSettingsRequest(StrictBaseModel):
     require_human_approval: bool
 
 
@@ -73,7 +75,7 @@ def _resume(thread_id: str, user_id: int, decision: str) -> dict:
 
 @router.post("/tick")
 def tick(request: Request) -> dict:
-    job = orchestrator_tick.delay(user_id=require_user(request).id)
+    job = orchestrator_tick.delay(user_id=effective_owner_id(request))
     return {"ok": True, "job_id": job.id}
 
 
@@ -98,14 +100,15 @@ def status(request: Request) -> dict:
 @router.post("/run-v2")
 def run_v2(payload: RunRequest, request: Request) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     with SessionLocal() as db:
         agent = db.get(Agent, payload.agent_id)
-        if not agent or agent.user_id != user.id:
+        if not agent or agent.user_id != owner_id:
             raise HTTPException(status_code=404, detail="Agent not found")
     try:
         result = run_cycle_v2(
             payload.agent_id,
-            user.id,
+            owner_id,
             draft_text=payload.draft_text,
             auto_approve=payload.auto_approve,
             require_approval=payload.require_approval,
@@ -137,10 +140,11 @@ def update_orchestrator_settings(payload: OrchestratorSettingsRequest, request: 
 @router.get("/runs")
 def list_runs(request: Request) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     with SessionLocal() as db:
         runs = (
             db.query(OrchestratorRun)
-            .filter(OrchestratorRun.user_id == user.id)
+            .filter(OrchestratorRun.user_id == owner_id)
             .order_by(OrchestratorRun.id.desc())
             .limit(100)
             .all()
@@ -152,20 +156,23 @@ def list_runs(request: Request) -> dict:
 @router.get("/runs/{thread_id}")
 def get_run(thread_id: str, request: Request) -> dict:
     user = require_user(request)
-    return _run_payload(_owned_run(thread_id, user.id))
+    owner_id = effective_owner_id(request, user.id)
+    return _run_payload(_owned_run(thread_id, owner_id))
 
 
 @router.post("/runs/{thread_id}/approve")
 def approve_run(thread_id: str, payload: DecisionRequest | None = None, request: Request = None) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     if payload is not None and payload.decision != "approved":
         raise HTTPException(status_code=422, detail="decision must be 'approved' for /approve")
-    return _resume(thread_id, user.id, "approved")
+    return _resume(thread_id, owner_id, "approved")
 
 
 @router.post("/runs/{thread_id}/reject")
 def reject_run(thread_id: str, payload: DecisionRequest | None = None, request: Request = None) -> dict:
     user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
     if payload is not None and payload.decision != "rejected":
         raise HTTPException(status_code=422, detail="decision must be 'rejected' for /reject")
-    return _resume(thread_id, user.id, "rejected")
+    return _resume(thread_id, owner_id, "rejected")

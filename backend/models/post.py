@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.models.base import Base
@@ -10,6 +10,15 @@ from backend.models.base import Base
 
 class Post(Base):
     __tablename__ = "posts"
+    # Wave 6 perf: scheduler/calendar/dashboard/analytics all filter by
+    # status + time (and page/agent + status); single-column FK indexes
+    # left those as scans. Mirrored in backend/db/migrate.py.
+    __table_args__ = (
+        Index("idx_posts_status_scheduled", "post_status", "scheduled_time"),
+        Index("idx_posts_status_published", "post_status", "published_time"),
+        Index("idx_posts_page_status_scheduled", "page_id", "post_status", "scheduled_time"),
+        Index("idx_posts_agent_status_scheduled", "agent_id", "post_status", "scheduled_time"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     agent_id: Mapped[int] = mapped_column(ForeignKey("agents.id"), index=True, nullable=False)
