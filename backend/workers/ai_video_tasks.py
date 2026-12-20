@@ -76,8 +76,11 @@ def run_ai_video_job(job_id: int) -> dict:
                             ).update({_Job.updated_at: _dt.now(_tz.utc)},
                                      synchronize_session=False)
                             _db.commit()
-                    except Exception:
-                        pass
+                    except Exception as _exc:  # never silent: a dead
+                        # heartbeat makes a live render look crashed
+                        import logging as _logging
+                        _logging.getLogger(__name__).warning(
+                            "ai-video heartbeat failed job=%s: %s", job_id, _exc)
             # SQLite (dev/tests) shares one connection across sessions;
             # a heartbeat thread racing it corrupts/closes the DB.
             # Postgres (production) gets the heartbeat.

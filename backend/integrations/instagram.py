@@ -323,6 +323,82 @@ class InstagramClient:
             )
         raise InstagramPublishError(f"Media URL cannot be cross-posted to Instagram: {url[:120]}")
 
+    def _publish_video_resumable(self, url: str, *, media_type: str,
+                                 caption: str = "") -> str:
+        """Direct resumable upload for local videos (Meta rupload).
+
+        URL-fetch containers keep failing in production with 2207076
+        even when the signed/FB-CDN URL serves fine to browsers, so
+        local bytes go straight to Meta: init a resumable container,
+        POST the bytes to the returned uri, then poll/publish as usual.
+        Raises InstagramPublishError on any init/upload failure so the
+        caller can fall back to the URL path; a publish-stage failure
+        is NOT raised as fallback-eligible (marked via attribute).
+        """
+        from backend.db.session import SessionLocal
+        from backend.security.media import check_media_owner, private_key, read_media
+
+        with SessionLocal() as db:
+            check_media_owner(db, private_key(url), self._page.user_id)
+        video_bytes, _mime = read_media(private_key(url))
+        if not video_bytes:
+            raise InstagramPublishError("Video file is empty — re-upload, then retry")
+        data: dict[str, Any] = {"media_type": media_type,
+                                "upload_type": "resumable"}
+        if caption:
+            data["caption"] = caption
+        if media_type == "REELS":
+            data["share_to_feed"] = "true"
+        container = self._graph_post(f"{self._ig_id}/media", data)
+        container_id = require_object_id(container)
+        uri = container.get("uri") if isinstance(container, dict) else None
+        if not uri:
+            raise InstagramPublishError(
+                "Instagram resumable upload did not return an upload URI")
+        try:
+            resp = self._post(
+                str(uri), data=video_bytes,
+                headers={"Authorization": f"OAuth {self._token}",
+                         "offset": "0",
+                         "file_size": str(len(video_bytes))},
+                timeout=300, allow_redirects=False)
+        except requests.RequestException as exc:
+            raise InstagramPublishError(
+                "Instagram resumable upload could not be reached — retry") from exc
+        if resp.status_code >= 300:
+            raise InstagramPublishError(
+                f"Instagram resumable upload rejected the video (HTTP {resp.status_code})")
+        try:
+            return self._publish_container(container_id)
+        except InstagramPublishError as exc:
+            exc.publish_stage = True  # type: ignore[attr-defined]
+            raise
+
+    def _publish_local_video(self, url: str, *, media_type: str,
+                             caption: str = "") -> str:
+        """Resumable first for local videos; URL-fetch fallback only
+        when init/upload failed (never after a publish attempt)."""
+        from backend.integrations.facebook.service import _is_local_media_url
+
+        if _is_local_media_url(url):
+            try:
+                return self._publish_video_resumable(
+                    url, media_type=media_type, caption=caption)
+            except InstagramPublishError as exc:
+                if getattr(exc, "publish_stage", False):
+                    raise
+                import logging
+                logging.getLogger(__name__).warning(
+                    "IG resumable upload failed (%s); falling back to URL fetch", exc)
+        data: dict[str, Any] = {"media_type": media_type,
+                                "video_url": self._public_video_url(url)}
+        if caption:
+            data["caption"] = caption
+        if media_type == "REELS":
+            data["share_to_feed"] = "true"
+        container = self._graph_post(f"{self._ig_id}/media", data)
+        return self._publish_container(require_object_id(container))
+
     # -- Publishing ---------------------------------------------------------
     def publish_feed(self, *, media_urls: list[str], caption: str) -> dict:
         """One Instagram feed post: image, carousel, or reel."""
@@ -335,13 +411,9 @@ class InstagramClient:
             caption = caption[: CAPTION_LIMIT - 1].rstrip() + "…"
 
         if len(urls) == 1 and _is_video_url(urls[0]):
-            container = self._graph_post(f"{self._ig_id}/media", {
-                "media_type": "REELS",
-                "video_url": self._public_video_url(urls[0]),
-                "caption": caption,
-                "share_to_feed": "true",
-            })
-            return {"id": self._publish_container(require_object_id(container)), "kind": "reel", "caption_truncated": caption_truncated}
+            media_id = self._publish_local_video(
+                urls[0], media_type="REELS", caption=caption)
+            return {"id": media_id, "kind": "reel", "caption_truncated": caption_truncated}
 
         images = [u for u in urls if _is_image_url(u) or not _is_video_url(u)]
         if len(images) == 1:
@@ -371,8 +443,8 @@ class InstagramClient:
         if not image_url:
             raise InstagramPublishError("Instagram Stories need an image — none was attached")
         if _is_video_url(image_url):
-            data = {"media_type": "STORIES", "video_url": self._public_video_url(image_url)}
-        else:
-            data = {"media_type": "STORIES", "image_url": self._public_image_url(image_url)}
+            media_id = self._publish_local_video(image_url, media_type="STORIES")
+            return {"id": media_id, "kind": "story"}
+        data = {"media_type": "STORIES", "image_url": self._public_image_url(image_url)}
         container = self._graph_post(f"{self._ig_id}/media", data)
         return {"id": self._publish_container(require_object_id(container)), "kind": "story"}

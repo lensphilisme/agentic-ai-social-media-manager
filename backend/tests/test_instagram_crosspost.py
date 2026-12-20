@@ -292,3 +292,56 @@ class SignedMediaTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResumableVideoTests(unittest.TestCase):
+    """Local videos upload bytes directly (rupload); URL fetch is fallback."""
+
+    def _client(self, graph):
+        return InstagramClient(_page(), http_post=graph.post,
+                               http_get=graph.get, sleep=lambda s: None)
+
+    def test_local_reel_uses_resumable_upload(self):
+        calls = []
+
+        class G:
+            def post(self, url, data=None, files=None, headers=None, **kw):
+                calls.append((url, data, headers))
+                if "rupload" in url:
+                    return FakeResponse({"success": True})
+                if url.endswith("/media_publish"):
+                    return FakeResponse({"id": "ig-reel-1"})
+                if url.endswith("/media"):
+                    return FakeResponse({"id": "cont-1", "uri": "https://rupload.facebook.com/ig/cont-1"})
+                return FakeResponse({"id": "x"})
+
+            def get(self, url, params=None, **kw):
+                return FakeResponse({"status_code": "FINISHED"})
+
+        client = self._client(G())
+        with patch("backend.security.media.check_media_owner"), \
+             patch("backend.security.media.read_media", return_value=(b"VIDEOBYTES", "video/mp4")), \
+             patch("backend.security.media.private_key", return_value="k"), \
+             patch("backend.db.session.SessionLocal"):
+            result = client.publish_feed(
+                media_urls=["/media-files/manual_uploads/user_1/clip.mp4"],
+                caption="Reel")
+        self.assertEqual(result["id"], "ig-reel-1")
+        init = [c for c in calls if c[0].endswith("/9001/media")][0]
+        self.assertEqual(init[1]["upload_type"], "resumable")
+        self.assertNotIn("video_url", init[1])
+        upload = [c for c in calls if "rupload" in c[0]][0]
+        self.assertEqual(upload[1], b"VIDEOBYTES")
+        self.assertEqual(upload[2]["file_size"], "10")
+        self.assertEqual(upload[2]["offset"], "0")
+
+    def test_resumable_failure_falls_back_to_url_fetch(self):
+        client = self._client(FakeGraph())
+        with patch.object(InstagramClient, "_publish_video_resumable",
+                          side_effect=InstagramPublishError("no uri")), \
+             patch.object(InstagramClient, "_public_video_url",
+                          return_value="https://cdn.example.com/clip.mp4"):
+            result = client.publish_feed(
+                media_urls=["/media-files/manual_uploads/user_1/clip.mp4"],
+                caption="Reel")
+        self.assertEqual(result["kind"], "reel")

@@ -600,10 +600,13 @@ def concat_clips(
     clip_paths: list[str | Path], out_path: str | Path,
     *, total_seconds: float | None = None, ffmpeg: str = "ffmpeg",
 ) -> Path:
-    """Concatenate generated clips into one 1080x1920 video.
+    """Concatenate generated clips into one canvas-size video.
 
-    Clips are re-encoded to the house canvas (1080x1920, padded) so a
-    480p fal clip and the local pipeline share one frame size.
+    Clips are re-encoded to the house canvas (720x1280 on small
+    hosts, else 1080x1920; padded) so a 480p fal clip and the local
+    pipeline share one frame size. Forcing 1080x1920 on the 512MB
+    free tier OOM-killed the web process mid-render (live proof
+    2026-12-20, job 4 died twice at ~6-8 min with 502s).
     ``total_seconds`` trims the tail (the narration length).
     """
     out = Path(out_path)
@@ -612,9 +615,13 @@ def concat_clips(
     concat_list.write_text("".join(
         f"file '{Path(p).resolve()}'\n" for p in clip_paths
     ), encoding="utf-8")
-    vf = "scale=1080:1920:force_original_aspect_ratio=decrease,pad=1080:1920:(ow-iw)/2:(oh-ih)/2"
+    from backend.video_pipeline.visuals import CANVAS_H, CANVAS_W
+
+    vf = (f"scale={CANVAS_W}:{CANVAS_H}:force_original_aspect_ratio=decrease,"
+          f"pad={CANVAS_W}:{CANVAS_H}:(ow-iw)/2:(oh-ih)/2,fps=24")
     cmd = [ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
-           "-vf", vf, "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+           "-vf", vf, "-filter_threads", "1",
+           "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
     if total_seconds is not None:
         cmd += ["-t", f"{float(total_seconds):.2f}"]
     cmd.append(str(out))
