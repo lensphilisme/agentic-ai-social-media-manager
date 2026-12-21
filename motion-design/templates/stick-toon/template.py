@@ -280,14 +280,28 @@ class Film:
         """Block caption for a beat. punch=() marks punchline words (words
         are matched case-insensitively, punctuation-insensitive)."""
         wlist = text.split()
-        lines = [self.esc(l) for l in self._break_lines(wlist)]
-        self._html.append(m_caption_html(cid, lines, punch=punch))
+        raw_lines = self._break_lines(wlist)
+        lines = [self.esc(l) for l in raw_lines]
+        # Wave 118: a single very long word cannot wrap and clipped
+        # at both edges at CAP_FS. Shrink the caption face until the
+        # widest line fits CAP_MAXW (floor 38px; overflow-wrap in
+        # m_caption_html is the backstop past the floor).
+        widest = max((self._font.getlength(l) for l in raw_lines),
+                     default=0)
+        font_size = CAP_FS
+        if widest > CAP_MAXW:
+            font_size = max(38, int(CAP_FS * CAP_MAXW / widest))
+        self._html.append(m_caption_html(cid, lines, punch=punch,
+                                         font_size=font_size))
         self.js(f'tl.fromTo("#{cid}", {{opacity: 0, y: 34, scale: 0.94}}, '
                 f'{{opacity: 1, y: 0, scale: 1, duration: 0.3, '
                 f'ease: "back.out(1.7)"}}, {t0:.3f});')
-        # fade-out STARTS before t1 so beats never ghost over each other
-        self.js(f'tl.to("#{cid}", {{opacity: 0, y: -18, duration: 0.2}}, '
-                f'{t1-0.2:.3f});')
+        # Fade-out ends at t1; the autonomous build ends the window
+        # 0.12s past the beat boundary so the caption holds full
+        # opacity to the boundary and exits fast while the next
+        # pops in (Wave 118: 0.2s exit double-printed captions).
+        self.js(f'tl.to("#{cid}", {{opacity: 0, y: -18, duration: 0.12}}, '
+                f'{t1-0.12:.3f});')
 
     # ---------- beat grid + audible click track ----------
     def beat_grid(self, n_beats):

@@ -223,8 +223,11 @@ class AiCacheTests(unittest.TestCase):
         # Image: recent done is reused (visual asset reuse).
         img = self._enqueue(kind="image", prompt={"prompt": "cat"},
                             user_id=7)
-        service.respond(self.db, request_id=img.id,
-                        media_url="/media-files/gateway/cat.png")
+        # Wave 116/120: stored-media answers must be media owned by
+        # the requester — the real gateway upload key shape is
+        # gateway/<kind>/<request_id>.<ext> (routes/gateway.py).
+        media_url = f"/media-files/gateway/image/{img.id}.png"
+        service.respond(self.db, request_id=img.id, media_url=media_url)
         again = self._enqueue(kind="image", prompt={"prompt": "cat"},
                               user_id=7)
         self.assertEqual(again.id, img.id)
@@ -232,7 +235,7 @@ class AiCacheTests(unittest.TestCase):
         # Respond seeded the visual cache for the longer TTL window.
         self.assertEqual(self.ai_cache.get_visual(
             self.db, prompt="cat", params={}, user_id=7),
-            "/media-files/gateway/cat.png")
+            media_url)
 
         # Creative text (no purpose): never replayed after completion.
         txt = self._enqueue(

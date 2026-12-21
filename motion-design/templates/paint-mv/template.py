@@ -29,6 +29,7 @@ Usage:
     film.build("index.html")
 """
 import math
+import os
 import random
 
 W, H = 1080, 1920
@@ -44,6 +45,68 @@ BOIL_DEG = 0.5              # boiling jitter amplitude, degrees
 DRAW_STEPS = 30             # dashoffset steps per ink draw
 BAR_STEPS = 40              # karaoke-bar fill steps per lyric line
 FADE = 0.6                  # scene crossfade
+LYRIC_FADE = 0.01           # lyric hard cut on the beat (Wave 118:
+                            # a crossfade double-printed both lyrics)
+LYRIC_MAXW = 940            # lyric line must fit inside the paper
+LYRIC_MIN_FS = 30           # shrink floor before wrapping (Wave 118)
+
+_LYRIC_FONT = None
+_LYRIC_FONT_TRIED = False
+
+
+def _lyric_width(text, size):
+    """Measured lyric width in Poppins Bold when the shared font is
+    reachable (staged work copy or vendored layout), else a
+    conservative per-char estimate."""
+    global _LYRIC_FONT, _LYRIC_FONT_TRIED
+    if not _LYRIC_FONT_TRIED:
+        _LYRIC_FONT_TRIED = True
+        here = os.path.dirname(os.path.abspath(__file__))
+        for rel in (("../../_shared", "Poppins-Bold.ttf"),
+                    (("../../engine/_shared", "Poppins-Bold.ttf")),
+                    (("assets", "Poppins-Bold.ttf"))):
+            path = os.path.normpath(os.path.join(here, *rel))
+            if os.path.isfile(path):
+                try:
+                    from PIL import ImageFont
+
+                    _LYRIC_FONT = ImageFont.truetype(path, LYRIC_FS)
+                except Exception:
+                    _LYRIC_FONT = None
+                break
+    if _LYRIC_FONT is not None:
+        return _LYRIC_FONT.getlength(text) * size / LYRIC_FS
+    return len(text) * size * 0.58
+
+
+def _fit_lyric(line):
+    """(font_size, lines) so the lyric fits LYRIC_MAXW: shrink first
+    (a single very long word cannot wrap), wrap at the floor."""
+    size = LYRIC_FS
+    width = _lyric_width(line, size)
+    if width > LYRIC_MAXW:
+        size = max(LYRIC_MIN_FS, int(size * LYRIC_MAXW / width))
+    if _lyric_width(line, size) <= LYRIC_MAXW:
+        return size, [line]
+    lines, current = [], ""
+    for word in line.split():
+        trial = f"{current} {word}".strip()
+        if current and _lyric_width(trial, size) > LYRIC_MAXW:
+            lines.append(current)
+            current = word
+            while _lyric_width(current, size) > LYRIC_MAXW \
+                    and len(current) > 4:
+                cut = len(current) - 1
+                while cut > 4 and _lyric_width(current[:cut], size) \
+                        > LYRIC_MAXW:
+                    cut -= 1
+                lines.append(current[:cut])
+                current = current[cut:]
+        else:
+            current = trial
+    if current:
+        lines.append(current)
+    return size, lines
 
 
 def _smooth_closed_path(pts):
@@ -200,30 +263,55 @@ class Film:
                   f'<circle id="{sid}dot" cx="{draw[0][0]:.0f}" '
                   f'cy="{draw[0][1]:.0f}" r="7" fill="{INK}" opacity="0"/>'
                   f'</g>')
-        # lyric + karaoke bar (bar fills by baked width steps)
-        words = line.split()
-        if keyword:
-            kw = keyword.strip(".,!?")
-            shown = " ".join(
+        # Lyric + karaoke bar in their OWN overlay (Wave 118): the
+        # lyric used to ride the scene's 0.6s fade, so at every shot
+        # boundary the outgoing lyric was gone before the incoming
+        # one arrived — a captionless gap. The overlay holds full
+        # opacity to t1 and hard-cuts on the beat (a crossfade
+        # double-printed both lyrics at the boundary frame); the
+        # wash/ink scene keeps its slow fade.
+        # Long lines/words shrink to fit (wrap at the floor).
+        lyric_fs, lyric_lines = _fit_lyric(line)
+        kw = keyword.strip(".,!?") if keyword else None
+
+        def _shown(text):
+            if not kw:
+                return self.esc(text)
+            return " ".join(
                 f'<tspan fill="{BAR_FILL}">{self.esc(w)}</tspan>'
-                if w.strip(".,!?") == kw else self.esc(w) for w in words)
-        else:
-            shown = self.esc(line)
+                if w.strip(".,!?") == kw else self.esc(w)
+                for w in text.split())
+
+        line_h = lyric_fs + 12
+        first_y = lyric_y - (len(lyric_lines) - 1) * line_h
+        tspans = "".join(
+            f'<tspan x="540" y="{first_y + n * line_h}">'
+            f'{_shown(text)}</tspan>'
+            for n, text in enumerate(lyric_lines))
         bar_y = lyric_y + 78
-        inner += (f'<text x="540" y="{lyric_y}" text-anchor="middle" '
-                  f'font-family="Poppins, sans-serif" font-size="{LYRIC_FS}" '
-                  f'fill="{INK}">{shown}</text>'
-                  f'<rect x="140" y="{bar_y}" width="800" height="10" rx="5" '
-                  f'fill="{BAR_TRACK}"/>'
-                  f'<rect id="{sid}bar" x="140" y="{bar_y}" width="0" '
-                  f'height="10" rx="5" fill="{BAR_FILL}"/>')
+        lyric_inner = (
+            f'<text x="540" y="{first_y}" text-anchor="middle" '
+            f'font-family="Poppins, sans-serif" '
+            f'font-size="{lyric_fs}" fill="{INK}">{tspans}</text>'
+            f'<rect x="140" y="{bar_y}" width="800" height="10" rx="5" '
+            f'fill="{BAR_TRACK}"/>'
+            f'<rect id="{sid}bar" x="140" y="{bar_y}" width="0" '
+            f'height="10" rx="5" fill="{BAR_FILL}"/>')
         self._html.append(
             f'<div class="scene" id="{sid}" style="opacity:0">'
             f'<svg width="1080" height="1920" viewBox="0 0 1080 1920">'
             f'{inner}</svg></div>')
+        self._html.append(
+            f'<div class="scene" id="{sid}lyr" style="opacity:0">'
+            f'<svg width="1080" height="1920" viewBox="0 0 1080 1920">'
+            f'{lyric_inner}</svg></div>')
         self.js(f'tl.to("#{sid}", {{opacity: 1, duration: {FADE}}}, {t0});')
         self.js(f'tl.to("#{sid}", {{opacity: 0, duration: {FADE}}}, '
                 f'{t1 - FADE:.2f});')
+        self.js(f'tl.to("#{sid}lyr", '
+                f'{{opacity: 1, duration: {LYRIC_FADE}}}, {t0:.2f});')
+        self.js(f'tl.to("#{sid}lyr", '
+                f'{{opacity: 0, duration: {LYRIC_FADE}}}, {t1:.2f});')
         # ink draw-on: dashoffset 1 -> 0 in DRAW_STEPS baked sets, with
         # the leading dot riding sampled points on the same steps.
         dur = (t1 - t0) * 0.55

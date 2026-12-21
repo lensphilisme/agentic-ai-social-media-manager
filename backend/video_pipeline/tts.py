@@ -198,6 +198,28 @@ def _convert_mp3_to_wav(mp3_path: Path, out_path: Path) -> Path:
     return out_path
 
 
+def _trust_operator_ca() -> None:
+    """Add SSL_CERT_FILE's CA bundle to edge-tts' TLS context.
+
+    edge-tts hardcodes ``ssl=SSL_CTX`` (certifi) in ws_connect, which
+    overrides any connector, and aiohttp ignores SSL_CERT_FILE — so
+    behind a TLS-intercepting egress proxy (operator CA bundle in
+    SSL_CERT_FILE) narration failed CERTIFICATE_VERIFY_FAILED while
+    every other client worked (Wave 106 local render). Additive only:
+    certifi roots stay trusted; no SSL_CERT_FILE (prod) -> no-op.
+    """
+    ca_bundle = (os.environ.get("SSL_CERT_FILE") or "").strip()
+    if not ca_bundle or not Path(ca_bundle).is_file():
+        return
+    try:
+        from edge_tts import network
+    except ImportError:
+        return
+    context = getattr(network, "SSL_CTX", None)
+    if context is not None:
+        context.load_verify_locations(cafile=ca_bundle)
+
+
 async def _edge_synthesise(text: str, edge_voice: str, mp3_path: Path,
                            timeout_s: float) -> None:
     import edge_tts  # local import: optional dependency, checked by caller
@@ -206,6 +228,7 @@ async def _edge_synthesise(text: str, edge_voice: str, mp3_path: Path,
     # (aiohttp ignores env proxies by default). No proxy in prod.
     proxy = (os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
              or None)
+    _trust_operator_ca()
     communicate = edge_tts.Communicate(
         text, edge_voice, proxy=proxy,
         connect_timeout=min(15, int(timeout_s)),

@@ -126,12 +126,14 @@ class TestKeywordAccent(unittest.TestCase):
         ])
         template = get_template("hormozi_classic")
         subs, report = build_ass(words, template, width=1080, height=1920)
-        # hormozi_classic groups max 3 words, so 5 words = 2 groups and
-        # one keyword PER GROUP (never two in one group — spec §3).
+        # hormozi_classic groups max 3 words / 14 chars (Wave 111
+        # frame-width cap), so "You save" / "40,000 a year." = 2
+        # groups and one keyword PER GROUP (never two in one group —
+        # spec §3). The number is the second group's keyword.
         self.assertEqual(report["groups"], 2)
         self.assertEqual(len(report["highlights"]), 2)
-        self.assertEqual(report["highlights"][0]["word"], "40,000")
-        self.assertEqual(report["highlights"][0]["rule"], "number")
+        self.assertEqual(report["highlights"][1]["word"], "40,000")
+        self.assertEqual(report["highlights"][1]["rule"], "number")
         # The accent colour override (#FFD93D -> ASS BGR &H003DD9FF&) must
         # appear in at least one rendered event.
         accent_ass = "&H3DD9FF&"
@@ -141,12 +143,15 @@ class TestKeywordAccent(unittest.TestCase):
         )
 
     def test_no_two_keywords_in_one_group(self):
+        # One group under the 3-word / 14-char caps, three emphasis
+        # words: exactly one keyword may be highlighted (spec §3).
         words = _words([
             ("Free", 0.0, 0.4, 1.0), ("money", 0.4, 0.8, 1.0),
-            ("now.", 0.8, 1.1, 1.0),
+            ("now", 0.8, 1.1, 1.0),
         ])
         _, report = build_ass(
             words, get_template("hormozi_classic"), width=1080, height=1920)
+        self.assertEqual(report["groups"], 1)
         self.assertLessEqual(len(report["highlights"]), 1)
 
 

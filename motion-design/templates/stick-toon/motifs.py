@@ -287,6 +287,9 @@ def m_caption_html(cid, lines, punch=(), font_family="Poppins, sans-serif",
         f'<div id="{cid}" style="text-align:center;'
         f'font-family:{font_family};font-weight:700;'
         f'font-size:{font_size}px;line-height:1.25;color:{paper};'
+        # Wave 118 backstop: an extreme word wraps instead of
+        # clipping at the frame edges (shrink happens in caption()).
+        f'overflow-wrap:anywhere;padding:0 40px;box-sizing:border-box;'
         f'opacity:0;">{"<br>".join(html_lines)}</div></div>')
 
 

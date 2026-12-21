@@ -369,7 +369,9 @@ class Film:
 ".cap { position: absolute; left: 0; width: 1080px; top: " + str(CAP_TOP)
 + "px; text-align: center; font-family: Inter, sans-serif; font-size: "
 + str(CAP_FS) + "px; line-height: 1.28; color: " + CAP_DIM
-+ "; font-weight: 400; }\n"
+# Wave 118: a single very long word wraps instead of clipping.
++ "; font-weight: 400; overflow-wrap: anywhere; padding: 0 40px; "
++ "box-sizing: border-box; }\n"
 ".cap .kw { color: " + WHITE + "; font-weight: 700; }\n"
 ".mlabel { font-family: Inter, sans-serif; font-weight: 700; letter-spacing: 4px; fill: "
 + GOLD + "; }\n"

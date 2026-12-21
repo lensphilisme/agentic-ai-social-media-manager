@@ -102,6 +102,32 @@ def _probe_duration(path: Path) -> float:
     return float(out.stdout.strip())
 
 
+class SegmentTimingTests(unittest.TestCase):
+    """Wave 120: caption segments split by line length, not equally."""
+
+    def test_long_beat_gets_more_time_than_short_hook(self):
+        from backend.manual.video_service import _segments_for_cues
+
+        cues = ["Short hook?",
+                "It moves about 3.8 cm further away every year, and "
+                "Houston tracked it in 2026.",
+                "What next?"]
+        segments = _segments_for_cues(cues, 12.0)
+        self.assertEqual(segments[0].start, 0.0)
+        self.assertEqual(segments[-1].end, 12.0)
+        spans = [s.end - s.start for s in segments]
+        self.assertGreater(spans[1], spans[0])
+        self.assertGreater(spans[1], spans[2])
+        # Every cue stays near the overall chars/sec (no cue is
+        # squeezed to a multiple of the narration rate).
+        overall = sum(len(c) for c in cues) / 12.0
+        for cue, span in zip(cues, spans):
+            self.assertAlmostEqual(len(cue) / span, overall, delta=0.6)
+        # Contiguous, monotonic.
+        for prev, nxt in zip(segments, segments[1:]):
+            self.assertEqual(prev.end, nxt.start)
+
+
 class RegistryTests(unittest.TestCase):
     def test_list_providers_names_fal_and_fake(self):
         providers = list_providers()

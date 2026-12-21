@@ -21,7 +21,7 @@ def generate_media(payload: MediaGenerateRequest, db: Session = Depends(get_db))
     engine = MediaGenerationEngine()
     try:
         return engine.generate(payload)
-    except RuntimeError as e:
+    except (RuntimeError, ValueError) as e:  # ValueError: skill-injection/agent-gone, was a bare 500 (Wave 108)
         raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))
 
 
@@ -35,5 +35,5 @@ def generate_media_many(payload: MediaGenerateRequest, db: Session = Depends(get
     try:
         items = engine.generate_many(payload)
         return MediaAssetBatchResponse(items=items)
-    except RuntimeError as e:
+    except (RuntimeError, ValueError) as e:  # ValueError: skill-injection/agent-gone, was a bare 500 (Wave 108)
         raise HTTPException(status_code=400, detail=safe_error_message(e, "That request could not be completed. Check the details and try again."))

@@ -125,12 +125,54 @@ class MediaGenerationEngine:
             if not owner:
                 raise ValueError('Generation agent not found')
             owner_id = owner.user_id
+        # Wave 108: validate (skill, provider config, render inputs,
+        # image count) BEFORE reserving quota, like content
+        # generation. Reservations count attempts because a timed-out
+        # provider may still charge -- but a request that never
+        # reaches a provider must not burn the daily image quota.
+        prompt = self._validate_and_prepare(req)
         with generation_slot(owner_id):
             reserve_generation(owner_id, 'image', req.number_of_images)
-            return self._generate_many(req)
+            return self._generate_many(req, prompt=prompt)
 
-    def _generate_many(self, req: MediaGenerateRequest) -> list[MediaAssetResponse]:
-        # 1) Prompt
+    def _validate_and_prepare(self, req: MediaGenerateRequest) -> str:
+        """Pre-quota validation; returns the skill-injected prompt."""
+        num = int(getattr(req, "number_of_images", 1) or 1)
+        if num < 1 or num > 4:
+            raise RuntimeError("number_of_images must be between 1 and 4")
+        provider = req.provider
+        configured = {
+            "openai": (self._openai,
+                       "OpenAI image generation not configured (set OPENAI_API_KEY)."),
+            "gemini": (self._gemini,
+                       "Gemini image generation not configured (set GEMINI_API_KEY)."),
+            "imagen": (self._imagen,
+                       "Imagen not configured (set GEMINI_API_KEY)."),
+            "stability": (self._stability,
+                          "Stability not configured (set STABILITY_API_KEY)."),
+            "stable_diffusion": (self._sd,
+                                 "Stable Diffusion not configured (set STABLE_DIFFUSION_API_URL)."),
+        }
+        if provider in configured and not configured[provider][0]:
+            raise RuntimeError(configured[provider][1])
+        if provider in {"openai", "gemini", "stable_diffusion", "render"} \
+                and num != 1:
+            raise RuntimeError(
+                f"{provider} provider supports only number_of_images=1 in this API")
+        if provider == "render":
+            if req.kind in {"quote_image", "twitter_style", "carousel_slide",
+                            "infographic", "headline_card"} and not req.text:
+                raise RuntimeError(f"{req.kind} requires text")
+            if req.kind == "list_card" and not req.items:
+                raise RuntimeError("list_card requires items (list of strings)")
+        if provider == "stability":
+            if req.stability_image_url and req.stability_image_b64:
+                raise RuntimeError(
+                    "Provide at most one of stability_image_url or stability_image_b64")
+            if req.stability_image_b64:
+                from backend.media_engine.providers.stability_v2beta import (
+                    _decode_b64)
+                _decode_b64(req.stability_image_b64)
         prompt = req.image_prompt or build_image_prompt(
             kind=req.kind,
             title=req.title,
@@ -138,20 +180,13 @@ class MediaGenerationEngine:
             top_text=req.top_text,
             bottom_text=req.bottom_text,
         )
-
-        # 2) Generate bytes
-        w, h = _parse_size(req.size)
-
-        provider = req.provider
-        if provider in {"openai", "gemini", "imagen", "stability",
-                        "stable_diffusion"}:
+        if provider in configured:
             # Skill injection: a supplied image_prompt reaches an
             # image AI only with its skill. A known template id on
             # the request governs; otherwise the image family skill.
             # (build_image_prompt already injects; marker dedupes.
             # Local render providers get no prompt text at all.)
-            from backend.skill_injection import (
-                inject_into_prompt, template_family_of)
+            from backend.skill_injection import inject_into_prompt
 
             tpl = (getattr(req, "template", None) or "").strip() or None
             # A named template must resolve its own skill (unknown
@@ -162,9 +197,20 @@ class MediaGenerationEngine:
                 template_id=tpl,
                 family=None if tpl else "image",
                 compact=True)
+        return prompt
+
+    def _generate_many(self, req: MediaGenerateRequest,
+                       prompt: str | None = None) -> list[MediaAssetResponse]:
+        # 1) Prompt (validated pre-quota by generate_many; direct
+        # callers get the same validation here)
+        if prompt is None:
+            prompt = self._validate_and_prepare(req)
+
+        # 2) Generate bytes
+        w, h = _parse_size(req.size)
+
+        provider = req.provider
         num = int(getattr(req, "number_of_images", 1) or 1)
-        if num < 1 or num > 4:
-            raise RuntimeError("number_of_images must be between 1 and 4")
 
         png_list: list[bytes]
 
@@ -443,28 +489,42 @@ class MediaGenerationEngine:
                 png_list = [result.png_bytes]
 
         # 3) Save image(s). Use db id to ensure unique key.
-        db = SessionLocal()
-        try:
-            responses: list[MediaAssetResponse] = []
-            for png_bytes in png_list:
-                # Providers may return JPEG/WebP regardless of the requested format.
-                # Persist the PNG encoding promised by this API and storage key.
+        # Wave 108: encode/validate every image before inserting any
+        # row (non-image provider bytes used to raise PIL's
+        # UnidentifiedImageError as a 500 after committing an asset),
+        # and roll the whole batch back on a storage failure instead
+        # of leaving orphan assets with no URL / earlier assets the
+        # caller never got a response for.
+        encoded_list: list[bytes] = []
+        for png_bytes in png_list:
+            # Providers may return JPEG/WebP regardless of the requested format.
+            # Persist the PNG encoding promised by this API and storage key.
+            try:
                 with Image.open(io.BytesIO(png_bytes)) as generated:
                     if generated.width * generated.height > 16777216:
                         raise RuntimeError("Generated image exceeds the pixel limit")
                     encoded = io.BytesIO()
                     generated.save(encoded, format="PNG")
-                    png_bytes = encoded.getvalue()
+                    encoded_list.append(encoded.getvalue())
+            except RuntimeError:
+                raise
+            except Exception:
+                raise RuntimeError(
+                    "Image provider returned data that is not a valid image") from None
+        db = SessionLocal()
+        created: list[tuple[int, str]] = []  # (asset_id, storage key)
+        try:
+            responses: list[MediaAssetResponse] = []
+            for png_bytes in encoded_list:
                 asset = MediaAsset(agent_id=req.agent_id, kind=req.kind, provider=provider, prompt=prompt, storage_url=None)
                 db.add(asset)
                 db.commit()
                 db.refresh(asset)
-
                 key = f"agent_{req.agent_id}/{req.kind}/{asset.id}.png"
+                created.append((asset.id, key))
                 url = self._storage.put_png(key=key, png_bytes=png_bytes)
                 asset.storage_url = url
                 db.commit()
-
                 b64_png = base64.b64encode(png_bytes).decode("ascii") if req.return_b64 else None
                 responses.append(
                     MediaAssetResponse(
@@ -478,5 +538,20 @@ class MediaGenerationEngine:
                     )
                 )
             return responses
+        except Exception:
+            db.rollback()
+            for asset_id, key in created:
+                try:
+                    self._storage.delete(key=key)
+                except Exception:
+                    pass
+                try:
+                    row = db.get(MediaAsset, asset_id)
+                    if row is not None:
+                        db.delete(row)
+                    db.commit()
+                except Exception:
+                    db.rollback()
+            raise
         finally:
             db.close()

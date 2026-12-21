@@ -64,7 +64,14 @@ def upload_video(
     Privacy defaults to "private" — nothing goes public by accident. The
     caller (orchestrator/publisher) must explicitly set privacy="public".
     """
-    path = Path(video_path)
+    # Wave 116: admin-supplied path, but still confined to the media
+    # root — never an arbitrary server file uploaded off-box.
+    from backend.captions.burn import validate_media_path
+    try:
+        path = validate_media_path(video_path)
+    except ValueError:
+        raise RuntimeError(
+            "Video file must be generated media in the media library") from None
     if not path.exists():
         raise RuntimeError(f"Video file not found: {video_path}")
     if not title or len(title) > 100:

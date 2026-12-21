@@ -197,7 +197,11 @@ def render_segments(specs: list[dict], out_dir: str | Path, *,
 
     started = time.monotonic()
     frame_dirs: dict[int, Path] = {}
-    tmp = Path(tempfile.mkdtemp(prefix="threejs-frames-"))
+    # Frames on the cache disk, not the system temp dir: a small
+    # tmpfs /tmp (512 MB here) filled mid-batch and the whole 3D
+    # batch fell back to local motion art (Wave 106, ENOSPC at
+    # scene 6 of 8 while Chromium's profile shared the tmpfs).
+    tmp = Path(tempfile.mkdtemp(prefix="threejs-frames-", dir=cache))
     try:
         from playwright.sync_api import sync_playwright
 

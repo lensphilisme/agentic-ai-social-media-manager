@@ -48,11 +48,23 @@ def post_tweet(text: str, *, media_paths: list[str] | None = None) -> dict:
         raise RuntimeError("Cannot post an empty tweet")
     if len(text) > 280:
         raise RuntimeError(f"Tweet is {len(text)} chars, over the 280 limit")
-    client = _client()
-    media_ids: list[str] = []
+    # Wave 116: confine admin-supplied paths to the media root,
+    # before any client/config work.
+    safe_media_paths: list[str] = []
     if media_paths:
         if len(media_paths) > 4:
             raise RuntimeError("X allows at most 4 images per tweet")
+        from backend.captions.burn import validate_media_path
+        for path in media_paths:
+            try:
+                safe_media_paths.append(str(validate_media_path(path)))
+            except ValueError:
+                raise RuntimeError(
+                    "Media files must be generated media in the media "
+                    "library") from None
+    client = _client()
+    media_ids: list[str] = []
+    if safe_media_paths:
         try:
             import tweepy
         except ImportError as exc:  # pragma: no cover - install guard
@@ -65,8 +77,8 @@ def post_tweet(text: str, *, media_paths: list[str] | None = None) -> dict:
                 settings.x_access_token_secret,
             )
         )
-        for path in media_paths:
-            media = api_v1.media_upload(filename=path)
+        for safe_path in safe_media_paths:
+            media = api_v1.media_upload(filename=safe_path)
             media_ids.append(str(media.media_id))
     try:
         resp = client.create_tweet(
