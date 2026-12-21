@@ -59,6 +59,8 @@ export default function FacebookConnectCallbackPage() {
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState("");
   const [connected, setConnected] = useState<ConnectedPage[]>([]);
+  const [skippedIds, setSkippedIds] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
   // The OAuth code is single-use: never let a remount / strict-mode double
   // effect exchange it twice.
   const startedRef = useRef(false);
@@ -142,12 +144,13 @@ export default function FacebookConnectCallbackPage() {
     setConnectError("");
     setConnecting(true);
     try {
-      const result = await apiPostJson<{ pages: ConnectedPage[] }>("/pages/facebook/oauth/connect", {
+      const result = await apiPostJson<{ pages: ConnectedPage[]; skipped_page_ids?: string[] }>("/pages/facebook/oauth/connect", {
         user_id: userId,
         handle,
         page_ids: selected.size === pages.length ? null : [...selected],
       });
       setConnected(result.pages);
+      setSkippedIds(result.skipped_page_ids ?? []);
       setPhase("success");
     } catch (cause) {
       if (isExpiredHandle(cause)) {
@@ -203,8 +206,18 @@ export default function FacebookConnectCallbackPage() {
           <div className="space-y-2">
             <h2 className="break-words text-base font-medium">Choose Pages to connect</h2>
             <p className="text-sm text-muted">
-              Found {pages.length} Facebook {pages.length === 1 ? "Page" : "Pages"}. A linked Instagram account connects together with its Page.
+              Found {pages.length} Facebook {pages.length === 1 ? "Page" : "Pages"}
+              {` · ${pages.filter((pg) => pg.instagram_username).length} with Instagram linked`}
+              {` · ${pages.filter((pg) => pg.already_connected).length} already connected (reconnecting refreshes their credentials)`}.
+              A linked Instagram account connects together with its Page.
             </p>
+            <label className="block text-sm">
+              Search found Pages
+              <input className="field mt-1 min-h-11" type="search" value={query}
+                placeholder="Page name, Page ID or Instagram handle"
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Escape") setQuery(""); }} />
+            </label>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -224,18 +237,33 @@ export default function FacebookConnectCallbackPage() {
             >
               Clear
             </button>
+            <button
+              type="button"
+              className="action"
+              disabled={connecting || !pages.some((pg) => !pg.already_connected)}
+              onClick={() => setSelected(new Set(pages.filter((pg) => !pg.already_connected).map((pg) => pg.page_id)))}
+            >
+              Select new only
+            </button>
             <span role="status" className="text-sm text-muted">{selected.size} of {pages.length} selected</span>
           </div>
 
           <fieldset className="space-y-2" disabled={connecting}>
             <legend className="sr-only">Facebook Pages to connect</legend>
-            {pages.map((page) => {
+            {pages
+              .filter((page) => {
+                const q = query.trim().toLowerCase();
+                return !q || (page.page_name || "").toLowerCase().includes(q)
+                  || page.page_id.includes(q)
+                  || (page.instagram_username || "").toLowerCase().includes(q.replace(/^@/, ""));
+              })
+              .map((page) => {
               const checked = selected.has(page.page_id);
               return (
                 <label
                   key={page.page_id}
                   className={`flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg border px-3 py-3 text-sm ${
-                    checked ? "border-emerald-400/50 bg-emerald-400/10" : "border-stroke"
+                    checked ? "border-[color-mix(in_srgb,var(--success)_50%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)]" : "border-stroke"
                   }`}
                 >
                   <input
@@ -256,7 +284,7 @@ export default function FacebookConnectCallbackPage() {
                     <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="min-w-0 break-words font-medium">{page.page_name || "Unnamed Page"}</span>
                       {page.already_connected ? (
-                        <span className="shrink-0 rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2 py-0.5 text-xs font-medium text-success">
+                        <span className="shrink-0 rounded-full border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-2 py-0.5 text-xs font-medium text-success">
                           Already connected
                         </span>
                       ) : null}
@@ -273,6 +301,9 @@ export default function FacebookConnectCallbackPage() {
             })}
           </fieldset>
 
+          {query && !pages.some((page) => (page.page_name || "").toLowerCase().includes(query.trim().toLowerCase()) || page.page_id.includes(query.trim()) || (page.instagram_username || "").toLowerCase().includes(query.trim().toLowerCase().replace(/^@/, ""))) ? (
+            <p role="status" className="text-sm text-muted">No found Page matches “{query}”. Selection is unchanged.</p>
+          ) : null}
           {connectError ? <p role="alert" className="break-words text-sm text-danger">{connectError}</p> : null}
 
           <button
@@ -306,7 +337,7 @@ export default function FacebookConnectCallbackPage() {
           {connected.length ? (
             <ul className="space-y-2">
               {connected.map((page) => (
-                <li key={page.id} className="min-w-0 rounded-lg border border-emerald-400/30 bg-emerald-400/5 px-3 py-3 text-sm">
+                <li key={page.id} className="min-w-0 rounded-lg border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_6%,transparent)] px-3 py-3 text-sm">
                   <p className="break-words font-medium">{page.page_name || "Unnamed Page"}</p>
                   <p className="break-all text-xs text-muted-2">Page ID {page.page_id}</p>
                   {page.instagram_username ? (
@@ -318,9 +349,32 @@ export default function FacebookConnectCallbackPage() {
               ))}
             </ul>
           ) : null}
+          {skippedIds.length ? (
+            <p role="alert" className="break-words text-sm text-warning">
+              {skippedIds.length} selected Page{skippedIds.length === 1 ? "" : "s"} did not connect
+              (ID{skippedIds.length === 1 ? "" : "s"} {skippedIds.join(", ")}) — Facebook gave no access
+              token for {skippedIds.length === 1 ? "it" : "them"}. Start again to retry just those.
+            </p>
+          ) : null}
+          <div className="space-y-2 text-sm text-muted">
+            <h3 className="font-medium text-foreground">Next steps</h3>
+            <ul className="list-disc space-y-1 pl-5">
+              <li>On the Pages screen, set each Page&apos;s caption language and bulk Story / Instagram defaults.</li>
+              <li>Create or check an agent for each Page — connecting alone publishes nothing.</li>
+              <li>Pages without Instagram recorded need a professional Instagram account linked to the Page in Meta, then reconnect.</li>
+            </ul>
+          </div>
+          {/* Wave 75: the journey's next step is creating something
+              that posts — defaults can wait one click. */}
           <div className="flex flex-wrap gap-2">
-            <Link href="/pages" className="action action-primary w-full sm:w-auto">View connections</Link>
-            <Link href="/pages/connect" className="action w-full sm:w-auto">Connect more Pages</Link>
+            <Link href="/influencers/new" className="action action-primary w-full sm:w-auto">Create your first influencer</Link>
+            <Link href="/pages" className="action w-full sm:w-auto">View connections &amp; set defaults</Link>
+            <Link href="/agents" className="action w-full sm:w-auto">Check agents</Link>
+            {skippedIds.length ? (
+              <Link href="/pages/connect" className="action w-full sm:w-auto">Retry skipped Pages</Link>
+            ) : (
+              <Link href="/pages/connect" className="action w-full sm:w-auto">Connect more Pages</Link>
+            )}
           </div>
         </div>
       ) : null}

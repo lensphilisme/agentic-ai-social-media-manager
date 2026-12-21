@@ -177,6 +177,38 @@ Quote template rules:
 - The caption adds one new thing the quote does not say: a short story, a number, or one specific question. It never repeats the quote word for word.
 - The image prompt (when asked for) describes a background or scene only. The quote text is set by the template renderer, never drawn by an image model, so the prompt must ask for no text, no letters, no watermark."""
 
+# Wave 54: structured quote-family templates carried only the generic
+# quote rules, so the AI was never told the shape the renderer parses
+# (stat number+label, binary X-or-Y, question options) and autonomous
+# cards fell back to This/That / giant-sentence rendering. These
+# per-template shape rules are appended after the quote guidance.
+_TEMPLATE_STRUCTURE_GUIDANCE = {
+    "stat_card": """\
+Stat card shape (this template is not a quote):
+- Lead with one real number, then a label of at most nine words, then one short support sentence. Example shape: "87% of people quit in week one. The other 13% just made it smaller."
+- The number is the hero and must be true and checkable; never invent a statistic to fill the card. No number, no stat card copy.""",
+    "question_card": """\
+Question card shape (this template is not a quote):
+- Line one is the question. Then 2 to 4 answer options, one per line, each short enough to read in one glance.
+- Options must be real, distinct choices a reader would actually pick between, never filler like "Option one".""",
+    "question_binary": """\
+This-or-that shape (this template is not a quote):
+- Write exactly one choice as "X or Y?" with both sides named in the copy itself, each side at most sixteen words. Example shape: "Building quietly for six months or posting every day in public?"
+- Never write a statement and hope the sides appear; unnamed sides render as generic This/That.""",
+    "news_headline": """\
+News headline shape (this template is not a quote):
+- One headline sentence, specific and checkable, no attribution line and no second thought. If it needs a paragraph, it is not a headline yet.""",
+    "x_post": """\
+X post shape (this template is not a quote card):
+- Write it like a real post from the account: one point, plain spoken words, short lines. No attribution, no quotation marks around the whole post.""",
+    "x_post_light": """\
+X post shape (this template is not a quote card):
+- Write it like a real post from the account: one point, plain spoken words, short lines. No attribution, no quotation marks around the whole post.""",
+    "x_post_square": """\
+X post shape (this template is not a quote card):
+- Write it like a real post from the account: one point, plain spoken words, short lines. No attribution, no quotation marks around the whole post.""",
+}
+
 _TEXT_GUIDANCE = """\
 Text post rules:
 - Hook first, point early, payoff in plain words, one ask at the end at most.
@@ -738,6 +770,10 @@ def _plan(*, template_id, family, purpose, compact):
     if family in {"text", "caption", "quote", "meme", "image_post", "general"}:
         parts.append(_VOICE_HOOK_GUIDANCE)
     parts.append(guidance)
+    structure = _TEMPLATE_STRUCTURE_GUIDANCE.get(
+        _base_template_id(template_id) if template_id else "")
+    if structure:
+        parts.append(structure)
     if family == "video":
         from backend.prompts.loader import VIDEO_SCRIPT_DELIVERY
 

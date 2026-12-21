@@ -250,6 +250,75 @@ def build_provider_for_user(user_id: int | None, *, session_factory=None) -> LLM
         )
 
 
+def describe_chain(db: Session, user_id: int) -> dict[str, Any]:
+    """The provider chain generation will actually use, UI-safe.
+
+    Names/labels/sources/timeouts only -- never keys. Mirrors
+    build_provider_for_user's precedence so the account page can
+    state the fallback order honestly ("Muse gateway first, then
+    Gemini if it cannot answer") instead of implying one provider.
+    """
+    from backend import provider_resilience
+
+    row = get_setting(db, user_id)
+    selection = row.provider if row and row.provider in PROVIDERS else "env"
+
+    def entry(name: str, source: str) -> dict[str, Any]:
+        return {
+            "provider": name,
+            "label": PROVIDER_LABELS[name],
+            "source": source,  # gateway | saved_key | env_key | none
+            "timeout_s": (None if name == "muse" else
+                          provider_resilience.provider_timeout(name)[1]),
+            "cooldown_remaining_s": int(
+                provider_resilience.cooldown_remaining(name)) or None,
+        }
+
+    def env_chain(first: str | None) -> list[dict[str, Any]]:
+        chain = [entry("muse", "gateway")] if first == "muse" else []
+        names = [n for n in KEY_PROVIDERS if env_key(n)]
+        if first in KEY_PROVIDERS:
+            names = ([first] if first in names else []) + [
+                n for n in names if n != first]
+        return chain + [entry(n, "env_key") for n in names]
+
+    if selection == "muse":
+        chain = env_chain("muse")
+    elif selection in KEY_PROVIDERS:
+        if row and row.api_key_encrypted and row.api_key_provider == selection:
+            chain = [entry(selection, "saved_key")]
+        elif env_key(selection):
+            chain = [entry(selection, "env_key")]
+        else:
+            chain = [entry(selection, "none")]
+    else:
+        env_provider = (settings.ai_provider or "").lower().strip()
+        # Invalid AI_PROVIDER: build_env_provider raises, so no chain
+        # is ready -- say so instead of listing stray env keys.
+        chain = (env_chain(env_provider) if env_provider in PROVIDERS
+                 else [])
+    configured = bool(chain) and chain[0]["source"] != "none"
+    if not configured:
+        note = ("No AI provider is ready yet. Save your own key below, "
+                "or choose the Muse gateway.")
+    elif len(chain) > 1:
+        note = ("If " + chain[0]["label"] + " cannot answer (quota, "
+                "rate limit, timeout, or an unusable reply), the next "
+                "provider in this list is tried automatically. A "
+                "rejected key is reported instead of falling through.")
+    else:
+        note = ("Only " + chain[0]["label"] + " will be tried. If it "
+                "cannot answer, generation stops with the reason.")
+    return {
+        "selection": selection,
+        "configured": configured,
+        "chain": chain,
+        "fallback": len(chain) > 1,
+        "chain_budget_s": provider_resilience.chain_budget_s(),
+        "note": note,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Test connection: a real, lightweight, no-generation provider check.
 # Only the status class is reported; upstream bodies are never surfaced.
@@ -293,17 +362,25 @@ def test_provider_connection(provider: str, api_key: str | None) -> dict[str, An
             "provider": provider,
             "detail": f"No key to test for {label}. Paste a key or save one first.",
         }
+    from backend import provider_resilience
+
     url, headers = _test_request(provider, api_key)
     started = time.monotonic()
+    connect_s, _read_s = provider_resilience.provider_timeout(provider)
     try:
-        resp = requests.get(url, headers=headers, timeout=10)
+        # Lightweight models check: cap the read wait at 10s even if
+        # generation timeouts are tuned longer.
+        resp = requests.get(url, headers=headers,
+                            timeout=(connect_s, 10.0))
     except requests.Timeout:
         logger.info("ai-settings test provider=%s result=timeout", provider)
-        return {"ok": False, "provider": provider,
+        return {"ok": False, "provider": provider, "kind": "timeout",
+                "retryable": True,
                 "detail": f"{label} did not answer in time. Try again in a moment."}
     except requests.RequestException:
         logger.info("ai-settings test provider=%s result=connection_error", provider)
-        return {"ok": False, "provider": provider,
+        return {"ok": False, "provider": provider, "kind": "connection",
+                "retryable": True,
                 "detail": f"Could not reach {label}. Check the connection and try again."}
     latency_ms = int((time.monotonic() - started) * 1000)
     logger.info("ai-settings test provider=%s status=%s", provider, resp.status_code)
@@ -318,7 +395,12 @@ def test_provider_connection(provider: str, api_key: str | None) -> dict[str, An
         detail = f"{label} returned a server error ({resp.status_code}). Try again later."
     else:
         detail = f"{label} answered with status {resp.status_code}; the key was not accepted."
-    return {"ok": False, "provider": provider, "latency_ms": latency_ms, "detail": detail}
+    classified = provider_resilience.classify_http(
+        provider, resp.status_code, None, getattr(resp, "headers", None))
+    return {"ok": False, "provider": provider, "latency_ms": latency_ms,
+            "detail": detail, "kind": classified.kind,
+            "retryable": classified.retryable,
+            "retry_after_s": classified.retry_after_s}
 
 
 def resolve_test_target(

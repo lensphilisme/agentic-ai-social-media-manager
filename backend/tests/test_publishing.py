@@ -127,9 +127,20 @@ class PublishingTests(unittest.TestCase):
 
     def test_graph_error_is_failed_not_published(self):
         post = self.post()
-        self.client.post_to_facebook.return_value = {"ok": False, "error": {"code": 190}}
+        self.client.post_to_facebook.return_value = {"ok": False, "error": {"code": 368}}
         self.assertFalse(publishing.publish_prepared_post(post.id)["ok"])
         self.assertEqual(self.stored(post).post_status, "failed")
+        self.assertIsNone(self.stored(post).platform_post_id)
+
+    def test_graph_credential_error_requeues_for_reconnect(self):
+        # Wave 83: code 190 = token rejected mid-publish. The post
+        # was definitively not accepted, so it waits queued for the
+        # Page reconnect instead of dying as terminal "failed".
+        post = self.post()
+        self.client.post_to_facebook.return_value = {"ok": False, "error": {"code": 190}}
+        result = publishing.publish_prepared_post(post.id)
+        self.assertTrue(result["skipped"])
+        self.assertEqual(self.stored(post).post_status, "queued")
         self.assertIsNone(self.stored(post).platform_post_id)
 
     def test_network_ambiguity_is_not_automatically_retried(self):

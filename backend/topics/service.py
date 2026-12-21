@@ -10,6 +10,21 @@ from backend.models.topic import Topic
 from backend.topics.bundler import TopicBundle, build_bundle
 
 
+def _parse_used_at(raw) -> datetime | None:
+    """Stored headline-cache timestamp as aware UTC, else None.
+
+    Writers store ``...Z``; a legacy/manual row can carry a naive ISO
+    string, which crashed pruning when compared with the aware
+    cutoff (wave 109). Naive reads as UTC, like every other bound
+    parser in the codebase."""
+    try:
+        parsed = datetime.fromisoformat(str(raw or "").replace("Z", "+00:00"))
+    except Exception:
+        return None
+    return (parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None
+            else parsed)
+
+
 @dataclass(frozen=True)
 class ClaimedTopicBundle:
     bundle_text: str
@@ -102,41 +117,47 @@ def claim_next_topic(*, db: Session, agent_id: int) -> Topic | None:
     We mark it as 'claimed' so the scheduler/agents don't repeat it while generation happens.
 
     Callers should mark it as 'used' after a post is successfully created/scheduled/published.
+
+    Wave 92 soak: under real concurrency the conditional update loses
+    for every worker but one, and the losers returned None ("no
+    topics") while plenty of new topics remained — agents stalled
+    exactly when several ran at once. Losing a race now re-selects
+    the next topic (bounded attempts) instead of giving up.
     """
     recover_expired_topic_claims(db=db, agent_id=agent_id)
-    q = db.query(Topic).filter(Topic.agent_id == agent_id)
-
-    row = (
-        q.filter(Topic.status == "new")
-        .order_by(Topic.published_at.desc().nullslast(), Topic.id.asc())
-        .with_for_update(skip_locked=True)
-        .first()
-    )
-
-    # Fallback: recycle older used topics so agents don't stall when an RSS feed is quiet.
-    # We avoid reusing recent items by applying a simple cooldown window.
-    if not row:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+    for _attempt in range(10):
+        q = db.query(Topic).filter(Topic.agent_id == agent_id)
         row = (
-            q.filter(Topic.status.in_(["used", "skipped"]))
-            .filter((Topic.published_at.is_(None)) | (Topic.published_at < cutoff))
-            .order_by(Topic.published_at.asc().nullsfirst(), Topic.id.asc())
+            q.filter(Topic.status == "new")
+            .order_by(Topic.published_at.desc().nullslast(), Topic.id.asc())
             .with_for_update(skip_locked=True)
             .first()
         )
-    if not row:
-        return None
-    original_status = row.status
-    claimed_at = datetime.now(timezone.utc)
-    won = db.query(Topic).filter(Topic.id == row.id, Topic.status == original_status).update(
-        {Topic.status: "claimed", Topic.claimed_at: claimed_at}, synchronize_session=False
-    )
-    db.commit()
-    if not won:
-        return None
-    db.refresh(row)
-    _remember_claim(db, row)
-    return row
+        # Fallback: recycle older used topics so agents don't stall when an RSS feed is quiet.
+        # We avoid reusing recent items by applying a simple cooldown window.
+        if not row:
+            cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+            row = (
+                q.filter(Topic.status.in_(["used", "skipped"]))
+                .filter((Topic.published_at.is_(None)) | (Topic.published_at < cutoff))
+                .order_by(Topic.published_at.asc().nullsfirst(), Topic.id.asc())
+                .with_for_update(skip_locked=True)
+                .first()
+            )
+        if not row:
+            return None
+        original_status = row.status
+        claimed_at = datetime.now(timezone.utc)
+        won = db.query(Topic).filter(Topic.id == row.id, Topic.status == original_status).update(
+            {Topic.status: "claimed", Topic.claimed_at: claimed_at}, synchronize_session=False
+        )
+        db.commit()
+        if not won:
+            continue  # another worker took it; try the next one
+        db.refresh(row)
+        _remember_claim(db, row)
+        return row
+    return None
 
 
 def claim_topic_batch(
@@ -150,27 +171,44 @@ def claim_topic_batch(
     before drafting a post.
 
     This uses row-level locks (skip_locked) to avoid collisions when multiple workers run.
+
+    Wave 92: rows lost to a concurrent claimer are refilled from the
+    next-newest topics instead of silently returning a short/empty
+    batch while new topics remain.
     """
     recover_expired_topic_claims(db=db, agent_id=agent_id)
-    q = db.query(Topic).filter(Topic.agent_id == agent_id)
-    rows = (
-        q.filter(Topic.status == "new")
-        .order_by(Topic.published_at.desc().nullslast(), Topic.id.asc())
-        .with_for_update(skip_locked=True)
-        .limit(max(1, min(int(limit or 20), 60)))
-        .all()
-    )
-    if not rows:
-        return []
-    claimed_at = datetime.now(timezone.utc)
-    won_rows = []
-    for row in rows:
-        won = db.query(Topic).filter(Topic.id == row.id, Topic.status == "new").update(
-            {Topic.status: "claimed", Topic.claimed_at: claimed_at}, synchronize_session=False
+    want = max(1, min(int(limit or 20), 60))
+    won_rows: list[Topic] = []
+    seen_ids: set[int] = set()
+    for _round in range(10):
+        if len(won_rows) >= want:
+            break
+        rows = (
+            db.query(Topic)
+            .filter(Topic.agent_id == agent_id, Topic.status == "new")
+            .order_by(Topic.published_at.desc().nullslast(), Topic.id.asc())
+            .with_for_update(skip_locked=True)
+            .limit(want - len(won_rows))
+            .all()
         )
-        if won:
-            won_rows.append(row)
-    db.commit()
+        rows = [r for r in rows if r.id not in seen_ids]
+        if not rows:
+            break
+        claimed_at = datetime.now(timezone.utc)
+        progressed = False
+        for row in rows:
+            seen_ids.add(row.id)
+            won = db.query(Topic).filter(Topic.id == row.id, Topic.status == "new").update(
+                {Topic.status: "claimed", Topic.claimed_at: claimed_at}, synchronize_session=False
+            )
+            if won:
+                won_rows.append(row)
+                progressed = True
+        db.commit()
+        if not progressed:
+            # Every candidate was taken concurrently; the next round
+            # re-selects past them (they are no longer status=new).
+            continue
     for row in won_rows:
         db.refresh(row)
         _remember_claim(db, row)
@@ -245,11 +283,7 @@ def mark_topics_used(*, db: Session, topic_ids: list[int]) -> int:
                 continue
             if tid <= 0 or tid in seen:
                 continue
-            used_at_raw = str(item.get("used_at") or "")
-            try:
-                used_at = datetime.fromisoformat(used_at_raw.replace("Z", "+00:00"))
-            except Exception:
-                used_at = None
+            used_at = _parse_used_at(item.get("used_at"))
             if used_at and used_at < cutoff:
                 continue
             seen.add(tid)
@@ -324,11 +358,7 @@ def claim_and_bundle_latest(
                 for item in cache:
                     if not isinstance(item, dict):
                         continue
-                    used_at_raw = str(item.get("used_at") or "")
-                    try:
-                        used_at = datetime.fromisoformat(used_at_raw.replace("Z", "+00:00"))
-                    except Exception:
-                        used_at = None
+                    used_at = _parse_used_at(item.get("used_at"))
                     if used_at and used_at < cutoff:
                         continue
                     pruned.append(item)

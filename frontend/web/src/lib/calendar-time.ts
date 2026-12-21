@@ -46,12 +46,12 @@ export function monthDates(date: string): string[] {
   return Array.from({ length: 42 }, (_, i) => addDays(start, i));
 }
 
-export function dateLabel(date: string, style: "day" | "month" | "full" = "day"): string {
+export function dateLabel(date: string, style: "day" | "month" | "full" = "day", locale?: string): string {
   const options: Intl.DateTimeFormatOptions =
     style === "month" ? { month: "long", year: "numeric" }
     : style === "full" ? { weekday: "long", month: "long", day: "numeric" }
     : { weekday: "short", month: "short", day: "numeric" };
-  return new Intl.DateTimeFormat(undefined, { ...options, timeZone: "UTC" }).format(toUtcDate(date));
+  return new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" }).format(toUtcDate(date));
 }
 
 export function dayNumber(date: string): number {

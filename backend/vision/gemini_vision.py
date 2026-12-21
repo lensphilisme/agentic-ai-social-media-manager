@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from backend import provider_resilience
 from backend.security.http import safe_get
 
 
@@ -115,9 +116,9 @@ class GeminiVisionClient:
         try:
             data = resp.json()
         except ValueError:
-            raise RuntimeError(f"Gemini non-JSON response: {resp.status_code} {resp.text[:2000]}")
+            raise provider_resilience.response_error("gemini", resp.status_code, None, getattr(resp, "headers", None)) from None
         if resp.status_code >= 400:
-            raise RuntimeError(f"Gemini error: {resp.status_code} {data}")
+            raise provider_resilience.classify_http("gemini", resp.status_code, data, getattr(resp, "headers", None))
 
         for cand in (data.get("candidates") or []):
             content = cand.get("content") or {}

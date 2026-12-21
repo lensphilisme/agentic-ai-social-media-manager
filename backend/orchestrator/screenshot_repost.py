@@ -195,7 +195,7 @@ def build_repost_text(caption: str, credit_line: str) -> str:
     return f"{caption.strip()}\n\n{credit_line.strip()}"
 
 
-def judge_repost_caption(full_text: str, *, guardrails: dict | None = None, topic: str | None = None) -> dict:
+def judge_repost_caption(full_text: str, *, guardrails: dict | None = None, topic: str | None = None, language: str | None = None) -> dict:
     """Judge-score a screenshot-repost draft (caption + credit line).
 
     Same deterministic judge as every AI draft (hook, AI tells,
@@ -207,6 +207,7 @@ def judge_repost_caption(full_text: str, *, guardrails: dict | None = None, topi
         guardrails=guardrails or {},
         topic=topic,
         require_credit=True,
+        language=language,
     )
 
 

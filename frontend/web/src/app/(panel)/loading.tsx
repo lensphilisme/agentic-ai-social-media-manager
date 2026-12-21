@@ -1,1 +1,6 @@
-export default function Loading(){return <div role="status" aria-live="polite" className="space-y-5" aria-busy="true"><p className="text-sm font-medium text-foreground/75">Loading your workspace…</p><div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{[1,2,3].map(n=><div key={n} className="skeleton h-28 rounded-2xl bg-surface-2"/>)}</div><div className="skeleton h-40 rounded-2xl bg-surface"/></div>}
+import { PageSkeleton } from "@/components/Skeleton";
+
+/** Wave 21: shared skeleton shape (per-route files override label). */
+export default function Loading() {
+  return <PageSkeleton label="Loading your workspace…" />;
+}

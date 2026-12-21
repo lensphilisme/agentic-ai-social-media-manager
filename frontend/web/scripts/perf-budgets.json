@@ -1,0 +1,23 @@
+{
+  "$comment": "Wave 41 budgets, calibrated 2026-12-20 from a local production build (total JS 708838 gz, heaviest route /(panel)/scheduler 51003 gz) with ~13-22% headroom. Raising any number is a deliberate edit with the reason in the commit/PR; scripts/perf-budget.mjs never auto-raises. Route sync gzip is the client-reference-manifest upper bound (see docs/PERFORMANCE.md), not a network measurement. Fonts are server-side template fonts (satori), never precached.",
+  "public": {
+    "precacheBytes": 163840,
+    "largestIconBytes": 163840,
+    "serviceWorkerBytes": 12288,
+    "offlinePageBytes": 6144,
+    "manifestBytes": 6144,
+    "fontsBytes": 8388608
+  },
+  "build": {
+    "totalJsGzipBytes": 870400,
+    "totalJsRawBytes": 2883584,
+    "totalCssGzipBytes": 20480,
+    "largestChunkGzipBytes": 90112
+  },
+  "routes": {
+    "defaultSyncGzipBytes": 53248,
+    "overrides": {
+      "/(panel)/scheduler": 59392
+    }
+  }
+}

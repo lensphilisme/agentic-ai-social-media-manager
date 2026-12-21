@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { HelpButton } from "./HelpTip";
 
 /**
  * One consistent empty state for the whole panel (Phase 4, item 22):
@@ -28,37 +29,55 @@ export function EmptyState({
   message,
   ctaHref,
   ctaLabel,
+  ctaOnClick,
   compact = false,
+  helpTopic,
 }: {
   icon?: keyof typeof ICONS;
   title: string;
   message?: string;
   ctaHref?: string;
   ctaLabel?: string;
+  /** Wave 56: in-place next action (clear a filter) instead of a link. */
+  ctaOnClick?: () => void;
   compact?: boolean;
+  /** Wave 23: Help Center topic id — adds a Get help button. */
+  helpTopic?: string;
 }) {
   return (
     <div
       className={
         compact
-          ? "flex flex-col items-center gap-2 px-4 py-8 text-center"
-          : "flex flex-col items-center gap-2 rounded-2xl border border-dashed border-stroke-2 bg-white/[0.03] px-6 py-10 text-center"
+          ? "flex flex-col items-center gap-1.5 px-4 py-8 text-center"
+          : // Wave 42: bg-surface token, not bg-white/[0.03] — the
+            // hardcoded white tint vanished on the light theme and
+            // glowed on dark; the token is parity-correct in both.
+            "flex flex-col items-center gap-1.5 rounded-2xl border border-dashed border-stroke-2 bg-surface px-6 py-10 text-center"
       }
     >
       <span
         aria-hidden="true"
-        className="flex h-11 w-11 items-center justify-center rounded-full border border-stroke bg-surface text-success"
+        className="mb-1 flex h-11 w-11 items-center justify-center rounded-full border border-stroke bg-inset text-success"
       >
         <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
           {ICONS[icon] ?? ICONS.inbox}
         </svg>
       </span>
-      <p className="font-medium text-foreground/85">{title}</p>
-      {message ? <p className="max-w-md text-sm text-muted">{message}</p> : null}
-      {ctaHref && ctaLabel ? (
-        <Link href={ctaHref} className="action action-primary mt-2">
-          {ctaLabel}
-        </Link>
+      <p className="text-[15px] font-semibold tracking-tight text-foreground">{title}</p>
+      {message ? <p className="max-w-md text-sm leading-relaxed text-muted">{message}</p> : null}
+      {(ctaHref && ctaLabel) || (ctaOnClick && ctaLabel) || helpTopic ? (
+        <span className="mt-3 flex flex-wrap justify-center gap-2">
+          {ctaHref && ctaLabel ? (
+            <Link href={ctaHref} className="action action-primary">
+              {ctaLabel}
+            </Link>
+          ) : ctaOnClick && ctaLabel ? (
+            <button type="button" className="action action-primary min-h-11" onClick={ctaOnClick}>
+              {ctaLabel}
+            </button>
+          ) : null}
+          {helpTopic ? <HelpButton topic={helpTopic} /> : null}
+        </span>
       ) : null}
     </div>
   );

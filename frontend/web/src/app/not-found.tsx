@@ -9,7 +9,9 @@ export const metadata: Metadata = {
 
 export default function NotFound() {
   return (
-    <main className="bg-atmosphere relative flex min-h-dvh flex-col items-center justify-center px-4 py-10 text-foreground sm:px-6">
+    <>
+      <a className="skip-link" href="#main-content">Skip to content</a>
+    <main id="main-content" tabIndex={-1} className="bg-atmosphere relative flex min-h-dvh flex-col items-center justify-center px-4 py-10 text-foreground sm:px-6">
       <div className="absolute right-4 top-4">
         <ThemeToggle compact />
       </div>
@@ -61,5 +63,6 @@ export default function NotFound() {
         Still stuck? Check the address for typos, then try again.
       </p>
     </main>
+    </>
   );
 }

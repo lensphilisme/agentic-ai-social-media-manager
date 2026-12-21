@@ -29,6 +29,20 @@ def assert_no_overflow(page, width: int, path: str) -> None:
         raise AssertionError(f"Page overflows at {width}px on {path}: {dimensions}; {offenders}")
 
 
+def tap(locator) -> None:
+    """Click after centring the target in the viewport.
+
+    Playwright's minimal scroll can park a button under the sticky
+    page header / mobile nav / sticky action bar, where the click is
+    intercepted forever (wave 27: "Reopen as draft" under the layout
+    header row). A person scrolls the button into thumb reach first;
+    centring mirrors that without force-clicking through overlays.
+    """
+    locator.scroll_into_view_if_needed()
+    locator.evaluate("el => el.scrollIntoView({block: 'center'})")
+    locator.click()
+
+
 def visit(page, base: str, path: str, heading: str | None = None) -> None:
     response = page.goto(base + path, wait_until="load")
     assert response and response.ok, f"{path} returned HTTP {response.status if response else 'unavailable'}"
@@ -75,7 +89,7 @@ def responsive(browser, base: str, state: dict) -> None:
                 nav = page.get_by_role("navigation", name="Mobile navigation")
                 expect(nav).to_be_visible()
                 expect(page.get_by_role("navigation", name="Main navigation")).not_to_be_visible()
-                for label in ("Dashboard", "Studio", "Comments", "Scheduler"):
+                for label in ("Dashboard", "Studio", "Comments"):  # Wave 13A bottom bar; Scheduler moved to Create sheet
                     size = nav.get_by_role("link", name=label).bounding_box()
                     assert size and size["height"] >= 44 and size["width"] >= 44, f"Small touch target: {label} at {width}px"
                 more = nav.get_by_role("button", name="More")
@@ -85,14 +99,18 @@ def responsive(browser, base: str, state: dict) -> None:
                 page.keyboard.press("Enter")
                 drawer = page.get_by_role("dialog", name="Navigate")
                 expect(drawer).to_be_visible()
-                expect(drawer.get_by_role("navigation", name="All destinations").get_by_role("link")).to_have_count(len(DESTINATIONS))
+                # Drawer lists every destination (25 since later waves), not only
+                # the 12 this smoke suite visits.
+                assert drawer.get_by_role("navigation", name="All destinations").get_by_role("link").count() >= len(DESTINATIONS)
                 seconds = drawer.evaluate("el => parseFloat(getComputedStyle(el).animationDuration)")
                 assert seconds <= 0.001, f"Reduced motion duration exceeds one millisecond: {seconds}"
                 page.keyboard.press("Escape")
                 expect(drawer).not_to_be_visible()
                 expect(more).to_be_focused()
                 more.click()
-                drawer.get_by_role("link", name=re.compile("^Account")).click()
+                account_link = drawer.get_by_role("link", name=re.compile("^Account")).first
+                account_link.scroll_into_view_if_needed()
+                account_link.click()
                 page.wait_for_url("**/account")
                 expect(drawer).not_to_be_visible()
             else:
@@ -130,8 +148,10 @@ def workflow(browser, base: str, state: dict) -> None:
         expect(editor.get_by_text("Slide 2 of 2")).to_be_visible()
         caption = editor.get_by_label("Caption")
         caption.fill("")
-        page.once("dialog", lambda dialog: dialog.dismiss())
         page.get_by_role("navigation", name="Mobile navigation").get_by_role("link", name="Dashboard").click()
+        # Wave 17 replaced window.confirm with an in-app dialog.
+        page.get_by_role("dialog", name="Leave this page with unsaved post changes?").get_by_role(
+            "button", name="Cancel (Esc)").click()
         expect(editor).to_be_visible()
         assert page.url.endswith("/studio#main-content"), "Unsaved draft guard let navigation through"
         caption.fill("Fixture draft edited and saved automatically")
@@ -145,16 +165,25 @@ def workflow(browser, base: str, state: dict) -> None:
         editor.get_by_role("button", name="Save and schedule").click()
         expect(page.get_by_text(re.compile(r"^Post updated\.?$"))).to_be_visible()
         visit(page, base, "/scheduler", "Scheduler")
-        page.get_by_role("button", name="Open post 20").click()
+        # Calendar (wave 3C/26): month/week toggle, paging, back to today.
+        calendar = page.get_by_role("region", name="Content calendar")
+        expect(calendar).to_be_visible()
+        tap(calendar.get_by_role("button", name="Month", exact=True))
+        expect(calendar.get_by_role("button", name="Previous month")).to_be_visible()
+        tap(calendar.get_by_role("button", name="Next month"))
+        tap(calendar.get_by_role("button", name="Today", exact=True))
+        tap(calendar.get_by_role("button", name="Week", exact=True))
+        expect(calendar.get_by_role("button", name="Previous week")).to_be_visible()
+        tap(page.get_by_role("button", name="Open post 20"))
         expect(editor.get_by_label(re.compile("New publishing time", re.I))).to_have_value(scheduled.strftime("%Y-%m-%dT%H:%M"))
-        page.once("dialog", lambda dialog: dialog.accept())
+        editor.get_by_role("button", name="Cancel post").click()
         with page.expect_response(lambda response: response.url.endswith("/api/backend/posts/20") and response.request.method == "PATCH"):
-            editor.get_by_role("button", name="Cancel post").click()
+            page.get_by_role("dialog").get_by_role("button", name="Cancel post").click()
         expect(page.get_by_text(re.compile(r"^Post updated\.?$"))).to_be_visible()
         assert page.request.get(base + "/api/backend/posts/20").json()["post_status"] == "canceled"
-        page.get_by_role("button", name="Canceled", exact=True).click()
-        page.get_by_role("button", name="Open post 20").click()
-        editor.get_by_role("button", name="Reopen as draft").click()
+        tap(page.get_by_role("button", name="Canceled", exact=True))
+        tap(page.get_by_role("button", name="Open post 20"))
+        tap(editor.get_by_role("button", name="Reopen as draft"))
         expect(page.get_by_text(re.compile(r"^Post updated\.?$"))).to_be_visible()
         assert page.request.get(base + "/api/backend/posts/20").json()["post_status"] == "draft"
 
@@ -163,15 +192,22 @@ def workflow(browser, base: str, state: dict) -> None:
         expect(page.get_by_role("button", name="Confirm published")).to_be_disabled()
         page.get_by_label("I checked the Facebook Page").check()
         page.get_by_role("button", name=re.compile("Confirm (not published|unpublished)")).click()
-        expect(page.get_by_text(re.compile(r"^Delivery reconciled\.?$"))).to_be_visible()
+        expect(page.get_by_text(re.compile(r"^Delivery confirmed"))).to_be_visible()
         assert page.request.get(base + "/api/backend/posts/22").json()["post_status"] == "draft"
 
         visit(page, base, "/studio", "Content Studio")
+        # AI generation lives behind the AI Studio tab (Saved is the
+        # default) and runs as a 3-step wizard: Generate -> Review &
+        # media -> Publish & done. Generating auto-advances to Review.
+        page.get_by_role("tab", name="AI Studio").click()
         page.get_by_label("Topic / Prompt").fill("Fixture publishing guide")
-        page.get_by_role("button", name="Generate", exact=True).click()
+        # The wizard step pill is also a "Generate" button; the action
+        # button's whole text is exactly "Generate".
+        tap(page.get_by_role("button", name="Generate", exact=True).filter(has_text=re.compile(r"^Generate$")))
         expect(page.get_by_placeholder("Generate a draft to start editing...")).to_have_value(re.compile("Fixture generation"))
-        page.get_by_role("button", name="Save draft", exact=True).click()
-        expect(page.get_by_text(re.compile("Created post #.*draft"))).to_be_visible()
+        tap(page.get_by_role("button", name="Continue to publish"))
+        tap(page.get_by_role("button", name="Save draft", exact=True))
+        expect(page.get_by_text(re.compile(r"Created post #\d+ \(draft\)"))).to_be_visible()
         jobs = page.request.get(base + "/api/backend/jobs").json()["items"]
         assert jobs[0]["status"] == "succeeded"
 
@@ -186,8 +222,13 @@ def workflow(browser, base: str, state: dict) -> None:
         saved = page.request.get(base + "/api/backend/comments").json()
         assert any(row["id"] == 25 and row["suggested_reply"] == "An edited fixture reply." for row in saved)
         page.get_by_label("I checked the Facebook conversation").check()
-        page.get_by_role("button", name=re.compile("Confirm (not replied|unsent)")).click()
-        expect(page.get_by_text("review · criticism", exact=True)).to_be_visible()
+        tap(page.get_by_role("button", name="Confirm unsent and return to review"))
+        # Status and sentiment are separate pills now (was one
+        # "review · criticism" label), plus a per-card notice.
+        uncertain = page.get_by_role("article").filter(has_text="Fixture uncertain reply needing attention.")
+        expect(uncertain.get_by_text("Reply returned to review.")).to_be_visible()
+        expect(uncertain.get_by_text("review", exact=True)).to_be_visible()
+        expect(uncertain.get_by_text("criticism", exact=True)).to_be_visible()
         assert any(row["id"] == 26 and row["reply_status"] == "review" for row in page.request.get(base + "/api/backend/comments").json())
 
         visit(page, base, "/activity", "Activity")
@@ -205,11 +246,26 @@ def workflow(browser, base: str, state: dict) -> None:
         page.wait_for_url(f"**/activity/jobs/{jobs[0]['id']}")
         expect(page.get_by_role("region", name="Job result").get_by_text(re.compile("Fixture generation"))).to_be_visible()
 
+        # Analytics is tabbed; seeded fixture has 3 measured posts
+        # (likes 4+5+6) for this account only.
+        visit(page, base, "/analytics", "Analytics")
+        expect(page.get_by_text("Best Content Type")).to_be_visible()
+        page.get_by_role("tab", name="Engagement", exact=True).click()
+        expect(page.get_by_text(re.compile(r"Latest 3 measured posts:"))).to_be_visible()
+        expect(page.get_by_text("15 likes")).to_be_visible()
+
         visit(page, base, "/agents/new", "Agent Builder")
         page.get_by_label(re.compile(r"^Agent name$", re.I)).fill("Browser fixture agent")
-        expect(page.get_by_label("Page Connected")).to_have_value("2")
+        # Pages are a multi-select now (first selected = primary); the
+        # fixture Page is pre-selected. Create lives on the Review
+        # step, reachable directly via the skip-to-review fast path.
+        pages_group = page.get_by_role("group", name="Pages this agent feeds")
+        expect(pages_group.get_by_text("Fixture Page 2")).to_be_visible()
+        expect(pages_group.get_by_text(re.compile(r"1 page selected"))).to_be_visible()
+        tap(page.get_by_role("button", name=re.compile(r"^Skip to review")))
+        expect(page.get_by_text("Review & create")).to_be_visible()
         with page.expect_response(lambda response: response.url.endswith("/api/backend/agents") and response.request.method == "POST") as created:
-            page.get_by_role("button", name=re.compile(r"^Create agent$", re.I)).click()
+            tap(page.get_by_role("button", name=re.compile(r"^Create agent$", re.I)))
         assert created.value.ok, f"Agent creation returned HTTP {created.value.status}"
         agent = created.value.json()
         assert agent["status"] == "paused" and agent["page_id"] == 2
@@ -221,11 +277,13 @@ def workflow(browser, base: str, state: dict) -> None:
         assert updated.value.json()["status"] == "paused" and updated.value.json()["name"] == "Updated fixture agent"
 
         visit(page, base, "/account", "Account")
+        # Settings are tabbed; timezone lives on Profile & usage.
+        expect(page.get_by_role("tab", name="Profile & usage")).to_have_attribute("aria-selected", "true")
         page.get_by_label("Account timezone").fill("Europe/London")
-        page.get_by_role("button", name="Save preferences").click()
+        tap(page.get_by_role("button", name="Save preferences"))
         expect(page.get_by_text("Account preferences saved.", exact=True)).to_be_visible()
         assert page.request.get(base + "/api/backend/auth/me").json()["timezone"] == "Europe/London"
-        print("PASS: carousel previews, draft autosave and reload, cross-timezone scheduling, cancellation and reopening, post/reply reconciliation, mock generation and save, alert acknowledgement, CSV scope, paused agent setup and account preferences", flush=True)
+        print("PASS: carousel previews, draft autosave and reload, calendar month/week paging, cross-timezone scheduling, cancellation and reopening, post/reply reconciliation, AI-studio wizard generation and draft save, comments triage, alert acknowledgement, CSV scope, analytics measured totals, agent wizard create/edit and account settings", flush=True)
 
         visit(page, base, "/comments", "Comments")
         pattern = "**/api/backend/comments?*"

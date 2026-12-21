@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 
 export type PacingGroup = {
   label: string;
@@ -17,6 +17,7 @@ export type PacingGroup = {
  * Collapse all cover the whole list at once.
  */
 export function PacingGroups({ groups }: { groups: PacingGroup[] }) {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
 
   if (groups.length === 0) {
@@ -61,7 +62,7 @@ export function PacingGroups({ groups }: { groups: PacingGroup[] }) {
         </span>
       </div>
       <div className="space-y-2">
-        {groups.map((group) => {
+        {groups.map((group, groupIndex) => {
           const isOpen = open.has(group.label);
           const count = group.entries.length;
           return (
@@ -72,8 +73,9 @@ export function PacingGroups({ groups }: { groups: PacingGroup[] }) {
               <button
                 type="button"
                 aria-expanded={isOpen}
+                aria-controls={isOpen ? `pacing-group-${uid}-${groupIndex}` : undefined}
                 onClick={() => toggle(group.label)}
-                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-foreground/75 hover:bg-surface"
+                className="flex min-h-11 w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm text-foreground/75 hover:bg-surface"
               >
                 <span className="min-w-0">
                   <span className="font-medium text-foreground/85">{group.label}</span>
@@ -86,7 +88,7 @@ export function PacingGroups({ groups }: { groups: PacingGroup[] }) {
                 </span>
               </button>
               {isOpen ? (
-                <div className="space-y-1 border-t border-stroke px-3 py-2">
+                <div id={`pacing-group-${uid}-${groupIndex}`} className="space-y-1 border-t border-stroke px-3 py-2">
                   {group.entries.map((entry) => (
                     <div
                       key={entry.key}

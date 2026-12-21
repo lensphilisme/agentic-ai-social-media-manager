@@ -5,7 +5,9 @@ import re
 
 _PARA_SPLIT_RE = re.compile(r"\n\s*\n+")
 _SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
-_HASHTAG_RE = re.compile(r"(?:^|\s)(#[A-Za-z0-9_]{2,64})\b")
+# Unicode hashtags: #Kreyòl / #hábitos are hashtags too (Wave 20 —
+# the ASCII pattern left them in comment replies).
+_HASHTAG_RE = re.compile(r"(?:^|\s)(#[\wÀ-ÿ]{2,64})\b", re.UNICODE)
 
 
 def _norm_para(p: str) -> str:
@@ -15,7 +17,9 @@ def _norm_para(p: str) -> str:
 
 def _sent_tokens(s: str) -> set[str]:
     s = (s or "").lower()
-    s = re.sub(r"[^a-z0-9\s]+", " ", s)
+    # Keep accented letters so ES/HT sentences tokenise as themselves,
+    # not as ASCII fragments that collide with different sentences.
+    s = re.sub(r"[^\w\s]+", " ", s, flags=re.UNICODE)
     s = re.sub(r"\s+", " ", s).strip()
     if not s:
         return set()
@@ -145,22 +149,23 @@ def collapse_redundant_segments(*, hook: str, insight: str, body: str, cta: str)
     c = (cta or "").strip()
 
     # If body already includes hook/insight verbatim (or near-verbatim), drop them.
-    nb = _norm_para(b)
-    if h and _norm_para(h) and _norm_para(h) in nb:
+    # Case-insensitive: models re-case the hook when echoing it in body.
+    nb = _norm_para(b).lower()
+    if h and _norm_para(h) and _norm_para(h).lower() in nb:
         h = ""
-    if i and _norm_para(i) and _norm_para(i) in nb:
+    if i and _norm_para(i) and _norm_para(i).lower() in nb:
         i = ""
 
     # If CTA is already present in body, drop it.
-    if c and _norm_para(c) and _norm_para(c) in nb:
+    if c and _norm_para(c) and _norm_para(c).lower() in nb:
         c = ""
 
     # If hook == insight (or very similar), keep hook and drop insight.
-    if h and i and _norm_para(h) == _norm_para(i):
+    if h and i and _norm_para(h).lower() == _norm_para(i).lower():
         i = ""
 
     # If hook == body entirely (rare), keep body.
-    if h and b and _norm_para(h) == _norm_para(b):
+    if h and b and _norm_para(h).lower() == _norm_para(b).lower():
         h = ""
 
     return h, i, b, c

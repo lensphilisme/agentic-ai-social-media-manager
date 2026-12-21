@@ -73,7 +73,7 @@ export function InstagramRetryButton({
 
 export function InstagramFailedBadge() {
   return (
-    <span className="status-pill border-amber-400/50 bg-amber-400/10 text-warning">
+    <span className="status-pill border-[color-mix(in_srgb,var(--warning)_50%,transparent)] bg-[color-mix(in_srgb,var(--warning)_10%,transparent)] text-warning">
       Instagram failed
     </span>
   );

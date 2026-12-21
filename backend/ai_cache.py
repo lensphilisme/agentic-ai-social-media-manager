@@ -72,7 +72,8 @@ NEVER_CACHE_PURPOSES = frozenset({
 })
 # Params keys that control caching itself, not the generation; they
 # must not change the dedupe/cache identity of a request.
-_CONTROL_KEYS = frozenset({"dedupe", "cacheable", "no_cache", "cache"})
+_CONTROL_KEYS = frozenset({"dedupe", "cacheable", "no_cache", "cache",
+                           "_quota_token", "_quota_kind"})
 
 
 def enabled() -> bool:
@@ -113,7 +114,7 @@ _metrics: dict[str, int] = {
     "skill_prompt_hits": 0, "skill_prompt_misses": 0,
     "generation_hits": 0, "generation_misses": 0, "generation_stores": 0,
     "visual_hits": 0, "visual_misses": 0, "visual_stores": 0,
-    "gateway_dedupe_hits": 0,
+    "gateway_dedupe_hits": 0, "gateway_dedupe_misses": 0,
     "calls_saved": 0, "est_tokens_saved": 0,
 }
 
@@ -133,15 +134,45 @@ def record_saving(*, prompt_chars: int, kind: str) -> None:
                 kind, est)
 
 
+def _hit_rate(hits: int, misses: int) -> dict[str, Any]:
+    lookups = hits + misses
+    return {
+        "hits": hits, "misses": misses, "lookups": lookups,
+        # None, not 0.0, with no lookups: "no data yet" must not
+        # render as a 0% hit rate in the UI.
+        "hit_rate": round(hits / lookups, 4) if lookups else None,
+    }
+
+
 def metrics_snapshot(db=None) -> dict[str, Any]:
     """Counters for this process + durable DB totals when a session
-    is given. Never raises (health endpoints call this)."""
+    is given. Never raises (health endpoints call this).
+
+    Wave 36: ``hit_rates`` per cache (this process; a lookup is only
+    counted when the cache was enabled and the purpose cacheable, so
+    the rate is over real lookups, not all generations) and DB
+    entries_with_hits / expired_entries so the UI can show whether
+    stored entries ever pay off and how much is dead weight.
+    """
     with _metrics_lock:
         snap: dict[str, Any] = dict(_metrics)
     snap["enabled"] = enabled()
+    snap["hit_rates"] = {
+        "skill_prompt": _hit_rate(snap.get("skill_prompt_hits", 0),
+                                  snap.get("skill_prompt_misses", 0)),
+        "generation": _hit_rate(snap.get("generation_hits", 0),
+                                snap.get("generation_misses", 0)),
+        "visual": _hit_rate(snap.get("visual_hits", 0),
+                            snap.get("visual_misses", 0)),
+        "gateway_dedupe": _hit_rate(snap.get("gateway_dedupe_hits", 0),
+                                    snap.get("gateway_dedupe_misses", 0)),
+    }
+    _total_hits = sum(v["hits"] for v in snap["hit_rates"].values())
+    _total_misses = sum(v["misses"] for v in snap["hit_rates"].values())
+    snap["hit_rates"]["overall"] = _hit_rate(_total_hits, _total_misses)
     if db is not None:
         try:
-            from sqlalchemy import func
+            from sqlalchemy import case, func
 
             from backend.models.ai_cache import AiCacheEntry
 
@@ -152,6 +183,12 @@ def metrics_snapshot(db=None) -> dict[str, Any]:
                     func.coalesce(func.sum(AiCacheEntry.hit_count), 0),
                     func.coalesce(func.sum(
                         AiCacheEntry.hit_count * AiCacheEntry.prompt_chars), 0),
+                    func.coalesce(func.sum(case(
+                        (AiCacheEntry.hit_count > 0, 1), else_=0)), 0),
+                    func.coalesce(func.sum(case(
+                        ((AiCacheEntry.expires_at.isnot(None))
+                         & (AiCacheEntry.expires_at <= _now()), 1),
+                        else_=0)), 0),
                 )
                 .group_by(AiCacheEntry.namespace)
                 .all()
@@ -161,8 +198,15 @@ def metrics_snapshot(db=None) -> dict[str, Any]:
                     "entries": int(entries or 0),
                     "hits": int(hits or 0),
                     "est_tokens_saved": int(chars or 0) // 4,
+                    "entries_with_hits": int(with_hits or 0),
+                    "expired_entries": int(expired or 0),
+                    # Share of stored entries that ever paid off;
+                    # None when nothing is stored.
+                    "entry_hit_share": (
+                        round(int(with_hits or 0) / int(entries), 4)
+                        if entries else None),
                 }
-                for ns, entries, hits, chars in rows
+                for ns, entries, hits, chars, with_hits, expired in rows
             }
         except Exception:  # noqa: BLE001 - metrics must never break health
             logger.debug("ai_cache metrics db read failed", exc_info=True)
@@ -362,9 +406,17 @@ def _get_entry(db, cache_key: str):
 
 
 def _record_hit(db, row, *, kind: str) -> None:
+    # Wave 101: atomic increment. Read-modify-write lost most
+    # increments under concurrent hits (probe: 16 hits -> 6),
+    # understating the durable savings accounting.
+    from backend.models.ai_cache import AiCacheEntry
+
     try:
-        row.hit_count = int(row.hit_count or 0) + 1
-        row.last_hit_at = _now()
+        db.query(AiCacheEntry).filter(
+            AiCacheEntry.id == row.id).update(
+            {AiCacheEntry.hit_count: AiCacheEntry.hit_count + 1,
+             AiCacheEntry.last_hit_at: _now()},
+            synchronize_session=False)
         db.commit()
     except Exception:  # noqa: BLE001 - accounting must not fail a hit
         db.rollback()
@@ -480,6 +532,26 @@ def _put(db, *, cache_key: str, namespace: str,
          value_json: dict | None, media_url: str | None,
          skill_hash_value: str | None, prompt_chars: int,
          ttl_s: int, counter: str) -> bool:
+    from backend.models.ai_cache import AiCacheEntry
+
+    # Wave 101: two concurrent puts of one key both miss the lookup;
+    # the loser's insert hits the unique key and used to drop its
+    # (possibly newer) value silently. Retry once: the second pass
+    # finds the winner's row and updates it.
+    for attempt in (1, 2):
+        if _put_once(db, cache_key=cache_key, namespace=namespace,
+                     value_json=value_json, media_url=media_url,
+                     skill_hash_value=skill_hash_value,
+                     prompt_chars=prompt_chars, ttl_s=ttl_s,
+                     counter=counter):
+            return True
+    return False
+
+
+def _put_once(db, *, cache_key: str, namespace: str,
+              value_json: dict | None, media_url: str | None,
+              skill_hash_value: str | None, prompt_chars: int,
+              ttl_s: int, counter: str) -> bool:
     from backend.models.ai_cache import AiCacheEntry
 
     try:

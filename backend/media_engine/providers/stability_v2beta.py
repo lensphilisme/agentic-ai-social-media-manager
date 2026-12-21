@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 import time
 
 import requests
+from backend import provider_resilience
 from backend.security.http import safe_get
 
 
@@ -222,8 +223,8 @@ class StabilityV2BetaProvider:
         try:
             j = resp.json()
         except ValueError:
-            raise RuntimeError(f"Stability error: {resp.status_code} {resp.text[:2000]}")
-        raise RuntimeError(f"Stability error: {resp.status_code} {j}")
+            raise provider_resilience.response_error("stability", resp.status_code, None, getattr(resp, "headers", None)) from None
+        raise provider_resilience.classify_http("stability", resp.status_code, j, getattr(resp, "headers", None))
 
     def remove_background(
         self,
@@ -249,8 +250,8 @@ class StabilityV2BetaProvider:
         try:
             j = resp.json()
         except ValueError:
-            raise RuntimeError(f"Stability remove-background error: {resp.status_code} {resp.text[:2000]}")
-        raise RuntimeError(f"Stability remove-background error: {resp.status_code} {j}")
+            raise provider_resilience.response_error("stability", resp.status_code, None, getattr(resp, "headers", None)) from None
+        raise provider_resilience.classify_http("stability", resp.status_code, j, getattr(resp, "headers", None))
 
     def replace_background_and_relight_start(
         self,
@@ -317,9 +318,9 @@ class StabilityV2BetaProvider:
         try:
             j = resp.json()
         except ValueError:
-            raise RuntimeError(f"Stability replace-background-and-relight non-JSON response: {resp.status_code} {resp.text[:2000]}")
+            raise provider_resilience.response_error("stability", resp.status_code, None, getattr(resp, "headers", None)) from None
         if resp.status_code >= 400:
-            raise RuntimeError(f"Stability replace-background-and-relight start error: {resp.status_code} {j}")
+            raise provider_resilience.classify_http("stability", resp.status_code, j, getattr(resp, "headers", None))
 
         # Common shape: { id: "..." }
         job_id = str(j.get("id") or j.get("result_id") or j.get("request_id") or "").strip()
@@ -408,9 +409,9 @@ class StabilityV2BetaProvider:
             try:
                 j = resp.json()
             except ValueError:
-                last_err = RuntimeError(f"Async result error: {resp.status_code} {resp.text[:2000]}")
+                last_err = provider_resilience.response_error("stability", resp.status_code, None, getattr(resp, "headers", None))
                 continue
-            last_err = RuntimeError(f"Async result error: {resp.status_code} {j}")
+            last_err = provider_resilience.classify_http("stability", resp.status_code, j, getattr(resp, "headers", None))
 
         if last_err:
             raise last_err

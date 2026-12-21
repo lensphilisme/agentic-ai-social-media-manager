@@ -31,6 +31,10 @@ _STOPWORDS = {
     "about", "with", "from", "that", "this", "these", "those", "when",
     "where", "which", "their", "there", "into", "over", "under", "your",
     "you", "the", "and", "for", "how", "why", "what", "best", "ways",
+    # ES / HT function words (Wave 20).
+    "para", "con", "los", "las", "una", "que", "por", "como", "más",
+    "muy", "sin", "sobre", "entre", "pou", "ak", "nan", "yon", "epi",
+    "men", "ki", "se", "pa", "chak", "tout", "lè", "sa", "yo", "nou",
 }
 
 
@@ -48,9 +52,12 @@ def validate_cover_hook(hook: str) -> int:
 
 def _topic_words(topic: str, max_words: int = 2) -> str:
     """First ``max_words`` content words of ``topic`` (lowercased)."""
+    # Unicode letters: "hábitos" stays whole (ASCII regex produced
+    # the cover hook "3 h bitos tips that save you money" — Wave 20).
     words = [
-        w for w in re.findall(r"[A-Za-z][A-Za-z\-]*", topic or "")
-        if w.lower() not in _STOPWORDS
+        w for w in re.findall(r"[^\W\d_][^\W\d_\-]*", topic or "",
+                              re.UNICODE)
+        if w.lower() not in _STOPWORDS and len(w) > 1
     ]
     if not words:
         raise ValueError(f"Topic {topic!r} has no usable words for a cover hook")
@@ -113,7 +120,30 @@ HOOK_FORMULAS: dict[str, dict] = {
 }
 
 
-def build_cover_hook(formula: str, topic: str, *, n: int = 7, **kwargs) -> str:
+# Wave 20: ES/HT cover formulas. An ES/HT carousel used to open with
+# an English formula hook over Spanish/Creole slides.
+_HOOK_I18N = {
+    "es": {
+        "numbered": "{n} consejos de {topic} que sí funcionan",
+        "contrarian": "Por qué {topic} frena tu crecimiento",
+        "question": "¿Por qué algunos logran más con {topic}?",
+        "save_promise": "Guarda esto: {n} consejos de {topic}",
+        "stop_doing": "Deja de cometer estos errores de {topic}",
+        "numbered_pain": "{n} errores de {topic} (el {k} duele)",
+    },
+    "ht": {
+        "numbered": "{n} konsèy {topic} ki mache tout bon",
+        "contrarian": "Poukisa {topic} ap ralanti pwogrè ou",
+        "question": "Poukisa kèk moun reyisi plis ak {topic}?",
+        "save_promise": "Sove sa: {n} konsèy {topic} pou w kenbe",
+        "stop_doing": "Sispann fè erè {topic} sa yo jodi a",
+        "numbered_pain": "{n} erè {topic} (nimewo {k} ap fè mal)",
+    },
+}
+
+
+def build_cover_hook(formula: str, topic: str, *, n: int = 7,
+                     language: str = "en", **kwargs) -> str:
     """Build a cover hook with the named formula (validated to 5-10 words).
 
     ``formula`` is a key of :data:`HOOK_FORMULAS` (``numbered``,
@@ -121,6 +151,12 @@ def build_cover_hook(formula: str, topic: str, *, n: int = 7, **kwargs) -> str:
     ``numbered_pain``). Unknown formula raises ValueError.
     """
     entry = HOOK_FORMULAS.get((formula or "").strip().lower())
+    lang = str(language or "en").strip().lower().split("-")[0]
+    if entry is not None and lang in _HOOK_I18N:
+        template = _HOOK_I18N[lang][(formula or "").strip().lower()]
+        hook = template.format(
+            n=int(n), k=min(4, int(n)), topic=_topic_words(topic))
+        return _finish(hook)
     if entry is None:
         raise ValueError(
             f"Unknown cover-hook formula {formula!r}; "

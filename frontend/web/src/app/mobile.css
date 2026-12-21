@@ -1,0 +1,245 @@
+/* Wave 26 mobile UX deep layer. Imported AFTER globals.css in the root
+   layout so these rules win at equal specificity without editing the
+   shared sheet other waves are actively touching. Everything here is
+   <=767px except the custom-property defaults, so desktop is untouched.
+
+   Audit findings this layer fixes (2026-12-20, 390px):
+   - viewport had no viewport-fit=cover, so every env(safe-area-inset-*)
+     in the app resolved to 0 on notched phones (fixed in layout.tsx).
+   - Tap targets were >=44px tall but not wide: icon/help buttons
+     rendered 24px wide (HelpTip h-6 w-6).
+   - Every dialog except the mobile drawer (search, help, confirm)
+     opened as a centred modal — top of screen, out of thumb reach,
+     and the on-screen keyboard covered its actions.
+   - No keyboard avoidance: the fixed bottom nav and sticky bars sat
+     under/behind the software keyboard; focused fields could hide.
+   - No swipe affordances anywhere; tables already became cards but
+     the first cell (the row's identity) had no emphasis. */
+
+:root {
+  /* Set live by components/KeyboardInset.tsx from visualViewport. */
+  --keyboard-inset: 0px;
+}
+
+@media (max-width: 767px) {
+  html {
+    /* Pull-to-refresh / rubber-banding must not chain into the page
+       behind a sheet or fight horizontal tab scrollers. */
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    /* Kill the double-tap-zoom delay on controls without disabling
+       pinch zoom (accessibility): manipulation = pan + pinch only. */
+    touch-action: manipulation;
+  }
+
+  /* --- Tap targets: 44px in BOTH dimensions (WCAG 2.5.8 / Apple HIG).
+     Height was already enforced in globals.css; width was not. Inline
+     prose links (a.underline) keep their padded hit area instead. --- */
+  button,
+  a[role="button"],
+  [role="tab"],
+  summary {
+    min-width: 44px;
+  }
+  /* Adjacent targets need breathing room so a thumb between two chips
+     does not hit the wrong one. Only flex/grid gaps that are already
+     tight get a floor; layout otherwise unchanged. */
+  .mobile-bottom-nav a,
+  .mobile-bottom-nav button {
+    min-height: 52px;
+  }
+
+  /* --- Bottom sheets: every dialog becomes a thumb-reach sheet.
+     .mobile-drawer already was one; search/help/confirm were centred.
+     Anchored to the bottom, full width, capped height, safe-area
+     padding, and lifted above the keyboard via --keyboard-inset. --- */
+  dialog:not(.mobile-drawer) {
+    position: fixed;
+    inset: auto 0 var(--keyboard-inset, 0px) 0;
+    width: 100%;
+    max-width: 100%;
+    max-height: calc(92dvh - var(--keyboard-inset, 0px));
+    margin: 0;
+    border-radius: 1.5rem 1.5rem 0 0;
+    padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  dialog[open] {
+    animation: sheet-in 200ms ease-out;
+  }
+  /* Grab handle: the visual "drag me down / this is a sheet" cue.
+     Sticky so it stays visible while sheet content scrolls. */
+  .sheet-handle {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    justify-content: center;
+    padding: 0.35rem 0 0.6rem;
+    cursor: grab;
+    touch-action: none;
+  }
+  .sheet-handle::before {
+    content: "";
+    width: 2.75rem;
+    height: 0.3rem;
+    border-radius: 999px;
+    background: var(--stroke-2, var(--stroke));
+  }
+  .sheet-handle:active {
+    cursor: grabbing;
+  }
+
+  /* --- Keyboard avoidance. KeyboardInset.tsx sets data-keyboard-open
+     and --keyboard-inset from visualViewport. While typing: the fixed
+     bottom nav slides away (it would otherwise float mid-screen above
+     the keyboard on iOS), and sticky action bars ride on top of the
+     keyboard instead of hiding behind it. --- */
+  .mobile-bottom-nav {
+    transition: transform 180ms ease-out;
+  }
+  html[data-keyboard-open="true"] .mobile-bottom-nav {
+    transform: translateY(110%);
+    pointer-events: none;
+  }
+  input,
+  select,
+  textarea {
+    scroll-margin-top: 5rem;
+    scroll-margin-bottom: calc(10rem + var(--keyboard-inset, 0px));
+  }
+
+  /* --- Sticky save/publish bar: primary actions stay in thumb reach
+     at the bottom of long forms (studio publish, wizard Back/Next).
+     Sits above the bottom nav, or above the keyboard while typing. --- */
+  .sticky-action-bar {
+    position: sticky;
+    bottom: calc(
+      var(--mobile-nav-h, 64px) + env(safe-area-inset-bottom, 0px) + 0.5rem
+    );
+    z-index: 20;
+    /* Opaque popover, not translucent surface: content scrolling
+       under the bar must not ghost through it (wave26 screenshot). */
+    background: var(--popover, var(--surface));
+    border: 1px solid var(--stroke);
+    border-radius: 1rem;
+    padding: 0.75rem;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  }
+  html[data-keyboard-open="true"] .sticky-action-bar {
+    bottom: calc(var(--keyboard-inset, 0px) + 0.5rem);
+  }
+  /* The one action the thumb is reaching for gets a taller target. */
+  .thumb-primary {
+    min-height: 52px;
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  /* --- Swipe-to-reveal rows (components/MobileKit.tsx SwipeActions).
+     The row slides over a fixed action tray; releasing past the
+     threshold only REVEALS the action — committing always takes an
+     explicit tap, so a stray swipe can never publish/delete. --- */
+  .swipe-row {
+    position: relative;
+    overflow: hidden;
+    border-radius: 1rem;
+  }
+  .swipe-row-tray {
+    position: absolute;
+    inset: 0 0 0 auto;
+    display: flex;
+    align-items: stretch;
+  }
+  .swipe-row-tray button {
+    min-width: 88px;
+    min-height: 100%;
+    border-radius: 0;
+    font-weight: 600;
+  }
+  .swipe-row-body {
+    position: relative;
+    touch-action: pan-y;
+    will-change: transform;
+    /* Opaque: card surfaces in this app are translucent, so without
+       this the tray shows through the closed row (wave26 screenshot). */
+    background: var(--background);
+    border-radius: 1rem;
+  }
+  .swipe-row-body[data-swiping="true"] {
+    transition: none;
+  }
+  .swipe-row-body[data-swiping="false"] {
+    transition: transform 180ms ease-out;
+  }
+
+  /* --- Mobile tables-as-cards polish (globals.css already converts
+     table/tr/td to cards): the first cell is the row identity, give
+     it weight; action cells get a divider so buttons read as the
+     card footer, in thumb reach at the card's bottom edge. --- */
+  tbody tr > td:first-child {
+    font-weight: 600;
+    padding-top: 0.85rem !important;
+  }
+  tbody tr > td:last-child {
+    padding-bottom: 0.85rem !important;
+  }
+  td .action,
+  td button {
+    min-height: 44px;
+  }
+
+  /* --- Calendar: month cells at 390px are ~48px wide; chips inside
+     were ~30px tall. Floor the chip height and let the cell grow —
+     a taller month grid beats un-tappable posts. Week mode (the new
+     mobile default) is a one-column day list, already thumb sized. --- */
+  .calendar-chip {
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+  }
+
+  /* Horizontal scrollers snap to their items so a flick lands on a
+     whole tab/chip, not half of one. */
+  .tab-scroll {
+    scroll-snap-type: x proximity;
+    overscroll-behavior-x: contain;
+  }
+  .tab-scroll > * {
+    scroll-snap-align: start;
+  }
+
+  /* Long-press callout / text selection on controls feels broken in
+     an app shell; prose keeps selection. */
+  button,
+  a[role="button"],
+  .mobile-bottom-nav a,
+  summary {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0.6;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  dialog[open] {
+    animation: none;
+  }
+  .mobile-bottom-nav,
+  .swipe-row-body[data-swiping="false"] {
+    transition: none;
+  }
+}

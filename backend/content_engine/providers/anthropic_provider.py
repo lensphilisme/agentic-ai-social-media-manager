@@ -5,7 +5,7 @@ from typing import Any
 
 import requests
 
-from backend import ai_cache
+from backend import ai_cache, provider_resilience
 from backend.content_engine.providers.base import LLMProvider
 
 
@@ -41,35 +41,53 @@ class AnthropicProvider(LLMProvider):
             "temperature": 0.6,
         }
 
-        resp = requests.post(url, headers=headers, json=payload, timeout=60)
+        resp = requests.post(url, headers=headers, json=payload,
+                             timeout=provider_resilience.provider_timeout(self.name))
         try:
             data = resp.json()
         except ValueError:
-            raise RuntimeError(f"Anthropic non-JSON response: {resp.status_code} {resp.text[:2000]}")
+            if resp.status_code >= 400:
+                raise provider_resilience.classify_http(
+                    self.name, resp.status_code, None,
+                    getattr(resp, "headers", None)) from None
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code) from None
+        if not isinstance(data, dict):
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code)
 
         if resp.status_code >= 400:
-            raise RuntimeError(f"Anthropic error: {resp.status_code} {data}")
+            raise provider_resilience.classify_http(
+                self.name, resp.status_code, data,
+                getattr(resp, "headers", None))
 
         out_text = None
         for item in data.get("content", []) or []:
-            if item.get("type") == "text" and item.get("text"):
+            if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
                 out_text = item["text"]
                 break
 
-        if not out_text:
-            raise RuntimeError(f"Anthropic: no text content found in response: {data}")
+        if not out_text or not isinstance(out_text, str):
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code)
 
         # Try strict parse, then best-effort extract first JSON object.
         try:
-            return json.loads(out_text)
+            parsed = json.loads(out_text)
         except json.JSONDecodeError:
             start = out_text.find("{")
             end = out_text.rfind("}")
             if start >= 0 and end > start:
-                chunk = out_text[start : end + 1]
                 try:
-                    return json.loads(chunk)
-                except json.JSONDecodeError as e:
-                    raise RuntimeError(f"Anthropic returned invalid JSON: {e}: {chunk[:2000]}")
-            raise RuntimeError(f"Anthropic returned invalid JSON: {out_text[:2000]}")
+                    parsed = json.loads(out_text[start : end + 1])
+                except json.JSONDecodeError:
+                    raise provider_resilience.invalid_response(
+                        self.name, resp.status_code) from None
+            else:
+                raise provider_resilience.invalid_response(
+                    self.name, resp.status_code) from None
+        if not isinstance(parsed, dict):
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code)
+        return parsed
 

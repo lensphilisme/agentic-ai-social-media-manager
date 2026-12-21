@@ -4,6 +4,7 @@ import base64
 from typing import Any
 
 import requests
+from backend import provider_resilience
 
 
 def _aspect_ratio(w: int, h: int) -> str:
@@ -68,9 +69,9 @@ class GeminiNativeImageProvider:
         try:
             data = resp.json()
         except ValueError:
-            raise RuntimeError(f"Gemini image non-JSON response: {resp.status_code} {resp.text[:2000]}")
+            raise provider_resilience.response_error("gemini", resp.status_code, None, getattr(resp, "headers", None)) from None
         if resp.status_code >= 400:
-            raise RuntimeError(f"Gemini image error: {resp.status_code} {data}")
+            raise provider_resilience.classify_http("gemini", resp.status_code, data, getattr(resp, "headers", None))
 
         for cand in (data.get("candidates") or []):
             content = cand.get("content") or {}

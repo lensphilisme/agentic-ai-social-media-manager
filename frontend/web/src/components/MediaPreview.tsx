@@ -16,6 +16,7 @@ export function MediaPreview({ urls, caption = "Post preview" }: { urls: (string
               width={1080}
               height={1080}
               unoptimized
+              sizes="(max-width: 640px) 100vw, 50vw"
               className="h-full w-full object-contain"
               alt={images.length > 1 ? caption + " · slide " + (index + 1) : caption}
             />

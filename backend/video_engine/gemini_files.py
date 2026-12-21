@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from backend import provider_resilience
 from backend.security.http import safe_get, public_destination
 
 
@@ -105,7 +106,7 @@ def upload_bytes_resumable(
     start_payload: dict[str, Any] = {"file": {"display_name": display_name}}
     start_resp = requests.post(start_url, headers=start_headers, data=json.dumps(start_payload), timeout=timeout_s)
     if start_resp.status_code >= 400:
-        raise RuntimeError(f"Files API start failed: {start_resp.status_code} {start_resp.text[:2000]}")
+        raise provider_resilience.classify_http("gemini", start_resp.status_code, None, getattr(start_resp, "headers", None))
 
     upload_url = start_resp.headers.get("x-goog-upload-url") or start_resp.headers.get("X-Goog-Upload-Url")
     if not upload_url:
@@ -122,9 +123,9 @@ def upload_bytes_resumable(
     try:
         info = upload_resp.json()
     except ValueError:
-        raise RuntimeError(f"Files API upload non-JSON response: {upload_resp.status_code} {upload_resp.text[:2000]}")
+        raise provider_resilience.response_error("gemini", upload_resp.status_code, None, getattr(upload_resp, "headers", None)) from None
     if upload_resp.status_code >= 400:
-        raise RuntimeError(f"Files API upload failed: {upload_resp.status_code} {info}")
+        raise provider_resilience.classify_http("gemini", upload_resp.status_code, info, getattr(upload_resp, "headers", None))
 
     file_info = info.get("file") or {}
     uri = str(file_info.get("uri") or "").strip()

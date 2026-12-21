@@ -15,7 +15,9 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from backend.models.operations import Job
-from backend.security.quotas import check_generation_concurrency, reserve_generation
+from backend.security.quotas import (
+    check_generation_concurrency, reserve_generation,
+    reserve_generation_slot)
 
 KIND = "long_to_shorts"
 
@@ -23,27 +25,45 @@ KIND = "long_to_shorts"
 def enqueue_long_to_shorts(db: Session, *, user_id: int, payload: dict) -> Job:
     """Quota + concurrency check, persist the owner row, dispatch Celery.
 
+    The caller's session must have nothing pending: enqueue rolls it
+    back inside the slot for a fresh count snapshot (Wave 63).
+
     ``user_id`` is authoritative: it is forced into the task payload
     (overriding/adding any caller value) so the worker namespaces clips
     under the owner and scopes source_path validation to them, even if
     a caller omits it from ``payload``.
     """
     payload = {**payload, "user_id": user_id}
-    active = (
-        db.query(Job)
-        .filter(Job.user_id == user_id, Job.kind == KIND,
-                Job.status.in_(["queued", "running"]))
-        .count()
-    )
-    check_generation_concurrency(active)
-    reserve_generation(user_id, "image")
-    fingerprint = hashlib.sha256(
-        json.dumps(payload, sort_keys=True, default=str).encode()
-    ).hexdigest()
-    job = Job(user_id=user_id, kind=KIND, payload=payload, fingerprint=fingerprint)
-    db.add(job)
-    db.commit()
-    db.refresh(job)
+    # Wave 63: count+reserve+insert serialized per user, or concurrent
+    # enqueues overshoot generation_concurrency. Dispatch below stays
+    # outside the lock (eager mode runs the task inline).
+    with reserve_generation_slot(user_id, "long_to_shorts"):
+        db.rollback()  # fresh snapshot for the count; nothing pending
+        active = (
+            db.query(Job)
+            .filter(Job.user_id == user_id, Job.kind == KIND,
+                    Job.status.in_(["queued", "running"]))
+            .count()
+        )
+        check_generation_concurrency(active)
+        quota_token = reserve_generation(user_id, "image")
+        fingerprint = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, default=str).encode()
+        ).hexdigest()
+        job = Job(user_id=user_id, kind=KIND, payload=payload,
+                  fingerprint=fingerprint)
+        db.add(job)
+        try:
+            db.commit()
+        except Exception:
+            # No job row exists — refund instead of leaking the charge
+            # (the Wave 59 pattern the other enqueue routes follow).
+            db.rollback()
+            from backend.security.quotas import refund_generation
+
+            refund_generation(user_id, "image", token=quota_token)
+            raise
+        db.refresh(job)
     from backend.video_pipeline.tasks import long_to_shorts_task
 
     long_to_shorts_task.apply_async(kwargs=payload, task_id=job.id)

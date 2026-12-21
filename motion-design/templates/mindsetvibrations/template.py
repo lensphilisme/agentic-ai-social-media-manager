@@ -218,12 +218,16 @@ class Film:
                     f'font-weight:{wt}">{self.esc(wtxt)}</span>')
             line_txt = " ".join(w["w"] for w in words[i0:i1 + 1])
             lw = reg.getlength(line_txt)
-            assert lw <= spec["maxw"], \
-                (f"karaoke line too wide ({lw:.0f}px > {spec['maxw']}px): "
-                 f"{line_txt!r}")
+            # Wave 39: one long word asserted and killed the render.
+            # Shrink that line's face to fit (floor 60% of spec size).
             top = baselines[li] - asc
+            style_attr = f"top:{top}px"
+            if lw > spec["maxw"]:
+                shrunk = max(int(spec["px"] * 0.6),
+                             int(spec["px"] * spec["maxw"] / lw))
+                style_attr += f";font-size:{shrunk}px"
             lines_html.append(
-                f'<div class="kline" style="top:{top}px">'
+                f'<div class="kline" style="{style_attr}">'
                 f'{" ".join(spans)}</div>')
         t_in = words[0]["s"]
         t_out = words[-1]["e"] + hold

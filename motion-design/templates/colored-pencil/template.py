@@ -83,14 +83,20 @@ class Film:
         self._js = []
         self._html = []
         self._caps = []   # (cid, a, b, wlist, kws)
-        self._font_title = ImageFont.truetype(
-            f"{assets_dir}/Virgil.ttf", TITLE_FS)
+        # Wave 39: a long autonomous title asserted and killed the
+        # whole render. Shrink the title face until it fits one line
+        # (floor 40px; beyond that the planner's short label applies).
+        self.title_fs = TITLE_FS
+        while self.title_fs > 40:
+            self._font_title = ImageFont.truetype(
+                f"{assets_dir}/Virgil.ttf", self.title_fs)
+            tw = self._font_title.getlength(title.upper()) \
+                + TITLE_TRACKING * max(0, len(title) - 1)
+            if tw <= TITLE_MAXW:
+                break
+            self.title_fs -= 4
         self._font_cap = ImageFont.truetype(
             f"{assets_dir}/Virgil.ttf", CAP_FS)
-        tw = self._font_title.getlength(title.upper()) \
-            + TITLE_TRACKING * max(0, len(title) - 1)
-        assert tw <= TITLE_MAXW, \
-            f"title {tw:.0f}px > {TITLE_MAXW}px at {TITLE_FS}px -- shorten it"
 
     # ---------- low-level ----------
     def js(self, s):
@@ -227,7 +233,7 @@ html,body {{ margin: 0; padding: 0; background: {self.paper}; }}
 .kb {{ position: absolute; left: {ILL_X}px; top: {ILL_Y}px; width: {ILL_W}px; height: {ILL_H}px; overflow: hidden; }}
 .kb img {{ width: 100%; height: 100%; }}
 .title {{ position: absolute; left: 0; width: 1080px; top: {TITLE_Y}px; transform: translateY(-50%);
-  text-align: center; font-family: Virgil, cursive; font-size: {TITLE_FS}px; letter-spacing: {TITLE_TRACKING}px;
+  text-align: center; font-family: Virgil, cursive; font-size: {self.title_fs}px; letter-spacing: {TITLE_TRACKING}px;
   color: {self.title_color}; }}
 .cap {{ position: absolute; left: 0; width: 1080px; top: {CAP_Y}px; transform: translateY(-50%);
   text-align: center; font-family: Virgil, cursive; font-size: {CAP_FS}px; line-height: 1.15;

@@ -56,6 +56,33 @@ def call_generate_json(provider: Any, *, system_prompt: str, user_prompt: str,
                         ("skill_hash", skill_hash)):
         if name in params or accepts_kwargs:
             kwargs[name] = value
-    return provider.generate_json(
-        system_prompt=system_prompt, user_prompt=user_prompt, **kwargs
-    )
+    # Wave 36: attempt metrics/cooldown at the one choke point every
+    # provider sits behind (single BYOK provider included, not just
+    # chains). The chain itself ("fallback") is not recorded -- its
+    # per-provider attempts are, via FallbackProvider's own calls here.
+    # Recording is best-effort and never masks the real result/error.
+    import time as _time
+
+    from backend import provider_resilience
+
+    provider_name = getattr(provider, "name", None)
+    started = _time.monotonic()
+    try:
+        result = provider.generate_json(
+            system_prompt=system_prompt, user_prompt=user_prompt, **kwargs
+        )
+    except BaseException as exc:
+        try:
+            provider_resilience.record_attempt(
+                provider_name if isinstance(provider_name, str) else "",
+                ok=False, latency_s=_time.monotonic() - started, err=exc)
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    try:
+        provider_resilience.record_attempt(
+            provider_name if isinstance(provider_name, str) else "",
+            ok=True, latency_s=_time.monotonic() - started)
+    except Exception:  # noqa: BLE001
+        pass
+    return result

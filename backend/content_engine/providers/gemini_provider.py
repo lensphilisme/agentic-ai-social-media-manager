@@ -5,7 +5,7 @@ from typing import Any
 
 import requests
 
-from backend import ai_cache
+from backend import ai_cache, provider_resilience
 
 
 class GeminiProvider:
@@ -24,7 +24,7 @@ class GeminiProvider:
 
     def generate_json(self, *, system_prompt: str, user_prompt: str, user_id: int | None = None) -> dict[str, Any]:
         if not self._api_key or not self._api_key.strip():
-            raise RuntimeError("GEMINI_API_KEY is required when using Gemini")
+            raise provider_resilience.ProviderError(self.name, "config")
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self._model}:generateContent"
         headers = {"x-goog-api-key": self._api_key, "content-type": "application/json"}
@@ -48,17 +48,32 @@ class GeminiProvider:
             # Gemini rejects system_instruction alongside cachedContent.
             payload.pop("system_instruction", None)
 
-        resp = requests.post(url, headers=headers, json=payload, timeout=90)
+        resp = requests.post(url, headers=headers, json=payload,
+                             timeout=provider_resilience.provider_timeout(self.name))
         try:
             data = resp.json()
         except ValueError:
-            raise RuntimeError(f"Gemini non-JSON response: {resp.status_code} {resp.text[:2000]}")
+            if resp.status_code >= 400:
+                raise provider_resilience.classify_http(
+                    self.name, resp.status_code, None,
+                    getattr(resp, "headers", None)) from None
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code) from None
+        if not isinstance(data, dict):
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code)
         if resp.status_code >= 400:
-            raise RuntimeError(f"Gemini error: {resp.status_code} {data}")
+            raise provider_resilience.classify_http(
+                self.name, resp.status_code, data,
+                getattr(resp, "headers", None))
 
         text = None
         for cand in (data.get("candidates") or []):
+            if not isinstance(cand, dict):
+                continue
             content = cand.get("content") or {}
+            if not isinstance(content, dict):
+                continue
             for part in (content.get("parts") or []):
                 if isinstance(part, dict) and part.get("text"):
                     text = str(part["text"])
@@ -67,10 +82,17 @@ class GeminiProvider:
                 break
 
         if not text:
-            raise RuntimeError(f"Gemini: missing text in response: {data}")
+            # Empty/blocked candidates: another provider may answer.
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code)
 
         try:
-            return json.loads(text)
-        except json.JSONDecodeError as e:
-            raise RuntimeError(f"Gemini returned invalid JSON: {e}: {text[:2000]}")
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code) from None
+        if not isinstance(parsed, dict):
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code)
+        return parsed
 

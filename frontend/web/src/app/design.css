@@ -1,0 +1,236 @@
+/* Wave 42 design polish layer. Imported AFTER globals.css + mobile.css
+   in the root layout (globals.css is a hot file for parallel waves).
+ *
+ * Audit findings this layer fixes (2026-12-20):
+ * - .bg-atmosphere was three saturated radial glows (amber + mint +
+ *   pink) — the classic cheap AI-generated backdrop. Replaced with one
+ *   faint warm wash at the top edge; the content carries the colour.
+ * - Panels had no depth cue in either theme: in light mode white cards
+ *   sat flat on cream, in dark mode translucent cards had no edge
+ *   highlight. One --card-shadow token per theme now separates card
+ *   from ground the same way in both.
+ * - Headings wrapped with orphan words, numbers in stats/pills jittered
+ *   width as values changed (proportional figures), and there was no
+ *   shared eyebrow/meta type style — every panel invented its own.
+ * - .action buttons had no hover/active feedback at all (only the
+ *   global 160ms transition with nothing to transition to).
+ *
+ * Cascade note: globals.css rules (.panel/.action/...) are unlayered,
+ * so overrides of those classes below are unlayered too (a layered
+ * rule would lose). Typography defaults live in @layer components so
+ * Tailwind utilities still win wherever a component sets its own size.
+ */
+
+:root {
+  /* Dark: a deep soft drop + a 1px top highlight, like light catching
+     the card edge. No glow. */
+  --card-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    0 10px 28px -18px rgba(0, 0, 0, 0.65);
+  --card-shadow-hover:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 2px 4px rgba(0, 0, 0, 0.35),
+    0 16px 36px -18px rgba(0, 0, 0, 0.7);
+  --selection-bg: rgba(6, 214, 160, 0.32);
+}
+
+:root[data-theme="light"] {
+  /* Light: warm-tinted shadow (matches the cream ground, not grey),
+     no inset highlight — white on cream separates by shadow + border. */
+  --card-shadow:
+    0 1px 2px rgba(87, 66, 28, 0.07),
+    0 10px 28px -18px rgba(87, 66, 28, 0.28);
+  --card-shadow-hover:
+    0 2px 4px rgba(87, 66, 28, 0.08),
+    0 16px 36px -18px rgba(87, 66, 28, 0.34);
+  --selection-bg: rgba(4, 120, 87, 0.22);
+}
+
+::selection {
+  background: var(--selection-bg);
+}
+
+/* --- Calmer atmosphere: one faint warm wash, no pink/mint glows. --- */
+.bg-atmosphere {
+  background:
+    linear-gradient(180deg, rgba(255, 209, 102, 0.05), rgba(0, 0, 0, 0) 340px),
+    linear-gradient(180deg, #0a0b0e 0%, #0b0c10 55%, #0a0b0e 100%);
+}
+:root[data-theme="light"] .bg-atmosphere {
+  background:
+    linear-gradient(180deg, rgba(217, 164, 65, 0.1), rgba(0, 0, 0, 0) 340px),
+    linear-gradient(180deg, #faf7f0 0%, #f4f1ea 55%, #f1ede3 100%);
+}
+/* Grain at 0.08 overlay read as dirt on light panels; keep it barely
+   there in dark, off in light (mobile already disables it). */
+.grain:before { opacity: 0.045; }
+:root[data-theme="light"] .grain:before { opacity: 0; }
+
+/* --- Card depth, both themes from the same token. --- */
+.panel { box-shadow: var(--card-shadow); }
+
+/* Opt-in lift for cards that are themselves links/buttons. Transform
+   only (compositor), 160ms to match the global control transition. */
+.ds-lift {
+  transition: transform 160ms ease-out, box-shadow 160ms ease-out, border-color 160ms ease-out;
+}
+.ds-lift:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--card-shadow-hover);
+  border-color: var(--stroke-2);
+}
+.ds-lift:active { transform: translateY(0); }
+
+/* --- .action micro-interactions (was: no hover state at all). --- */
+.action {
+  transition: background-color 160ms ease-out, border-color 160ms ease-out,
+    transform 120ms ease-out, opacity 160ms ease-out;
+}
+.action:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--surface-2);
+  border-color: var(--stroke-2);
+}
+.action-primary:hover:not(:disabled):not([aria-disabled="true"]) {
+  /* Deepen the primary tint on hover instead of washing to grey
+     (a brightness filter lightened it further in light mode). */
+  background: color-mix(in srgb, var(--primary-bg) 72%, var(--accent-2) 16%);
+  border-color: var(--primary-border);
+}
+.action:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: translateY(1px);
+}
+
+/* Status pills: figures must not jitter as counts change. */
+.status-pill { font-variant-numeric: tabular-nums; }
+
+/* Fields: hover edge so the input boundary is findable before focus;
+   focus ring itself stays the global accent-2 outline. */
+.field { transition: border-color 160ms ease-out, background-color 160ms ease-out; }
+.field:hover:not(:disabled) { border-color: var(--stroke-2); }
+
+/* Busy spinner for ActionButton/LogoutButton. Border spinner in
+   currentColor so it inherits both themes; under reduced motion it
+   stops spinning and just sits as a ring (label text still says
+   what is happening). */
+.ds-spinner {
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  opacity: 0.85;
+  animation: ds-spin 700ms linear infinite;
+}
+@keyframes ds-spin { to { transform: rotate(360deg); } }
+
+/* Thin, theme-matched scrollbars for the tab strips / side nav that
+   scroll internally — the chunky OS bar broke the card edges. */
+.tab-scroll, .ds-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--stroke-2) transparent;
+}
+
+@layer components {
+  /* Headings: balanced wrap (no single orphan word on line two),
+     tighter leading than body copy. Sizes stay with utilities. */
+  h1, h2, h3, h4 {
+    text-wrap: balance;
+    line-height: 1.22;
+  }
+  /* Long-form copy: pretty wrap avoids last-line orphans. Scoped to
+     paragraphs so flex/grid rows are untouched. */
+  p { text-wrap: pretty; }
+
+  /* Shared type styles so panels stop inventing their own:
+     eyebrow = small caps section label, meta = secondary detail line,
+     stat-value = the big number (tabular, tight). */
+  .ds-eyebrow {
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted-2);
+  }
+  .ds-meta {
+    font-size: 0.8rem;
+    line-height: 1.45;
+    color: var(--muted);
+  }
+  .ds-stat-value {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+    line-height: 1.05;
+  }
+  /* Times, counts and ids anywhere they opt in. */
+  .ds-nums { font-variant-numeric: tabular-nums; }
+
+  /* One divider language: hairline in the stroke token with even
+     breathing room, instead of ad-hoc border-t + mt/pt combos. */
+  .ds-divider {
+    border: 0;
+    border-top: 1px solid var(--stroke);
+    margin-block: 1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ds-lift, .action { transition: none; }
+  .ds-lift:hover, .ds-lift:active,
+  .action:active:not(:disabled) { transform: none; }
+  .ds-spinner { animation: none; }
+}
+
+/* --- Wave 72 visual consistency sweep ---
+ * Audit (29 routes x 1280/390 x dark/light, rich + empty mock):
+ * - Two primary-button languages: tinted .action-primary (12px
+ *   radius) vs ad-hoc solid `rounded-lg bg-[var(--accent-2)]`
+ *   consts copied into account/login/api-keys/webhooks (8px
+ *   radius, own padding/weight). One .action-solid token class
+ *   now carries the submit-button look; call sites keep only
+ *   layout utilities.
+ * - Popovers/toasts/dialogs used Tailwind shadow-lg/xl/2xl
+ *   (cool grey, three depths) while cards use the warm
+ *   --card-shadow token — in light mode menus looked grey-blue
+ *   against cream cards. One --popover-shadow per theme,
+ *   applied over the utility classes (unlayered wins) so every
+ *   floating surface shares depth + tint without touching the
+ *   ~27 call sites, several in parallel-wave files. */
+:root {
+  --popover-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 4px 12px rgba(0, 0, 0, 0.4),
+    0 24px 48px -16px rgba(0, 0, 0, 0.7);
+}
+:root[data-theme="light"] {
+  --popover-shadow:
+    0 4px 12px rgba(87, 66, 28, 0.1),
+    0 24px 48px -16px rgba(87, 66, 28, 0.35);
+}
+.shadow-lg, .shadow-xl, .shadow-2xl { box-shadow: var(--popover-shadow); }
+
+@layer components {
+  .action-solid {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    min-height: 44px;
+    border: 1px solid transparent;
+    border-radius: 0.75rem;
+    padding: 0.6rem 1rem;
+    font-size: 14px;
+    font-weight: 600;
+    background: var(--accent-2);
+    color: var(--background);
+  }
+}
+.action-solid:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent-2) 88%, var(--foreground) 12%);
+}
+.action-solid:active:not(:disabled) { transform: translateY(1px); }
+@media (prefers-reduced-motion: reduce) {
+  .action-solid:active:not(:disabled) { transform: none; }
+}

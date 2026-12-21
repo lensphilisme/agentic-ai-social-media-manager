@@ -33,7 +33,7 @@ def configure_fixture() -> None:
     from backend.content_engine import engine
     from backend.content_engine.models import ContentResponse
 
-    def generate(_self, *, agent, req):
+    def generate(_self, *, agent, req, skill_block=None):
         output = {"reply": "A deterministic reply suggestion."} if req.content_type == "comment_reply" else {
             "body": f"Fixture generation for {req.spec.topic}", "hook": "Fixture introduction",
             "insight": "Fixture idea", "call_to_action": "Fixture closing", "hashtags": [],
@@ -41,7 +41,12 @@ def configure_fixture() -> None:
         return ContentResponse(agent_id=agent.id, platform=req.platform, content_type=req.content_type,
                                topic=req.spec.topic, provider="fixture", output=output)
 
+    # generate() resolves the per-user provider before _generate (to
+    # fail on bad AI config before quota), so stub that seam too --
+    # patching only _build_provider/_generate left the fixture trying
+    # to build a real provider with no key and failing the job.
     engine._build_provider = lambda: None
+    engine.ContentGenerationEngine._provider_for = lambda _self, agent=None: None
     engine.ContentGenerationEngine._generate = generate
 
 
@@ -94,6 +99,8 @@ def main():
     parser.add_argument("--lighthouse-only", action="store_true", help="Run only the authenticated Lighthouse mobile baseline")
     parser.add_argument("--web-dir", type=Path, default=os.environ.get("MAR_WEB_DIR"),
                         help="Start a production build from a staged frontend directory")
+    parser.add_argument("--skip-responsive", action="store_true",
+                        help="Skip the six-width responsive sweep (workflow iteration only; full gate runs it)")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     web_dir = args.web_dir.resolve() if args.web_dir else root / "frontend/web"
@@ -212,7 +219,18 @@ with SessionLocal() as db:
                     page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
                     page.goto(web_base + "/agents")
                     page.wait_for_url("**/login")
+                    # Wrong password first: inline alert, still on /login,
+                    # no session cookie issued.
                     page.get_by_label("Email").fill("owner2@test.invalid")
+                    page.get_by_label("Password", exact=True).fill("wrong-fixture-password")
+                    with page.expect_response("**/api/backend/auth/login", timeout=30000) as bad_login:
+                        page.get_by_role("button", name="Sign in", exact=True).click()
+                    assert bad_login.value.status == 401, f"Wrong password returned HTTP {bad_login.value.status}"
+                    alert = page.get_by_role("alert").filter(has_text="Sign-in failed")
+                    alert.wait_for()
+                    assert "Sign-in failed" in alert.inner_text(), alert.inner_text()
+                    assert page.url.endswith("/login"), page.url
+                    assert page.request.get(web_base + "/api/backend/auth/me").status == 401
                     page.get_by_label("Password", exact=True).fill("temporary-test-password")
                     with page.expect_response("**/api/backend/auth/login", timeout=30000) as login_result:
                         page.get_by_role("button", name="Sign in", exact=True).click()
@@ -246,7 +264,8 @@ with SessionLocal() as db:
                         expired.close()
                     from backend.tests.browser_journey import interaction_probe, responsive, workflow
                     state = page.context.storage_state()
-                    responsive(browser, web_base, state)
+                    if not args.skip_responsive:
+                        responsive(browser, web_base, state)
                     workflow(browser, web_base, state)
                     if args.lighthouse:
                         interaction_probe(browser, web_base, state)

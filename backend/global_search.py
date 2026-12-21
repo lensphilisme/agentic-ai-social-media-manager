@@ -7,7 +7,7 @@ LIKE wildcards in the query are escaped so ``%``/``_`` search literally.
 """
 from __future__ import annotations
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from backend.models.agent import Agent
@@ -42,37 +42,53 @@ def _item(kind: str, item_id, title: str, subtitle: str, href: str,
             "subtitle": _snippet(subtitle), "href": href, "status": status}
 
 
-def _template_results(query: str, limit: int) -> list[dict]:
-    needle = query.lower()
-    seen: set[str] = set()
-    out: list[dict] = []
-    try:
-        from backend.template_catalog import picker_families
+# Wave 46: pre-lowered template haystacks, rebuilt only when the
+# catalog cache hands back a new families object (TTL rebuild / reset).
+# Search runs per keystroke; re-lowering ~330 name+description strings
+# (after a full catalog deep copy) was the template group's whole cost.
+_template_index: dict = {"families_id": None, "rows": []}
 
-        families = picker_families()
-    except Exception:
-        return out
+
+def _template_rows() -> list[tuple[str, str, str, str]]:
+    """(tid, name, subtitle, haystack) per template, catalog order."""
+    from backend.template_catalog import picker_families_readonly
+
+    families = picker_families_readonly()
+    if _template_index["families_id"] == id(families):
+        return _template_index["rows"]
+    rows = []
+    seen: set[str] = set()
     for family in families:
         for template in family.get("templates", []):
             tid = str(template.get("id") or "")
             if not tid or tid in seen:
                 continue
+            seen.add(tid)
+            name = str(template.get("name") or tid)
+            subtitle = (f"{family.get('label') or 'Template'} · "
+                        f"{template.get('description') or tid}")
             haystack = " ".join([
-                tid, str(template.get("name") or ""),
-                str(template.get("description") or ""),
+                tid, name, str(template.get("description") or ""),
                 str(family.get("label") or ""),
             ]).lower()
-            if needle not in haystack:
-                continue
-            seen.add(tid)
-            out.append(_item(
-                "template", tid,
-                str(template.get("name") or tid),
-                f"{family.get('label') or 'Template'} · {template.get('description') or tid}",
-                "/templates",
-            ))
-            if len(out) >= limit:
-                return out
+            rows.append((tid, name, subtitle, haystack))
+    _template_index.update(families_id=id(families), rows=rows)
+    return rows
+
+
+def _template_results(query: str, limit: int) -> list[dict]:
+    needle = query.lower()
+    out: list[dict] = []
+    try:
+        rows = _template_rows()
+    except Exception:
+        return out
+    for tid, name, subtitle, haystack in rows:
+        if needle not in haystack:
+            continue
+        out.append(_item("template", tid, name, subtitle, "/templates"))
+        if len(out) >= limit:
+            return out
     return out
 
 
@@ -85,8 +101,15 @@ def global_search(db: Session, *, user_id: int, query: str,
         return {"query": q, "groups": groups, "total": 0}
     pattern = _pattern(q)
 
+    # Wave 44: every group is column-only — full Agent/Post/Comment
+    # rows (instructions, content_json, suggested replies) were
+    # transferred to render six snippets per group. Wave 46: long text
+    # columns are substr-capped in SQL (snippets render <=140 chars);
+    # matching still runs against the full column.
     agents = (
-        db.query(Agent)
+        db.query(Agent.id, Agent.name, Agent.niche,
+                 func.substr(Agent.description, 1, 320),
+                 func.substr(Agent.personality, 1, 320), Agent.status)
         .filter(Agent.user_id == user_id)
         .filter(or_(
             Agent.name.ilike(pattern, escape="\\"),
@@ -97,14 +120,15 @@ def global_search(db: Session, *, user_id: int, query: str,
         .order_by(Agent.name).limit(limit).all()
     )
     groups["agents"] = [
-        _item("agent", a.id, a.name,
-              a.niche or a.description or a.personality or "Agent",
-              f"/agents/{a.id}", status=a.status)
-        for a in agents
+        _item("agent", a_id, name,
+              niche or description or personality or "Agent",
+              f"/agents/{a_id}", status=status)
+        for a_id, name, niche, description, personality, status in agents
     ]
 
     pages = (
-        db.query(Page)
+        db.query(Page.id, Page.page_name, Page.instagram_username,
+                 Page.platform, Page.credential_issue_at)
         .filter(Page.user_id == user_id)
         .filter(or_(
             Page.page_name.ilike(pattern, escape="\\"),
@@ -114,46 +138,50 @@ def global_search(db: Session, *, user_id: int, query: str,
         .order_by(Page.page_name).limit(limit).all()
     )
     groups["pages"] = [
-        _item("page", p.id, p.page_name or f"Page #{p.id}",
-              f"{p.platform}" + (f" · @{p.instagram_username}" if p.instagram_username else "")
-              + (" · needs reconnect" if p.credential_issue_at else ""),
+        _item("page", p_id, page_name or f"Page #{p_id}",
+              f"{platform}" + (f" · @{ig_user}" if ig_user else "")
+              + (" · needs reconnect" if credential_issue else ""),
               "/pages",
-              status="needs_reconnect" if p.credential_issue_at else "connected")
-        for p in pages
+              status="needs_reconnect" if credential_issue else "connected")
+        for p_id, page_name, ig_user, platform, credential_issue in pages
     ]
 
     posts = (
-        db.query(Post, Agent.name)
+        db.query(Post.id, func.substr(Post.content, 1, 320),
+                 Post.post_status, Post.evergreen,
+                 Agent.name)
         .join(Agent, Agent.id == Post.agent_id)
         .filter(Agent.user_id == user_id)
         .filter(Post.content.ilike(pattern, escape="\\"))
         .order_by(Post.id.desc()).limit(limit).all()
     )
     groups["posts"] = [
-        _item("post", post.id, post.content,
-              f"{agent_name} · {post.post_status}"
-              + (" · evergreen" if getattr(post, "evergreen", False) else ""),
-              f"/studio?post={post.id}", status=post.post_status)
-        for post, agent_name in posts
+        _item("post", post_id, content,
+              f"{agent_name} · {post_status}"
+              + (" · evergreen" if evergreen else ""),
+              f"/studio?post={post_id}", status=post_status)
+        for post_id, content, post_status, evergreen, agent_name in posts
     ]
 
     topics = (
-        db.query(Topic, Agent.name)
+        db.query(Topic.id, Topic.title, Topic.status, Agent.name)
         .join(Agent, Agent.id == Topic.agent_id)
         .filter(Agent.user_id == user_id)
         .filter(Topic.title.ilike(pattern, escape="\\"))
         .order_by(Topic.id.desc()).limit(limit).all()
     )
     groups["topics"] = [
-        _item("topic", topic.id, topic.title,
-              f"{agent_name} · {topic.status}", "/topics", status=topic.status)
-        for topic, agent_name in topics
+        _item("topic", topic_id, title,
+              f"{agent_name} · {status}", "/topics", status=status)
+        for topic_id, title, status, agent_name in topics
     ]
 
     groups["templates"] = _template_results(q, limit)
 
     comments = (
-        db.query(Comment, Post.id)
+        db.query(Comment.id, func.substr(Comment.content, 1, 320),
+                 Comment.author,
+                 Comment.reply_status)
         .join(Post, Post.id == Comment.post_id)
         .join(Agent, Agent.id == Post.agent_id)
         .filter(Agent.user_id == user_id)
@@ -164,10 +192,10 @@ def global_search(db: Session, *, user_id: int, query: str,
         .order_by(Comment.id.desc()).limit(limit).all()
     )
     groups["comments"] = [
-        _item("comment", comment.id, comment.content,
-              f"{comment.author or 'Unknown author'} · {comment.reply_status}",
-              "/comments", status=comment.reply_status)
-        for comment, _post_id in comments
+        _item("comment", comment_id, content,
+              f"{author or 'Unknown author'} · {reply_status}",
+              "/comments", status=reply_status)
+        for comment_id, content, author, reply_status in comments
     ]
 
     return {"query": q, "groups": groups,

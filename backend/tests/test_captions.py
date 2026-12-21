@@ -300,7 +300,7 @@ class CaptionsApiTests(CaptionTestBase):
     def test_upload_transcribes(self):
         resp = self.client.post(
             "/captions/upload",
-            files={"file": ("clip.mp4", b"fake-bytes", "video/mp4")},
+            files={"file": ("clip.mp4", b"\x00\x00\x00\x18ftypmp42fake", "video/mp4")},
         )
         self.assertEqual(resp.status_code, 200, resp.text)
         got = self.client.get(f"/captions/{resp.json()['job_id']}")

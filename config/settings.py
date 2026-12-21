@@ -83,6 +83,17 @@ class Settings(BaseSettings):
     cors_allow_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     auto_migrate: bool = True
     proxy_shared_secret: str | None = None
+    # Wave 22 HMAC v2 compat window: the frontend signer emits
+    # body-bound v2 signatures; the backend also accepts legacy v1
+    # (no body binding) while this is False, so frontend/backend can
+    # deploy in any order. Set GATEWAY_HMAC_REQUIRE_V2=true once the
+    # v2 frontend is live everywhere to reject v1 outright.
+    gateway_hmac_require_v2: bool = False
+    # Wave 22: hard bound on one outbound DNS resolution
+    # (backend/security/http.py public_destination). getaddrinfo has
+    # no native timeout; a hung resolver must not pin a download
+    # worker. Clamped to 0.1..30 s at use.
+    dns_timeout_s: float = 5.0
     # Shared secret for POST /internal/cron/tick (free external cron drives
     # autonomous agents when no Celery worker/beat runs). Unset = endpoint
     # disabled (503). Use a long random value (>= 32 chars).

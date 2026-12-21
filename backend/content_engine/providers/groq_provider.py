@@ -5,6 +5,7 @@ from typing import Any
 
 import requests
 
+from backend import provider_resilience
 from backend.content_engine.providers.base import LLMProvider
 
 
@@ -24,7 +25,7 @@ class GroqProvider(LLMProvider):
 
     def generate_json(self, *, system_prompt: str, user_prompt: str, user_id: int | None = None) -> dict[str, Any]:
         if not self._api_key or not self._api_key.strip():
-            raise RuntimeError("GROQ_API_KEY is required when using Groq")
+            raise provider_resilience.ProviderError(self.name, "config")
         resp = requests.post(
             "https://api.groq.com/openai/v1/chat/completions",
             headers={
@@ -40,24 +41,37 @@ class GroqProvider(LLMProvider):
                 "response_format": {"type": "json_object"},
                 "temperature": 0.7,
             },
-            timeout=60,
+            timeout=provider_resilience.provider_timeout(self.name),
         )
-        if resp.status_code >= 400:
-            raise RuntimeError(f"Groq error: {resp.status_code}")
         try:
             data = resp.json()
         except ValueError:
-            raise RuntimeError(f"Groq non-JSON response: {resp.status_code}") from None
+            if resp.status_code >= 400:
+                raise provider_resilience.classify_http(
+                    self.name, resp.status_code, None,
+                    getattr(resp, "headers", None)) from None
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code) from None
+        if not isinstance(data, dict):
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code)
+        if resp.status_code >= 400:
+            raise provider_resilience.classify_http(
+                self.name, resp.status_code, data,
+                getattr(resp, "headers", None))
         choices = data.get("choices") or []
         text = ""
         if choices and isinstance(choices[0], dict):
             text = str((choices[0].get("message") or {}).get("content") or "")
         if not text:
-            raise RuntimeError("Groq: missing text in response")
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code)
         try:
             parsed = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"Groq returned invalid JSON: {exc}") from None
+        except json.JSONDecodeError:
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code) from None
         if not isinstance(parsed, dict):
-            raise RuntimeError("Groq response was not a JSON object")
+            raise provider_resilience.invalid_response(
+                self.name, resp.status_code)
         return parsed

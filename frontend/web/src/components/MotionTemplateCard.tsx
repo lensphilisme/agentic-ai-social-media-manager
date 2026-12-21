@@ -19,7 +19,7 @@ export function MotionTemplateCard({
   const title = humanTitle(name);
   const clean = cleanDescription(description);
   return (
-    <article className="panel space-y-3">
+    <article className="panel space-y-3" data-gallery-item data-search={`${title} ${name} ${kind} ${clean}`}>
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}

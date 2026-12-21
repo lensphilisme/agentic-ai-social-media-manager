@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from backend import provider_resilience
 import re
 
 from backend.security.http import safe_get
@@ -82,7 +83,7 @@ def build_veo_media_obj(
 def _extract_operation_name(data: dict[str, Any]) -> str:
     name = str(data.get("name") or "").strip()
     if not name:
-        raise RuntimeError(f"Missing operation name: {data}")
+        raise provider_resilience.invalid_response("gemini")
     return name
 
 
@@ -215,9 +216,9 @@ class VeoClient:
         try:
             data = resp.json()
         except ValueError:
-            raise RuntimeError(f"Veo start non-JSON response: {resp.status_code} {resp.text[:2000]}")
+            raise provider_resilience.response_error("gemini", resp.status_code, None, getattr(resp, "headers", None)) from None
         if resp.status_code >= 400:
-            raise RuntimeError(f"Veo start error: {resp.status_code} {data}")
+            raise provider_resilience.classify_http("gemini", resp.status_code, data, getattr(resp, "headers", None))
 
         # Ensure name exists (callers rely on it).
         _ = _extract_operation_name(data)
@@ -238,9 +239,9 @@ class VeoClient:
         try:
             data = resp.json()
         except ValueError:
-            raise RuntimeError(f"Veo op non-JSON response: {resp.status_code} {resp.text[:2000]}")
+            raise provider_resilience.response_error("gemini", resp.status_code, None, getattr(resp, "headers", None)) from None
         if resp.status_code >= 400:
-            raise RuntimeError(f"Veo op error: {resp.status_code} {data}")
+            raise provider_resilience.classify_http("gemini", resp.status_code, data, getattr(resp, "headers", None))
         return data
 
     def download_video(self, *, video_uri: str, timeout_s: int = 180) -> bytes:

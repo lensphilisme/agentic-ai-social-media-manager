@@ -4,6 +4,7 @@ import base64
 from typing import Any
 
 import requests
+from backend import provider_resilience
 
 
 class ImagenProvider:
@@ -108,12 +109,12 @@ class ImagenProvider:
         try:
             data = resp.json()
         except ValueError:
-            raise RuntimeError(f"Imagen non-JSON response: {resp.status_code} {resp.text[:2000]}")
+            raise provider_resilience.response_error("gemini", resp.status_code, None, getattr(resp, "headers", None)) from None
         if resp.status_code >= 400:
-            raise RuntimeError(f"Imagen error: {resp.status_code} {data}")
+            raise provider_resilience.classify_http("gemini", resp.status_code, data, getattr(resp, "headers", None))
 
         images = self._extract_images(data)
         if not images:
-            raise RuntimeError(f"Imagen response missing images: {data}")
+            raise provider_resilience.invalid_response("gemini", resp.status_code)
         return images
 

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import requests
+from backend import provider_resilience
 
 from backend.video_engine.gemini_files import (
     GeminiFileRef,
@@ -31,7 +32,7 @@ def _parse_gemini_text_response(data: dict[str, Any]) -> str:
         for part in (content.get("parts") or []):
             if isinstance(part, dict) and part.get("text"):
                 return str(part["text"])
-    raise RuntimeError(f"Gemini response missing text: {data}")
+    raise provider_resilience.invalid_response("gemini")
 
 
 class GeminiVideoClient:
@@ -64,9 +65,9 @@ class GeminiVideoClient:
         try:
             data = resp.json()
         except ValueError:
-            raise RuntimeError(f"Gemini non-JSON response: {resp.status_code} {resp.text[:2000]}")
+            raise provider_resilience.response_error("gemini", resp.status_code, None, getattr(resp, "headers", None)) from None
         if resp.status_code >= 400:
-            raise RuntimeError(f"Gemini error: {resp.status_code} {data}")
+            raise provider_resilience.classify_http("gemini", resp.status_code, data, getattr(resp, "headers", None))
         return data
 
     def _resolve_video_part(

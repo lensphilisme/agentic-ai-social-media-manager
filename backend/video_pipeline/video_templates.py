@@ -1183,6 +1183,9 @@ def render_template_clip(
     caption_override=None,
     db=None,
     user_id: int | None = None,
+    language: str | None = None,
+    agent=None,
+    page=None,
 ) -> dict:
     """Render one real clip with a template's pipeline settings.
 
@@ -1247,6 +1250,7 @@ def render_template_clip(
         hold_kind=tpl.pipeline.hold_kind,
         video_template=tpl.key,
         caption_override=caption_override,
+        language=language, agent=agent, page=page,
     )
     # QA gate: a caption-only/blank finished video raises here instead
     # of being returned as a usable render.

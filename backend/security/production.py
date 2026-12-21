@@ -8,6 +8,8 @@ from config.settings import settings
 _FORBIDDEN_TRUSTED_IP_HEADERS = {
     "authorization", "cookie", "host", "content-length",
     "x-agentic-client", "x-agentic-signature", "x-agentic-timestamp",
+    "x-agentic-signature-version", "x-agentic-nonce",
+    "x-agentic-body-sha256",
     "x-cron-secret",
 }
 
@@ -53,6 +55,11 @@ def validate_production():
         raise RuntimeError('Production requires secure session cookies')
     if not settings.proxy_shared_secret or len(settings.proxy_shared_secret) < 32:
         raise RuntimeError('Production requires a shared gateway secret of at least 32 characters')
+    # Wave 19: the cron/gateway-internal secret is a bearer credential
+    # for publish/generation triggers — a short one is brute-forceable
+    # despite per-IP rate limits. Unset stays allowed (tick disabled).
+    if settings.cron_secret and len(settings.cron_secret) < 32:
+        raise RuntimeError('Production CRON_SECRET must be at least 32 characters')
     database = urlsplit(settings.database_url)
     if database.scheme.startswith('sqlite') or not database.password or database.password.lower() in {'postgres', 'password', 'admin', 'changeme'}:
         raise RuntimeError('Production requires PostgreSQL with non-default credentials')

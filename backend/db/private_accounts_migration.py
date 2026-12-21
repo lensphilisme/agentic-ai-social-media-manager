@@ -3,7 +3,11 @@
 Each statement is safe to repeat. Existing rows preserve approval preferences.
 The deployment migration runner records completion in its transaction.
 """
+import logging
+
 from sqlalchemy import inspect, text
+
+log = logging.getLogger(__name__)
 
 
 def upgrade(conn):
@@ -25,7 +29,20 @@ def upgrade(conn):
         for name, ddl in columns.items():
             if name not in existing:
                 conn.execute(text(f'ALTER TABLE {table} ADD COLUMN {name} {ddl}'))
-    conn.execute(text('CREATE UNIQUE INDEX IF NOT EXISTS uq_posts_request_key ON posts(request_key)'))
+    # Wave 22: best-effort like the other unique indexes — legacy
+    # duplicate request_keys must not brick every boot. Savepoint so
+    # a failure does not poison the Postgres migration transaction;
+    # clean duplicates and restart to get the index.
+    try:
+        with conn.begin_nested():
+            conn.execute(text(
+                'CREATE UNIQUE INDEX IF NOT EXISTS uq_posts_request_key '
+                'ON posts(request_key)'))
+    except Exception:
+        log.warning(
+            'migration: could not create uq_posts_request_key (legacy '
+            'duplicate data?); continuing without it — clean '
+            'duplicates and restart', exc_info=True)
 
 
 def record_versions(conn):

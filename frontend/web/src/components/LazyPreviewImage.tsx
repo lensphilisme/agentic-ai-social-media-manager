@@ -1,16 +1,105 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { retryAfterMs } from "@/lib/api";
 
 /**
  * Template preview that only loads when it is about to scroll into view.
  *
- * The Templates page and the template picker used to fetch every preview
- * up front (dozens of rendered PNGs inlined into the page). This fetches
- * one preview through the same-origin proxy (session cookie) once an
- * IntersectionObserver says the card is near the viewport — cards in a
- * hidden tab or far down the list cost nothing until seen.
+ * Wave 21 preview economy (template picker / Templates page):
+ * - Blob cache: a preview fetched once is reused across tab switches,
+ *   picker reopen, and duplicate cards instead of refetching (and
+ *   re-rendering server-side) every mount. LRU-capped at 60 entries;
+ *   evicted object URLs are revoked. The cache owns the URL — cards
+ *   no longer revoke on unmount, which used to break the next mount.
+ * - Concurrency cap: at most 4 preview fetches in flight. Opening a
+ *   28-template family used to fire 28 simultaneous render requests,
+ *   which is how the picker earned itself 429s on a free tier.
+ * - One retry on 429/5xx honouring Retry-After, then the honest
+ *   "Preview unavailable" placeholder.
  */
+
+const MAX_CONCURRENT = 4;
+const CACHE_LIMIT = 60;
+const cache = new Map<string, string>(); // path -> object URL (LRU order)
+const inFlight = new Map<string, Promise<string>>();
+let active = 0;
+const waiters: (() => void)[] = [];
+
+function cacheGet(path: string): string | null {
+  const hit = cache.get(path);
+  if (!hit) return null;
+  cache.delete(path);
+  cache.set(path, hit); // refresh LRU position
+  return hit;
+}
+
+function cacheSet(path: string, url: string) {
+  cache.set(path, url);
+  while (cache.size > CACHE_LIMIT) {
+    const oldest = cache.keys().next().value as string;
+    const evicted = cache.get(oldest);
+    cache.delete(oldest);
+    if (evicted) URL.revokeObjectURL(evicted);
+  }
+}
+
+async function acquire(): Promise<void> {
+  if (active < MAX_CONCURRENT) {
+    active++;
+    return;
+  }
+  await new Promise<void>((resolve) => waiters.push(resolve));
+  active++;
+}
+
+function release() {
+  active--;
+  waiters.shift()?.();
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function fetchPreview(path: string): Promise<string> {
+  const cached = cacheGet(path);
+  if (cached) return cached;
+  const existing = inFlight.get(path);
+  if (existing) return existing;
+  const promise = (async () => {
+    await acquire();
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const res = await fetch(`/api/backend${path}`, {
+          credentials: "same-origin",
+          cache: "no-store",
+          // Wave 58: no timeout meant a dead/cold backend held a
+          // semaphore slot forever and every later preview queued
+          // behind it as a permanent "Loading preview…".
+          signal: AbortSignal.timeout(60000),
+        });
+        if (res.ok) {
+          const url = URL.createObjectURL(await res.blob());
+          cacheSet(path, url);
+          return url;
+        }
+        const retryable = res.status === 429 || res.status >= 500;
+        if (!retryable || attempt >= 1) throw new Error(String(res.status));
+        await sleep(Math.max(retryAfterMs(res.headers.get("retry-after")) ?? 0, 800));
+      }
+    } finally {
+      release();
+      inFlight.delete(path);
+    }
+  })();
+  inFlight.set(path, promise);
+  return promise;
+}
+
+/** Test/observability hook: how many previews are cached right now. */
+export function previewCacheSize(): number {
+  return cache.size;
+}
+
 export function LazyPreviewImage({
   path,
   alt,
@@ -27,12 +116,16 @@ export function LazyPreviewImage({
 }) {
   const hostRef = useRef<HTMLSpanElement | null>(null);
   const [visible, setVisible] = useState(false);
-  const [src, setSrc] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState<{ path: string; url: string } | null>(null);
+  const [failedPath, setFailedPath] = useState<string | null>(null);
+  // Derived, not effect-synced: a cached preview paints on first
+  // render, and a path change never shows the previous image.
+  const src = loaded?.path === path ? loaded.url : cacheGet(path);
+  const failed = failedPath === path;
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || visible) return;
+    if (!host || visible || src) return;
     if (typeof IntersectionObserver === "undefined") {
       const fallback = window.setTimeout(() => setVisible(true), 0);
       return () => window.clearTimeout(fallback);
@@ -48,30 +141,20 @@ export function LazyPreviewImage({
     );
     observer.observe(host);
     return () => observer.disconnect();
-  }, [visible]);
+  }, [visible, src]);
 
   useEffect(() => {
-    if (!visible) return;
-    // Path changed (picker re-render with a new template): drop the
-    // stale preview/failure instead of showing the old image (whose
-    // object URL the cleanup below revokes) until the new one lands.
-    setSrc(null);
-    setFailed(false);
+    if (cacheGet(path) || !visible) return;
     let cancelled = false;
-    let objectUrl: string | null = null;
-    fetch(`/api/backend${path}`, { credentials: "same-origin", cache: "no-store" })
-      .then((res) => (res.ok ? res.blob() : Promise.reject(new Error(String(res.status)))))
-      .then((blob) => {
-        if (cancelled) return;
-        objectUrl = URL.createObjectURL(blob);
-        setSrc(objectUrl);
+    fetchPreview(path)
+      .then((url) => {
+        if (!cancelled) setLoaded({ path, url });
       })
       .catch(() => {
-        if (!cancelled) setFailed(true);
+        if (!cancelled) setFailedPath(path);
       });
     return () => {
       cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [visible, path]);
 
@@ -86,7 +169,7 @@ export function LazyPreviewImage({
       ref={hostRef}
       role="img"
       aria-label={failed ? unavailableText : `${alt} (loading)`}
-      className={`flex items-center justify-center border border-stroke bg-inset px-2 text-center text-sm text-muted ${placeholderClassName}`}
+      className={`flex items-center justify-center border border-stroke bg-inset px-2 text-center text-sm text-muted ${failed ? "" : "preview-shimmer"} ${placeholderClassName}`}
     >
       {failed ? unavailableText : "Loading preview…"}
     </span>

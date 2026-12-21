@@ -6,7 +6,7 @@ from typing import Any
 import requests
 
 from config.settings import settings
-from backend import ai_cache
+from backend import ai_cache, provider_resilience
 from backend.content_engine.providers.base import LLMProvider
 
 
@@ -72,25 +72,46 @@ class OpenAIProvider(LLMProvider):
             if cache_key:
                 payload["prompt_cache_key"] = cache_key
 
-            resp = requests.post(url, headers=headers, json=payload, timeout=60)
+            resp = requests.post(url, headers=headers, json=payload,
+                                 timeout=provider_resilience.provider_timeout(self.name))
             try:
                 data = resp.json()
             except ValueError:
-                raise RuntimeError(f"OpenAI non-JSON response: {resp.status_code} {resp.text[:2000]}")
+                # Wave 36: never embed the upstream body (it can echo
+                # prompt content); classify by status only. A 5xx
+                # non-JSON page is unavailable, a 200 is unusable.
+                if resp.status_code >= 400:
+                    raise provider_resilience.classify_http(
+                        self.name, resp.status_code, None,
+                        getattr(resp, "headers", None)) from None
+                raise provider_resilience.invalid_response(
+                    self.name, resp.status_code) from None
+            if not isinstance(data, dict):
+                raise provider_resilience.invalid_response(
+                    self.name, resp.status_code)
 
             if resp.status_code >= 400:
-                # Don't retry a bad API key.
-                if resp.status_code == 401:
-                    raise RuntimeError(f"OpenAI auth error: {resp.status_code} {data}")
+                # Structured error: auth surfaces, quota/rate/5xx fall
+                # through to the next provider, model issues try the
+                # next candidate model first.
+                err = provider_resilience.classify_http(
+                    self.name, resp.status_code, data,
+                    getattr(resp, "headers", None))
                 if self._looks_like_model_issue(resp.status_code, data):
-                    last_err = RuntimeError(f"OpenAI model error with {model}: {resp.status_code} {data}")
+                    last_err = provider_resilience.ProviderError(
+                        self.name, "model_unavailable",
+                        status=resp.status_code)
                     continue
-                raise RuntimeError(f"OpenAI error: {resp.status_code} {data}")
+                raise err
 
             # Responses API returns output items; find the first text chunk.
             out_text = None
-            for item in data.get("output", []):
-                for c in item.get("content", []):
+            for item in data.get("output", []) or []:
+                if not isinstance(item, dict):
+                    continue
+                for c in item.get("content", []) or []:
+                    if not isinstance(c, dict):
+                        continue
                     if c.get("type") == "output_text" and c.get("text"):
                         out_text = c["text"]
                         break
@@ -101,14 +122,20 @@ class OpenAIProvider(LLMProvider):
                 # Some responses may include a top-level output_text (older shapes).
                 out_text = data.get("output_text")
 
-            if not out_text:
-                raise RuntimeError(f"OpenAI: no output_text found in response: {data}")
+            if not out_text or not isinstance(out_text, str):
+                raise provider_resilience.invalid_response(
+                    self.name, resp.status_code)
 
             try:
-                return json.loads(out_text)
-            except json.JSONDecodeError as e:
-                raise RuntimeError(f"OpenAI returned invalid JSON: {e}: {out_text[:2000]}")
+                parsed = json.loads(out_text)
+            except json.JSONDecodeError:
+                raise provider_resilience.invalid_response(
+                    self.name, resp.status_code) from None
+            if not isinstance(parsed, dict):
+                raise provider_resilience.invalid_response(
+                    self.name, resp.status_code)
+            return parsed
 
         if last_err:
             raise last_err
-        raise RuntimeError("OpenAI: no candidate models to try")
+        raise provider_resilience.ProviderError(self.name, "config")

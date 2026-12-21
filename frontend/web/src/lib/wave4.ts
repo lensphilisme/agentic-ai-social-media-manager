@@ -31,24 +31,27 @@ export type AgentHealthItem = {
   status: string;
   plain_status: "healthy" | "idle" | "paused" | "needs_attention";
   plain_detail: string;
-  last_run_at: string | null;
-  last_run_status: string | null;
+  // Wave 50 summary=true omits nulls and the per-agent quota copy
+  // (read the top-level quota), queue draft/published, Page
+  // id/platform and token_status (derivable from pages).
+  last_run_at?: string | null;
+  last_run_status?: string | null;
   queue_depth: number;
   queue: {
     scheduled: number;
     queued: number;
-    draft: number;
-    published: number;
+    draft?: number;
+    published?: number;
     overdue: number;
   };
   failures: {
     failed_posts: number;
     failed_runs_7d: number;
-    last_error: string | null;
+    last_error?: string | null;
   };
-  pages: { id: number; name: string; platform: string; token_status: string }[];
-  token_status: string;
-  quota: {
+  pages: { id?: number; name: string; platform?: string; token_status: string }[];
+  token_status?: string;
+  quota?: {
     scope: string;
     day: string;
     timezone: string;
@@ -57,13 +60,15 @@ export type AgentHealthItem = {
     image_used: number;
     image_limit: number;
   };
-  next_scheduled_post_at: string | null;
-  next_posting_slot_at: string | null;
+  next_scheduled_post_at?: string | null;
+  next_posting_slot_at?: string | null;
 };
+
+export type AgentQuota = NonNullable<AgentHealthItem["quota"]>;
 
 export type AgentHealthResponse = {
   generated_at: string;
-  quota: AgentHealthItem["quota"];
+  quota: AgentQuota;
   summary: {
     agents: number;
     healthy: number;
@@ -81,6 +86,8 @@ export type EvergreenItem = {
   agent_name: string;
   page_id: number;
   content: string;
+  content_truncated?: boolean;
+  remix_preview?: string | null;
   post_status: string;
   published_time: string | null;
   evergreen: boolean;

@@ -382,8 +382,14 @@ class PwaAndShortcutFileTests(unittest.TestCase):
             (REPO / "frontend/web/public/manifest.webmanifest").read_text())
         self.assertEqual(manifest["display"], "standalone")
         self.assertEqual(manifest["start_url"], "/dashboard")
-        icon = manifest["icons"][0]["src"]
-        self.assertTrue((REPO / "frontend/web/public" / icon.lstrip("/")).exists())
+        # Wave 51: icons are generated from text by app route handlers
+        # (src/app/app-icon-*.png/route.ts), not committed PNGs in
+        # public/. Every manifest icon must resolve one way or the other.
+        for entry in manifest["icons"]:
+            icon = entry["src"].lstrip("/")
+            public_file = REPO / "frontend/web/public" / icon
+            route = REPO / "frontend/web/src/app" / icon / "route.ts"
+            self.assertTrue(public_file.exists() or route.exists(), icon)
 
     def test_service_worker_never_caches_api(self):
         sw = (REPO / "frontend/web/public/sw.js").read_text()
@@ -395,7 +401,12 @@ class PwaAndShortcutFileTests(unittest.TestCase):
         src = (REPO / "frontend/web/src/components/KeyboardShortcuts.tsx").read_text()
         self.assertIn("isContentEditable", src)
         self.assertIn('"INPUT", "TEXTAREA", "SELECT"', src)
-        self.assertIn("g d", src)
+        # SHORTCUTS table lives in lib/shortcuts.ts (extracted so the
+        # help centre and handler share one source); the handler must
+        # consume it, and the g d binding must still exist there.
+        self.assertIn('from "@/lib/shortcuts"', src)
+        table = (REPO / "frontend/web/src/lib/shortcuts.ts").read_text()
+        self.assertIn('"g d"', table)
         self.assertIn("?", src)
 
 

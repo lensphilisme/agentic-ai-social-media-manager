@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import { scrollBehavior } from "@/lib/motion";
 
 /**
  * Horizontally scrolling tab bar with edge-fade affordance.
@@ -36,7 +37,18 @@ export function TabScroller({
     const active = el?.querySelector<HTMLElement>(
       '[aria-selected="true"], [aria-current="page"], [aria-current="true"]',
     );
-    active?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+    if (!el || !active) return;
+    // Wave 117: scrollIntoView({inline:"nearest"}) leaves a partially
+    // visible active tab cut at the edge (arrow-key focus landed with
+    // the tab half off-screen at 390px). Adjust scrollLeft directly so
+    // the whole tab is inside the scroller, with a small pad.
+    const pad = 8;
+    const box = el.getBoundingClientRect();
+    const tab = active.getBoundingClientRect();
+    let delta = 0;
+    if (tab.left < box.left + pad) delta = tab.left - box.left - pad;
+    else if (tab.right > box.right - pad) delta = tab.right - box.right + pad;
+    if (delta) el.scrollBy({ left: delta, behavior: scrollBehavior() });
   }, []);
 
   useEffect(() => {

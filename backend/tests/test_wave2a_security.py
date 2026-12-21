@@ -143,9 +143,9 @@ class CaptionsDownloadSsrfTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(settings, "media_local_dir", tmp), \
                  patch.object(service, "safe_get",
-                              return_value=_fake_response(b"vid")) as fetch:
+                              return_value=_fake_response(b"\x00\x00\x00\x18ftypmp42vid")) as fetch:
                 path = service.download_media_url("https://example.com/clip.mp4")
-            self.assertEqual(path.read_bytes(), b"vid")
+            self.assertEqual(path.read_bytes(), b"\x00\x00\x00\x18ftypmp42vid")
             fetch.assert_called_once()
             self.assertEqual(fetch.call_args.kwargs["max_bytes"],
                              service.MAX_DOWNLOAD_BYTES)

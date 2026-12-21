@@ -352,11 +352,13 @@ class LongToShortsTests(ManualStudioTestBase):
 class UploadAndPagesTests(ManualStudioTestBase):
     def test_upload_image_returns_media_url(self):
         client = self.api_client()
-        # Minimal valid PNG bytes (1x1).
+        # Minimal valid PNG bytes (1x1, PIL-generated; the previous
+        # hand-typed fixture had a bad IDAT checksum and Wave 19's
+        # decode-verify correctly rejected it as unreadable).
         png = (
             b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\x0f\x00"
-            b"\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00"
+            b"\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\x00\x00IEND\xaeB`\x82"
         )
         res = client.post("/manual/upload", files={"file": ("test.png", io.BytesIO(png), "image/png")})
         self.assertEqual(res.status_code, 200, res.text)

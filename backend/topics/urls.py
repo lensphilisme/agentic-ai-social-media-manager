@@ -36,6 +36,10 @@ def normalize_feed_url(raw: str) -> str:
         raise FeedUrlError(f"URL is longer than {MAX_FEED_URL_LENGTH} characters")
     if any(ch.isspace() for ch in s):
         raise FeedUrlError("URL contains spaces — paste one feed URL per line")
+    # Wave 68: control chars / backslash smuggling were stored verbatim
+    # (a NUL host reached the DB); reject like every other URL field.
+    if "\\" in s or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s):
+        raise FeedUrlError("URL contains characters that cannot be used in a feed link")
 
     if "://" not in s:
         scheme_match = _SCHEME_RE.match(s)
@@ -61,14 +65,40 @@ def normalize_feed_url(raw: str) -> str:
     host = (parts.hostname or "").strip().rstrip(".").lower()
     if not host:
         raise FeedUrlError("URL has no host (expected something like https://example.com/feed.xml)")
-    if host == "localhost" or host.endswith(".local") or host.endswith(".localhost"):
+    if host == "localhost" or host.endswith(
+            (".local", ".localhost", ".internal")):
         raise FeedUrlError("Local addresses cannot be used as RSS feeds")
+    # Wave 68: inet_aton spellings (127.1, 0x7f.1, 0177.0.0.1) are not
+    # ipaddress-parseable, so they slipped past the private-IP check
+    # below and were stored as enabled sources; the fetch guard caught
+    # them later, but the stored row should never exist.
+    from backend.validation import host_is_ip_spelling
+
+    if host_is_ip_spelling(host):
+        try:
+            spelled = ipaddress.ip_address(host)
+        except ValueError:
+            raise FeedUrlError(
+                "Private or reserved IP addresses cannot be used as RSS feeds"
+            ) from None
+        if not spelled.is_global or spelled.is_multicast:
+            raise FeedUrlError(
+                "Private or reserved IP addresses cannot be used as RSS feeds")
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         ip = None
     if ip is not None and not ip.is_global:
         raise FeedUrlError("Private or reserved IP addresses cannot be used as RSS feeds")
+    # Wave 92: NAT64 prefixes embedding a private IPv4 (see
+    # backend/security/http.py) pass is_global; reject at store time too.
+    if isinstance(ip, ipaddress.IPv6Address) and (
+            ip in ipaddress.ip_network("64:ff9b::/96")
+            or ip in ipaddress.ip_network("64:ff9b:1::/48")):
+        embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if not embedded.is_global or embedded.is_multicast:
+            raise FeedUrlError(
+                "Private or reserved IP addresses cannot be used as RSS feeds")
     if ip is None and "." not in host:
         raise FeedUrlError("Host does not look like a public website (no dot in the name)")
     if port is not None and port not in {80, 443}:
