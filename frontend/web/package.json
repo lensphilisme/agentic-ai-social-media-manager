@@ -7,7 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:a11y": "node scripts/a11y-check.mjs"
+    "test:a11y": "node scripts/a11y-check.mjs",
+    "test:pwa": "node scripts/perf-budget.mjs --source-only",
+    "test:perf": "node scripts/perf-budget.mjs",
+    "bundle:report": "node scripts/bundle-report.mjs"
   },
   "dependencies": {
     "animejs": "^4.5.0",

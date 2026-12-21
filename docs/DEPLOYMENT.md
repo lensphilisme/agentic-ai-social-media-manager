@@ -17,7 +17,19 @@ and Redis ports bind to loopback. Restrict host access with the OS firewall.
 Do not trust arbitrary client `X-Forwarded-For` headers. Uvicorn starts with
 `--no-proxy-headers`; the Next server signs gateway identities with a fresh HMAC
 that binds the HTTP method and path. Backend requests must carry that signature
-when `PROXY_SHARED_SECRET` is configured. Set the optional
+when `PROXY_SHARED_SECRET` is configured.
+
+Gateway HMAC v2 (Wave 22) also binds `sha256(body)` and a single-use nonce
+(`x-agentic-signature-version: 2`), so a captured signature cannot be replayed
+with a substituted body, and an exact replay inside the 30 s freshness window
+is refused by the instance that saw the original (the nonce cache is
+per-process; body-binding holds on every instance). Rollout: deploy backend
+and frontend in any order — the backend accepts legacy v1 signatures while
+`GATEWAY_HMAC_REQUIRE_V2` is unset/false, and a declared-v2 request never
+falls back to v1. Once the v2 frontend is live everywhere, set
+`GATEWAY_HMAC_REQUIRE_V2=true` on the backend to close the compat window.
+Frontend rollback lever: `PROXY_HMAC_VERSION=1` on the frontend re-emits v1
+(only works while the backend window is open). Set the optional
 `TRUSTED_CLIENT_IP_HEADER` to the SAME header name on the frontend and the
 backend, only when the HTTPS gateway overwrites that header on every request
 and direct access to Next.js is blocked. The frontend accepts only a single
@@ -222,7 +234,9 @@ Meta app dashboard setup (developers.facebook.com → your app):
      (backend host — Meta POSTs the signed_request there; it returns a
      confirmation code + status URL). The human-readable instructions page
      stays at `https://agentic-ai-social-media-manager.vercel.app/data-deletion`.
-   - App icon: upload `frontend/web/public/app-icon-1024.png` (1024×1024).
+   - App icon: download `https://agentic-ai-social-media-manager.vercel.app/app-icon-1024.png`
+     (1024×1024, generated from text SVG in `frontend/web/src/lib/app-icon.ts` —
+     no binary icon ships in the repo) and upload it.
 3. The login dialog requests `pages_show_list`, `pages_read_engagement`,
    `pages_manage_posts`, `pages_manage_engagement`, `instagram_basic`, and
    `instagram_content_publish` — exactly the permissions the publishing and

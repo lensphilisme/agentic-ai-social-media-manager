@@ -25,14 +25,15 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import func, or_, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import and_, case, func, or_, text
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from backend import ai_cache
@@ -74,6 +75,26 @@ VIDEO_ART_IMAGE_LIMIT = 6
 FAIRNESS_WINDOW = 4
 FAIRNESS_RECENT_S = 600
 CLAIM_SCAN_PER_USER = 20  # == max claim limit; next rows enter next scan
+
+# Wave 101 claim lease: a worker that claimed a row and then died
+# (crash, restart, lost session) used to pin it in "processing"
+# until expiry -- up to an hour, with pending_count at 0 so the
+# hook never even woke to look. A claim older than the lease is
+# returned to pending by the next claim() (and counted by
+# pending_count so the hook wakes). The lease is generous vs the
+# normal answer time; if the original worker is merely slow, its
+# respond can still win the CAS from pending, and the second
+# claimant's respond then conflicts -- exactly one answer stands,
+# at worst some duplicate work. Recovery also requires enough
+# lifetime left for a second attempt to matter.
+CLAIM_LEASE_S = {"text": 300, "image": 600, "video": 600}
+CLAIM_RECOVERY_MIN_TTL_S = 60
+
+# Wave 101: enqueue's dedupe-lookup + cap-count + insert must be
+# atomic in-process too. Postgres had the advisory lock, but on
+# SQLite concurrent distinct enqueues all observed active < cap
+# and overshot the per-user/global caps (probe: cap 4 -> 6 rows).
+_enqueue_lock = threading.Lock()
 
 # Plain-language, user-facing copy for every queue state. No developer
 # vocabulary ("gateway", "queue", request ids, raw errors): these strings
@@ -150,13 +171,49 @@ def _not_expired(now: datetime):
     return or_(GatewayRequest.expires_at.is_(None), GatewayRequest.expires_at > now)
 
 
+def _refund_quota(user_id: int | None, params: dict[str, Any] | None) -> None:
+    """Give back the quota reservation tied to a gateway row whose
+    work will never be delivered (failed/expired). Wave 101: the
+    media route reserved image quota at enqueue and only refunded
+    enqueue-time failures -- a request that later expired or was
+    failed by the worker kept the charge for media never made.
+    The reservation token rides in params (excluded from dedupe/
+    cache identity, stripped from the claim payload); refund is
+    token-CAS exactly-once in quotas, so concurrent sweeps/fails
+    cannot double-refund or steal another reservation. Rows
+    without a token (legacy/system) refund nothing -- there is no
+    attributable reservation to give back."""
+    params = params or {}
+    token = params.get("_quota_token")
+    kind = params.get("_quota_kind")
+    if user_id is None or not token or kind not in {"text", "image"}:
+        return
+    try:
+        from backend.security.quotas import refund_generation
+
+        refund_generation(user_id, kind, token=str(token))
+    except Exception:  # noqa: BLE001 - refund must not break transitions
+        logger.exception("gateway quota refund failed user=%s", user_id)
+
+
 def sweep_expired(db: Session) -> int:
     """Mark pending/processing rows past expiry as expired (lazy).
 
     One conditional UPDATE, so a row concurrently completed by a
-    respond CAS is never flipped to expired afterwards.
+    respond CAS is never flipped to expired afterwards. Rows that
+    actually transitioned to expired refund their quota token
+    (re-checked after the UPDATE: a row a concurrent respond won
+    is "done" here and keeps its charge).
     """
     now = _now()
+    expiring = (
+        db.query(GatewayRequest.id, GatewayRequest.user_id,
+                 GatewayRequest.params_json)
+        .filter(GatewayRequest.status.in_(ACTIVE))
+        .filter(GatewayRequest.expires_at.isnot(None))
+        .filter(GatewayRequest.expires_at <= now)
+        .all()
+    )
     count = (
         db.query(GatewayRequest)
         .filter(GatewayRequest.status.in_(ACTIVE))
@@ -175,14 +232,80 @@ def sweep_expired(db: Session) -> int:
         )
     )
     db.commit()
+    refundable = [(rid, uid, params) for rid, uid, params in expiring
+                  if (params or {}).get("_quota_token")]
+    if refundable:
+        expired_ids = {
+            rid for (rid,) in db.query(GatewayRequest.id).filter(
+                GatewayRequest.id.in_([r[0] for r in refundable]),
+                GatewayRequest.status == "expired").all()
+        }
+        for rid, uid, params in refundable:
+            if rid in expired_ids:
+                _refund_quota(uid, params)
     return int(count or 0)
 
 
+def _stale_claim_filter(now: datetime, kind: str):
+    return (
+        GatewayRequest.status == "processing",
+        GatewayRequest.kind == kind,
+        GatewayRequest.claimed_at.isnot(None),
+        GatewayRequest.claimed_at
+        <= now - timedelta(seconds=CLAIM_LEASE_S[kind]),
+        or_(GatewayRequest.expires_at.is_(None),
+            GatewayRequest.expires_at
+            > now + timedelta(seconds=CLAIM_RECOVERY_MIN_TTL_S)),
+    )
+
+
+def recover_stale_claims(db: Session) -> int:
+    """Return lease-expired processing rows to pending (wave 101).
+
+    Conditional UPDATE per kind: a row a concurrent respond/fail
+    just completed is terminal and untouched; a row re-claimed in
+    the meantime has a fresh claimed_at and is untouched."""
+    now = _now()
+    total = 0
+    for kind in CLAIM_LEASE_S:
+        total += (
+            db.query(GatewayRequest)
+            .filter(*_stale_claim_filter(now, kind))
+            .update(
+                {GatewayRequest.status: "pending",
+                 GatewayRequest.claimed_at: None},
+                synchronize_session=False,
+            )
+            or 0
+        )
+    db.commit()
+    if total:
+        logger.info("gateway recovered %d stale claim(s)", total)
+    return int(total)
+
+
 def pending_count(db: Session) -> int:
-    sweep_expired(db)
+    """Unexpired pending rows, read-only (wave 14).
+
+    This is the public hook poll: it used to sweep_expired() first —
+    an UPDATE+commit on every poll, even when nothing had expired,
+    putting a write transaction on the hottest read path. Expired
+    rows are simply not counted; enqueue/claim still sweep them.
+    """
+    now = _now()
+    # Wave 101: lease-expired processing rows are claimable work
+    # again; counting them (read-only, still no write on the poll
+    # path) is what wakes the hook to run the recovering claim.
+    # Wave 105: one OR query, not 1 + len(CLAIM_LEASE_S) counts —
+    # this is the hottest read path (wave 14 one-query contract).
     return (
         db.query(GatewayRequest)
-        .filter(GatewayRequest.status == "pending")
+        .filter(or_(
+            and_(GatewayRequest.status == "pending",
+                 _not_expired(now)),
+            *(and_(*_stale_claim_filter(now, kind))
+              for kind in CLAIM_LEASE_S),
+        ))
         .count()
     )
 
@@ -200,11 +323,25 @@ def _validate_media_url(media_url: str) -> str:
     if not url or url != media_url or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in url):
         raise GatewayValidationError("media_url is not a valid URL")
     if url.startswith("/media-files/") and not url.startswith("//") and "\\" not in url:
+        # Wave 116: traversal (%-encoded too) never reaches the
+        # storage/fetch sinks that consume this value.
+        from urllib.parse import unquote
+        key = unquote(url[len("/media-files/"):].split("?", 1)[0])
+        if (not key or key.startswith("/") or "//" in key or key.endswith("/")
+                or any(part in {".", ".."} for part in key.split("/"))):
+            raise GatewayValidationError("media_url is not a valid URL")
         return url
-    parts = urlsplit(url)
-    if parts.scheme in {"http", "https"} and parts.netloc:
-        return url
-    raise GatewayValidationError("media_url must be an http(s) URL or a /media-files/ path")
+    # Wave 116: downstream renderers fetch this URL server-side, so
+    # private/reserved literals and internal names are SSRF, not media.
+    from backend.validation import validate_http_url
+    if (urlsplit(url).hostname or "").lower().rstrip(".") == "localhost":
+        raise GatewayValidationError(
+            "media_url must be an http(s) URL or a /media-files/ path")
+    try:
+        return validate_http_url(url)
+    except ValueError:
+        raise GatewayValidationError(
+            "media_url must be an http(s) URL or a /media-files/ path") from None
 
 
 def validate_params(params: dict[str, Any] | None) -> dict[str, Any]:
@@ -294,6 +431,9 @@ def _dedupe_lookup(db: Session, *, kind: str, dedupe_hash: str,
     base = db.query(GatewayRequest).filter(
         GatewayRequest.kind == kind,
         GatewayRequest.dedupe_hash == dedupe_hash,
+        # Wave 61: opt-out rows never serve as a dedupe target
+        # (mirrors the uq_gateway_active_dedupe index predicate).
+        GatewayRequest.dedupe_opt_out.is_(False),
     )
     base = base.filter(
         GatewayRequest.user_id.is_(None) if user_id is None
@@ -416,6 +556,8 @@ def enqueue(
     params: dict[str, Any] | None = None,
     user_id: int | None = None,
     ttl_seconds: int | None = None,
+    quota_token: str | None = None,
+    quota_kind: str | None = None,
 ) -> GatewayRequest:
     if kind not in KINDS:
         raise GatewayValidationError(f"unknown gateway request kind: {kind}")
@@ -430,10 +572,40 @@ def enqueue(
         )
     params = validate_params(params)
     validate_batch_params(kind, params)
+    if quota_token and user_id is not None \
+            and quota_kind in {"text", "image"}:
+        # Attributable reservation for fail/expire refund (see
+        # _refund_quota). Control keys: excluded from dedupe/cache
+        # identity and stripped from the claim payload.
+        params = {**params, "_quota_token": str(quota_token),
+                  "_quota_kind": quota_kind}
     sweep_expired(db)
+    # Dedupe lookup + cap count + insert under one in-process lock
+    # (Postgres additionally takes the advisory lock inside).
+    with _enqueue_lock:
+        return _enqueue_locked(
+            db, kind=kind, prompt=prompt, params=params,
+            prompt_chars=prompt_chars, user_id=user_id,
+            ttl_seconds=ttl_seconds)
+
+
+def _enqueue_locked(
+    db: Session,
+    *,
+    kind: str,
+    prompt: dict[str, Any],
+    params: dict[str, Any],
+    prompt_chars: int,
+    user_id: int | None,
+    ttl_seconds: int | None,
+) -> GatewayRequest:
     dedupe_hash = ai_cache.gateway_dedupe_hash(
         kind=kind, prompt=prompt, params=params)
     dedupe_opt_out = params.get("dedupe") is False or bool(params.get("no_cache"))
+    # Wave 61: rows enqueued while the cache is disabled are also
+    # dedupe-ineligible, so the partial unique index can never
+    # reject a duplicate the lookup was not allowed to reuse.
+    dedupe_eligible = ai_cache.enabled() and not dedupe_opt_out
     # Serialize the count-then-insert cap check on Postgres with a
     # transaction-scoped advisory lock; on SQLite the write itself
     # serializes (best-effort cap under a same-instant race).
@@ -443,7 +615,7 @@ def enqueue(
     # queue slot and must not be rejected by a full queue. The lookup
     # runs under the same advisory lock as count-then-insert, so two
     # concurrent identical enqueues cannot both miss on Postgres.
-    if ai_cache.enabled() and not dedupe_opt_out:
+    if dedupe_eligible:
         existing = _dedupe_lookup(
             db, kind=kind, dedupe_hash=dedupe_hash,
             user_id=user_id, params=params)
@@ -462,6 +634,9 @@ def enqueue(
                     "gateway request deduped kind=%s id=%s status=%s",
                     kind, existing.id, existing.status)
                 return existing
+        # Wave 36: count real dedupe lookups that missed, so the
+        # cache hit rate has an honest denominator.
+        ai_cache._count("gateway_dedupe_misses")
     active_q = db.query(GatewayRequest).filter(GatewayRequest.status.in_(ACTIVE))
     active = active_q.count()
     if active >= settings.muse_gateway_max_pending:
@@ -488,21 +663,51 @@ def enqueue(
     # (and the caps above) effectively forever.
     ttl = ttl_seconds or (settings.muse_gateway_timeout_s + 120)
     ttl = max(30, min(int(ttl), 3600))
-    row = GatewayRequest(
-        id=str(uuid.uuid4()),
-        kind=kind,
-        status="pending",
-        user_id=user_id,
-        prompt_json=prompt,
-        params_json=params,
-        dedupe_hash=dedupe_hash,
-        expires_at=_now() + timedelta(seconds=ttl),
-    )
-    db.add(row)
-    db.commit()
-    db.refresh(row)
-    logger.info("gateway request queued kind=%s id=%s", kind, row.id)
-    return row
+    # Wave 61: uq_gateway_active_dedupe makes the insert itself the
+    # dedupe arbiter on SQLite too (Postgres already serialized on
+    # the advisory lock). Losing that race is a dedupe hit, not an
+    # error: roll back and return the winner. If the winner left
+    # the active set between our failed insert and the lookup
+    # (completed/expired), retry the insert once.
+    for attempt in (1, 2):
+        row = GatewayRequest(
+            id=str(uuid.uuid4()),
+            kind=kind,
+            status="pending",
+            user_id=user_id,
+            prompt_json=prompt,
+            params_json=params,
+            dedupe_hash=dedupe_hash,
+            dedupe_opt_out=not dedupe_eligible,
+            expires_at=_now() + timedelta(seconds=ttl),
+        )
+        db.add(row)
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if not dedupe_eligible:
+                raise
+            existing = _dedupe_lookup(
+                db, kind=kind, dedupe_hash=dedupe_hash,
+                user_id=user_id, params=params)
+            if existing is None:
+                if attempt == 1:
+                    continue
+                raise
+            existing._ai_cache_deduped = True  # type: ignore[attr-defined]
+            ai_cache._count("gateway_dedupe_hits")
+            ai_cache.record_saving(
+                prompt_chars=prompt_chars,
+                kind=f"gateway:{kind}:{existing.status}")
+            logger.info(
+                "gateway request deduped on insert race kind=%s id=%s",
+                kind, existing.id)
+            return existing
+        db.refresh(row)
+        logger.info("gateway request queued kind=%s id=%s", kind, row.id)
+        return row
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 def fair_order(
@@ -554,6 +759,7 @@ def claim(db: Session, *, limit: int = 5) -> list[GatewayRequest]:
     skipping rows lost to a race.
     """
     sweep_expired(db)
+    recover_stale_claims(db)
     limit = max(1, min(int(limit or 5), 20))
     claimed_ids: list[str] = []
     tried: set[str] = set()
@@ -604,18 +810,24 @@ def claim(db: Session, *, limit: int = 5) -> list[GatewayRequest]:
             .group_by(GatewayRequest.user_id)
             .all()
         }
-        # Recently claimed work counts toward the base too (capped in
-        # fair_order): finishing fast must not let a flooder re-take
-        # level 0 ahead of a user who waited through the window.
+        # Recently *completed* work counts toward the base too
+        # (capped in fair_order): finishing fast must not let a
+        # flooder re-take level 0 ahead of a user who waited through
+        # the window. Wave 101: processing and recently-done are
+        # distinct rows, so they add -- the old max() undercounted
+        # a user with both (2 processing + 2 just done ranked as 2,
+        # not 4). Failed/expired claims were never served and do
+        # not count against the user.
         recent_since = now - timedelta(seconds=FAIRNESS_RECENT_S)
         for user_id, count in (
             db.query(GatewayRequest.user_id, func.count(GatewayRequest.id))
+            .filter(GatewayRequest.status == "done")
             .filter(GatewayRequest.claimed_at.isnot(None))
             .filter(GatewayRequest.claimed_at >= recent_since)
             .group_by(GatewayRequest.user_id)
             .all()
         ):
-            in_flight[user_id] = max(in_flight.get(user_id, 0), int(count))
+            in_flight[user_id] = in_flight.get(user_id, 0) + int(count)
         candidates = fair_order(pending, in_flight)[: limit - len(claimed_ids)]
         if not candidates:
             break
@@ -719,16 +931,42 @@ def respond(
     existing = db.get(GatewayRequest, request_id)
     if existing is None:
         return None
+    if media_value and media_value.startswith("/media-files/"):
+        # Wave 116: a stored-media answer must belong to the request
+        # owner (or be this gateway's own upload for system rows) —
+        # never another tenant's predictable key pasted into a render.
+        from fastapi import HTTPException as _HTTPException
+        from backend.security.media import check_media_owner, private_key
+        key = private_key(media_value)
+        if existing.user_id is None:
+            if not (key or "").startswith("gateway/"):
+                raise GatewayValidationError(
+                    "media_url must be this gateway's uploaded media")
+        else:
+            try:
+                check_media_owner(db, key, existing.user_id)
+            except _HTTPException:
+                raise GatewayValidationError(
+                    "media_url must be media owned by the requester") from None
     if existing.kind == "text" and text_value is None:
         raise GatewayValidationError("text gateway request needs response_text")
     if existing.kind in {"image", "video"} and media_value is None:
         raise GatewayValidationError(f"{existing.kind} gateway request needs media_url")
+    # Wave 101: a malformed worker answer carrying the other kind's
+    # field must not store it -- a text row with a media_url (or an
+    # image row with response_text) surfaces stray worker data in
+    # the status payload and cache seeding. Keep only the field
+    # the kind actually delivers.
+    if existing.kind == "text":
+        media_value = None
+    else:
+        text_value = None
     row = _transition(
         db,
         request_id=request_id,
         values={
             GatewayRequest.status: "done",
-            GatewayRequest.response_text: response_text if text_value else None,
+            GatewayRequest.response_text: text_value,
             GatewayRequest.media_url: media_value,
             GatewayRequest.error: None,
             GatewayRequest.completed_at: _now(),
@@ -784,7 +1022,7 @@ def _populate_ai_cache(db: Session, row: GatewayRequest) -> None:
 
 
 def fail(db: Session, *, request_id: str, error: str) -> GatewayRequest | None:
-    return _transition(
+    row = _transition(
         db,
         request_id=request_id,
         values={
@@ -793,6 +1031,9 @@ def fail(db: Session, *, request_id: str, error: str) -> GatewayRequest | None:
             GatewayRequest.completed_at: _now(),
         },
     )
+    if row is not None:
+        _refund_quota(row.user_id, row.params_json)
+    return row
 
 
 def wait_for_result(
@@ -851,7 +1092,7 @@ def wait_for_result(
             # Free the queue slot if nobody claimed it yet; a claimed
             # (processing) row is left alone -- its respond CAS decides.
             try:
-                db.query(GatewayRequest).filter(
+                won = db.query(GatewayRequest).filter(
                     GatewayRequest.id == request_id,
                     GatewayRequest.status == "pending",
                 ).update(
@@ -861,6 +1102,15 @@ def wait_for_result(
                     synchronize_session=False,
                 )
                 db.commit()
+                if won:
+                    # This wait expired the row itself: refund its
+                    # quota token (a processing row is left alone
+                    # above -- its respond/fail/sweep decides).
+                    db.expire_all()
+                    expired_row = db.get(GatewayRequest, request_id)
+                    if expired_row is not None:
+                        _refund_quota(expired_row.user_id,
+                                      expired_row.params_json)
             except Exception:
                 db.rollback()
             raise GatewayError(USER_MESSAGES["expired"] + " (timeout)")
@@ -873,10 +1123,23 @@ def request_payload(row: GatewayRequest) -> dict[str, Any]:
         "id": row.id,
         "kind": row.kind,
         "prompt": row.prompt_json or {},
-        "params": row.params_json or {},
+        # Quota reservation token is broker-internal accounting,
+        # never worker-facing data.
+        "params": {k: v for k, v in (row.params_json or {}).items()
+                   if k not in {"_quota_token", "_quota_kind"}},
         "created_at": _aware(row.created_at).isoformat() if row.created_at else None,
         "expires_at": _aware(row.expires_at).isoformat() if row.expires_at else None,
     }
+
+
+def _provider_metrics() -> dict[str, Any]:
+    try:
+        from backend import provider_resilience
+
+        return provider_resilience.metrics_snapshot()
+    except Exception:  # noqa: BLE001 - health must never break
+        logger.debug("provider metrics failed", exc_info=True)
+        return {"scope": "this_process", "providers": {}}
 
 
 def hook_health(db: Session, *, now: datetime | None = None,
@@ -898,30 +1161,36 @@ def hook_health(db: Session, *, now: datetime | None = None,
     in-progress) request has outlived the normal wait window with no
     newer claim/answer activity, ``idle``/``healthy`` otherwise.
     """
-    sweep_expired(db)
     now = _aware(now) or _now()
     stale_after_s = int(settings.muse_gateway_timeout_s)
 
-    def _count(status: str) -> int:
-        return db.query(GatewayRequest).filter(GatewayRequest.status == status).count()
-
-    def _oldest(status: str) -> datetime | None:
-        value = (
-            db.query(func.min(GatewayRequest.created_at))
-            .filter(GatewayRequest.status == status)
-            .scalar()
-        )
-        return _aware(value)
-
-    def _latest(column) -> datetime | None:
-        return _aware(db.query(func.max(column)).scalar())
-
-    pending = _count("pending")
-    processing = _count("processing")
-    oldest_pending = _oldest("pending")
-    oldest_processing = _oldest("processing")
-    last_claimed = _latest(GatewayRequest.claimed_at)
-    last_answered = _latest(GatewayRequest.completed_at)
+    # Wave 14: one aggregate query, read-only. This used to sweep
+    # (UPDATE+commit) plus 6 separate count/min/max queries on every
+    # dashboard poll. Expired active rows are excluded from the
+    # pending/processing counts exactly as the sweep made them;
+    # enqueue/claim still perform the actual expiry transition.
+    unexpired = _not_expired(now)
+    row = db.query(
+        func.coalesce(func.sum(case(
+            ((GatewayRequest.status == "pending") & unexpired, 1),
+            else_=0)), 0),
+        func.coalesce(func.sum(case(
+            ((GatewayRequest.status == "processing") & unexpired, 1),
+            else_=0)), 0),
+        func.min(case(
+            ((GatewayRequest.status == "pending") & unexpired,
+             GatewayRequest.created_at))),
+        func.min(case(
+            ((GatewayRequest.status == "processing") & unexpired,
+             GatewayRequest.created_at))),
+        func.max(GatewayRequest.claimed_at),
+        func.max(GatewayRequest.completed_at),
+    ).one()
+    pending, processing = int(row[0] or 0), int(row[1] or 0)
+    oldest_pending = _aware(row[2])
+    oldest_processing = _aware(row[3])
+    last_claimed = _aware(row[4])
+    last_answered = _aware(row[5])
     activity = [t for t in (last_claimed, last_answered) if t is not None]
     last_activity = max(activity) if activity else None
 
@@ -974,8 +1243,97 @@ def hook_health(db: Session, *, now: datetime | None = None,
             "last_activity_at": last_activity.isoformat() if last_activity else None,
             "stale_after_s": stale_after_s,
             "ai_cache": ai_cache.metrics_snapshot(db),
+            # Wave 36: queue metrics UI data (admin detail only, same
+            # gate as the ages above) + provider attempt metrics.
+            "queue": queue_metrics(db, now=now, pending=pending,
+                                   processing=processing),
+            "providers": _provider_metrics(),
         })
     return health
+
+
+def _percentile(sorted_values: list[float], pct: float) -> int | None:
+    if not sorted_values:
+        return None
+    index = min(len(sorted_values) - 1,
+                max(0, int(round(pct * (len(sorted_values) - 1)))))
+    return int(sorted_values[index])
+
+
+def queue_metrics(db: Session, *, now: datetime | None = None,
+                  pending: int, processing: int) -> dict[str, Any]:
+    """Queue metrics for the admin health detail / UI data (Wave 36).
+
+    Counts, kinds and durations only -- never prompts, ids, or user
+    ids. Outcome/duration stats cover the last 24h, bounded to the
+    newest 1000 terminal rows so a health poll stays cheap; rates
+    are None (not 0) when there is no data to rate.
+    """
+    now = _aware(now) or _now()
+    unexpired = _not_expired(now)
+    by_kind: dict[str, dict[str, int]] = {
+        kind: {"pending": 0, "processing": 0} for kind in sorted(KINDS)}
+    for kind, status, count in (
+        db.query(GatewayRequest.kind, GatewayRequest.status,
+                 func.count(GatewayRequest.id))
+        .filter(GatewayRequest.status.in_(ACTIVE), unexpired)
+        .group_by(GatewayRequest.kind, GatewayRequest.status)
+        .all()
+    ):
+        if kind in by_kind and status in by_kind[kind]:
+            by_kind[kind][status] = int(count or 0)
+    capacity = max(1, int(settings.muse_gateway_max_pending))
+    active = pending + processing
+    since = now - timedelta(hours=24)
+    terminal = (
+        db.query(GatewayRequest.status, GatewayRequest.created_at,
+                 GatewayRequest.claimed_at, GatewayRequest.completed_at)
+        .filter(GatewayRequest.status.in_(TERMINAL),
+                GatewayRequest.completed_at.isnot(None),
+                GatewayRequest.completed_at >= since)
+        .order_by(GatewayRequest.completed_at.desc())
+        .limit(1000)
+        .all()
+    )
+    outcomes = {status: 0 for status in sorted(TERMINAL)}
+    turnaround: list[float] = []   # created -> done
+    wait_to_claim: list[float] = []  # created -> claimed
+    for status, created, claimed, completed in terminal:
+        if status in outcomes:
+            outcomes[status] += 1
+        created, claimed, completed = _aware(created), _aware(claimed), _aware(completed)
+        if status == "done" and created and completed:
+            turnaround.append(max(0.0, (completed - created).total_seconds()))
+        if created and claimed:
+            wait_to_claim.append(max(0.0, (claimed - created).total_seconds()))
+    turnaround.sort()
+    wait_to_claim.sort()
+    finished = sum(outcomes.values())
+    return {
+        "by_kind": by_kind,
+        "active": active,
+        "capacity": capacity,
+        "utilization_pct": round(100.0 * active / capacity, 1),
+        "capacity_state": ("full" if active >= capacity
+                           else "busy" if active >= capacity / 2 else "ok"),
+        "last_24h": {
+            "outcomes": outcomes,
+            "finished": finished,
+            "success_rate": (round(outcomes["done"] / finished, 4)
+                             if finished else None),
+            "sample_capped": finished >= 1000,
+            "turnaround_s": {
+                "median": _percentile(turnaround, 0.5),
+                "p95": _percentile(turnaround, 0.95),
+                "samples": len(turnaround),
+            },
+            "wait_to_claim_s": {
+                "median": _percentile(wait_to_claim, 0.5),
+                "p95": _percentile(wait_to_claim, 0.95),
+                "samples": len(wait_to_claim),
+            },
+        },
+    }
 
 
 def status_payload(row: GatewayRequest) -> dict[str, Any]:

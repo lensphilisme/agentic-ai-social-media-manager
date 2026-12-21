@@ -180,6 +180,36 @@ def schedule_series(series_id: int, payload: ScheduleRequest, request: Request,
     return {"ok": True, **result}
 
 
+@router.post("/{series_id}/schedule-preview")
+def schedule_preview(series_id: int, payload: ScheduleRequest,
+                     request: Request,
+                     db: Session = Depends(get_db)) -> dict:
+    """Dry-run scheduling (wave 32): planned part times + queue
+    conflicts, zero writes. Same planner math as /schedule, so the
+    preview is what applying would do. No audit row: nothing changed.
+    """
+    user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
+    series = _owned(db, owner_id, series_id)
+    # Preview with the would-be agent/Page without persisting them.
+    agent_id, page_id = series.agent_id, series.page_id
+    if payload.agent_id is not None:
+        series.agent_id = payload.agent_id
+    if payload.page_id is not None:
+        series.page_id = payload.page_id
+    try:
+        result = series_planner.preview_schedule_series(
+            db, user_id=owner_id, series=series,
+            start_at=payload.start_at, cadence_hours=payload.cadence_hours)
+    except (ValueError, LookupError) as exc:
+        db.rollback()
+        raise _error(exc) from exc
+    finally:
+        series.agent_id, series.page_id = agent_id, page_id
+        db.expunge(series)
+    return {"ok": True, **result}
+
+
 @router.patch("/{series_id}/parts/{part_number}")
 def patch_part(series_id: int, part_number: int, payload: PartPatch,
                request: Request, db: Session = Depends(get_db)) -> dict:

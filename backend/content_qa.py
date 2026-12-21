@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import io
 import re
+import unicodedata
 from pathlib import Path
 
 # A body shorter than this is a stub, not content ("Save this." is an
@@ -47,6 +48,17 @@ MIN_BODY_WORDS = 3
 # Roles that legitimately carry no body: cover = hook only, end/cta =
 # one ask. Every other role must carry a real body.
 BODY_EXEMPT_ROLES = frozenset({"cover", "end", "cta"})
+# Wave 74 echo-body: a body that mostly restates its heading ("Track
+# every dollar weekly, yes really do it") adds no content even though
+# it is neither empty nor an exact copy. It fails when at least half
+# its tokens are heading tokens AND it carries no concrete specific
+# (number/date) the heading lacks — a body that repeats the heading
+# then delivers a figure is elaboration, not echo.
+ECHO_HEADING_SHARE_MIN = 0.5
+# Wave 74 near-duplicate slide bodies: two slides whose bodies are
+# >=85% similar (one word swapped in filler) are one idea twice.
+# Summary slides repeat the steps by design and are exempt.
+SLIDE_BODY_DUPLICATE_SIMILARITY = 0.85
 
 # Blank-frame thresholds, on a downscaled copy. A frame is blank when
 # almost nothing differs from the background AND luminance barely
@@ -64,10 +76,52 @@ DEFAULT_CAPTION_BAND = (0.62, 1.0)
 # Non-background fraction outside the caption band below this counts as
 # "no visual content" (a hairline/divider can reach ~0.1%).
 VISUAL_NONBG_MIN = 0.003
+# Wave 74: non-background area alone is gameable — a corner logo/watermark
+# over captions reached 1% and passed as a "visual track", and a smooth
+# colour gradient is 100% non-background with nothing drawn. A real
+# visual above the caption band must also SPREAD (its non-background
+# bounding box spans a meaningful share of the frame width or height)
+# and have STRUCTURE (sharp edges: shapes/text/photo detail, not a
+# flat wash). Thresholds are deliberately low — a headline, a character,
+# a chart or a photo all clear them easily; a logo bug and a gradient
+# do not.
+VISUAL_BBOX_SPAN_MIN = 0.25     # bbox width or height fraction
+VISUAL_EDGE_FRACTION_MIN = 0.0002  # adjacent-pixel sharp-edge fraction
+_EDGE_DISTANCE = 48             # per-pixel channel-sum jump = an edge
+# Wave 118: a headline / border / title pill above the caption band
+# cleared area+span+edges (glyphs and frame lines are wide, edgy and
+# cover a few percent). What they lack is interior structure: text
+# occupies thin horizontal bands and a border lives in the frame
+# margin, so rows through the inset interior are mostly empty, and
+# a tall empty strip separates the headline from the captions.
+# Measured on Wave 111 frames: real motion/video visuals have
+# interior occupied-row fraction >= 0.34 (she-explained line art is
+# the sparsest); synthetic headline/border/pill frames <= 0.18,
+# a 3-line headline 0.28 with a 0.56 empty strip. A typographic
+# lockup frame can dip below — the majority-of-frames rule is what
+# keeps one lockup from failing a real video.
+VISUAL_INTERIOR_ROW_MIN = 0.28
+VISUAL_EMPTY_STRIP_MAX = 0.42
+VISUAL_EMPTY_STRIP_NONBG_MAX = 0.12
 
 
 def _norm_text(text: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+    """Lowercase alphanumeric normalisation for echo/duplicate checks.
+
+    Wave 74: format characters (zero-width space/joiner, BOM, soft
+    hyphen — category Cf) are stripped BEFORE tokenising, so padding
+    a repost with invisible characters inside words cannot split its
+    tokens and dodge duplicate detection; accents are folded to their
+    base letters (NFKD) instead of splitting the word, so dropping
+    accents ("hábitos" -> "habitos") is still the same post and an
+    accented heading echoed in the body is still an echo."""
+    raw = "".join(
+        c for c in (text or "")
+        if unicodedata.category(c) != "Cf")
+    folded = "".join(
+        c for c in unicodedata.normalize("NFKD", raw.lower())
+        if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", " ", folded).strip()
 
 
 def _slide_fields(slide) -> dict:
@@ -84,6 +138,45 @@ def _slide_fields(slide) -> dict:
         role = str(getattr(slide, "role", "body") or "body")
     return {"role": role.strip().lower(),
             "heading": heading.strip(), "body": body.strip()}
+
+
+# Wave 111: filler padding ("...and really truly yes do it now please
+# today") diluted the echo share below the threshold while adding no
+# content. Echo is judged on content tokens only.
+_FILLER_TOKENS = frozenset(
+    "and or but so really truly honestly basically literally actually "
+    "just very yes no do it now please today this that the a an to of "
+    "in on for with you your we i is are be y e o si se la el los las "
+    "un una de en que wi ou a an nan pou se ye".split())
+
+
+def _is_echo_body(heading: str, body: str) -> bool:
+    heading_tokens = _norm_text(heading).split()
+    body_tokens = _norm_text(body).split()
+    if len(heading_tokens) < 2 or len(body_tokens) < 3:
+        return False
+    heading_set = set(heading_tokens)
+    content = [t for t in body_tokens if t not in _FILLER_TOKENS]
+    judged = content if len(content) >= 3 else body_tokens
+    share = (sum(1 for t in judged if t in heading_set) / len(judged))
+    if share < ECHO_HEADING_SHARE_MIN:
+        return False
+    # A number/date in the body that the heading does not carry is
+    # delivered content, not echo.
+    body_numbers = {t for t in body_tokens if any(c.isdigit() for c in t)}
+    heading_numbers = {t for t in heading_tokens
+                       if any(c.isdigit() for c in t)}
+    return not (body_numbers - heading_numbers)
+
+
+def _is_repeated_filler(body: str) -> bool:
+    """Wave 111: "word word word ..." cleared the stub minimums."""
+    tokens = _norm_text(body).split()
+    if len(tokens) < 6:
+        return False
+    from collections import Counter
+    top = Counter(tokens).most_common(1)[0][1]
+    return top / len(tokens) > 0.6 or len(set(tokens)) <= 2
 
 
 def check_slide_bodies(slides, *, min_body_chars: int = MIN_BODY_CHARS,
@@ -105,12 +198,21 @@ def check_slide_bodies(slides, *, min_body_chars: int = MIN_BODY_CHARS,
         problem = None
         if not heading and not body:
             problem = "empty slide (no heading, no body)"
+        elif "lorem ipsum" in _norm_text(f"{heading} {body}"):
+            # Wave 111: placeholder copy is not content on any role,
+            # cover included (the draft judge already hard-fails it).
+            problem = "placeholder body (lorem ipsum)"
         elif role in exempt_roles:
             problem = None  # hook / one-ask slides carry no body by design
         elif not body:
             problem = "title-only slide (heading with no body)"
         elif _norm_text(body) == _norm_text(heading):
             problem = "body repeats the heading (no added content)"
+        elif _is_echo_body(heading, body):
+            problem = ("echo body (mostly restates the heading, "
+                       "no added content)")
+        elif _is_repeated_filler(body):
+            problem = "repeated-word filler body (no added content)"
         elif len(body) < min_body_chars or len(body.split()) < min_body_words:
             problem = (f"stub body ({len(body)} chars, "
                        f"{len(body.split())} words; minimum "
@@ -118,6 +220,23 @@ def check_slide_bodies(slides, *, min_body_chars: int = MIN_BODY_CHARS,
         if problem:
             bad.append({"index": i, "role": role,
                         "heading": heading[:60], "problem": problem})
+    # Near-duplicate bodies across slides (summary exempt: it repeats
+    # the steps by design). Exact repeats are caught here too, so a
+    # caller using only this gate gets the repeated-idea failure.
+    seen_bodies: list[tuple[int, str]] = []
+    for i, slide in enumerate(norm, start=1):
+        if slide["role"] == "summary" or not slide["body"]:
+            continue
+        for j, other in seen_bodies:
+            if text_similarity(slide["body"], other) \
+                    >= SLIDE_BODY_DUPLICATE_SIMILARITY:
+                bad.append({
+                    "index": i, "role": slide["role"],
+                    "heading": slide["heading"][:60],
+                    "problem": (f"body near-duplicates slide {j} "
+                                "(same idea twice)")})
+                break
+        seen_bodies.append((i, slide["body"]))
     reasons = [
         f"Slide {b['index']} ({b['role']}) {b['heading']!r}: {b['problem']}."
         for b in bad
@@ -174,6 +293,98 @@ def _nonbg_fraction(img, bg, y0_frac: float = 0.0,
     return off / total
 
 
+def _region_structure(img, bg, y0_frac: float = 0.0,
+                      y1_frac: float = 1.0) -> dict:
+    """Non-background fraction + bbox span + sharp-edge fraction for a
+    horizontal band of the frame (Wave 74 visual-track structure)."""
+    y0 = int(img.height * y0_frac)
+    y1 = max(y0 + 1, int(img.height * y1_frac))
+    region = img.crop((0, y0, img.width, y1))
+    width, height = region.size
+    pixels = list(region.getdata())
+    total = max(1, width * height)
+    off = 0
+    min_x, min_y, max_x, max_y = width, height, -1, -1
+    # Wave 118 interior structure: per-row off-background counts,
+    # overall and inside a 10%-inset interior (a border lives in the
+    # margin; headline glyphs occupy thin bands).
+    row_off = [0] * height
+    ix0, ix1 = int(width * 0.10), int(width * 0.90)
+    iy0, iy1 = int(height * 0.10), int(height * 0.90)
+    interior_row_off = [0] * height
+    interior_off = 0
+    for idx, px in enumerate(pixels):
+        if abs(px[0] - bg[0]) + abs(px[1] - bg[1]) \
+                + abs(px[2] - bg[2]) > _BG_DISTANCE:
+            off += 1
+            x, y = idx % width, idx // width
+            min_x, max_x = min(min_x, x), max(max_x, x)
+            min_y, max_y = min(min_y, y), max(max_y, y)
+            row_off[y] += 1
+            if ix0 <= x < ix1 and iy0 <= y < iy1:
+                interior_row_off[y] += 1
+                interior_off += 1
+    edges = 0
+    pairs = 0
+    for y in range(height):
+        row = y * width
+        for x in range(width - 1):
+            a, b = pixels[row + x], pixels[row + x + 1]
+            pairs += 1
+            if abs(a[0] - b[0]) + abs(a[1] - b[1]) \
+                    + abs(a[2] - b[2]) > _EDGE_DISTANCE:
+                edges += 1
+    row_min = max(2, width * 0.01)
+    longest_empty = current_empty = 0
+    for count in row_off:
+        if count < row_min:
+            current_empty += 1
+            longest_empty = max(longest_empty, current_empty)
+        else:
+            current_empty = 0
+    interior_h = max(1, iy1 - iy0)
+    interior_row_min = max(2, (ix1 - ix0) * 0.01)
+    interior_occ_rows = sum(
+        1 for y in range(iy0, iy1)
+        if interior_row_off[y] >= interior_row_min) / interior_h
+    interior_total = max(1, (ix1 - ix0) * interior_h)
+    return {
+        "nonbg_fraction": round(off / total, 5),
+        "bbox_width_fraction": round(
+            (max_x - min_x + 1) / width, 4) if max_x >= 0 else 0.0,
+        "bbox_height_fraction": round(
+            (max_y - min_y + 1) / height, 4) if max_y >= 0 else 0.0,
+        "edge_fraction": round(edges / pairs, 5) if pairs else 0.0,
+        "interior_nonbg_fraction": round(interior_off / interior_total, 5),
+        "interior_occupied_row_fraction": round(interior_occ_rows, 4),
+        "empty_strip_fraction": round(longest_empty / max(1, height), 4),
+    }
+
+
+def _text_or_border_only(structure: dict) -> bool:
+    """Wave 118: headline/border/pill-only structure (see constants)."""
+    return (
+        structure["interior_occupied_row_fraction"]
+        < VISUAL_INTERIOR_ROW_MIN
+        or (structure["empty_strip_fraction"] > VISUAL_EMPTY_STRIP_MAX
+            and structure["nonbg_fraction"]
+            < VISUAL_EMPTY_STRIP_NONBG_MAX))
+
+
+def frame_visual_structure(image, caption_band=DEFAULT_CAPTION_BAND) -> dict:
+    """Above-caption-band structure + headline/border-only verdict.
+
+    Shared by ``check_caption_only_video`` and the publish-path
+    pixel gate (``video_pipeline.visuals.analyze_frame``) so both
+    reject the same typographic-only frames.
+    """
+    img = _load_image(image)
+    bg = _background_rgb(img)
+    structure = _region_structure(img, bg, 0.0, caption_band[0])
+    return {**structure,
+            "text_or_border_only": _text_or_border_only(structure)}
+
+
 def frame_stats(image) -> dict:
     """Pixel stats for one frame: luminance mean/stdev, background
     colour, non-background fraction, blank / near-blank verdicts."""
@@ -185,12 +396,17 @@ def frame_stats(image) -> dict:
     stdev = variance ** 0.5
     bg = _background_rgb(img)
     nonbg = _nonbg_fraction(img, bg)
+    structure = _region_structure(img, bg)
     return {
         "width": img.width, "height": img.height,
         "luminance_mean": round(mean, 2),
         "luminance_stdev": round(stdev, 2),
         "background_rgb": list(bg),
         "nonbg_fraction": round(nonbg, 5),
+        "edge_fraction": structure["edge_fraction"],
+        # Wave 74: a smooth gradient / flat wash has colour variance
+        # but no drawn structure — flat, not content.
+        "flat": structure["edge_fraction"] < VISUAL_EDGE_FRACTION_MIN,
         "blank": nonbg <= BLANK_NONBG_MAX and stdev <= BLANK_STDEV_MAX,
         "near_blank": nonbg <= NEAR_BLANK_NONBG_MAX,
     }
@@ -213,19 +429,26 @@ def check_frames(frames, *, max_blank_fraction: float = 0.5) -> dict:
     frames = list(frames or [])
     if not frames:
         return {"passed": False, "reasons": ["No frames to check."],
-                "blank_indices": [], "frame_count": 0, "stats": []}
+                "blank_indices": [], "flat_indices": [],
+                "frame_count": 0, "stats": []}
     stats = [frame_stats(f) for f in frames]
     blank_idx = [i for i, s in enumerate(stats) if s["blank"]]
+    # Wave 74: flat frames (smooth gradient / colour wash, no drawn
+    # structure) count with blank ones — colour variance is not content.
+    flat_idx = [i for i, s in enumerate(stats)
+                if s["flat"] and not s["blank"]]
+    bad_idx = sorted(set(blank_idx) | set(flat_idx))
     reasons = []
-    if len(blank_idx) == len(frames):
-        reasons.append("Every sampled frame is blank.")
-    elif len(blank_idx) / len(frames) > max_blank_fraction:
+    if len(bad_idx) == len(frames):
         reasons.append(
-            f"{len(blank_idx)} of {len(frames)} sampled frames are blank "
-            f"(maximum fraction {max_blank_fraction}).")
+            "Every sampled frame is blank/flat (no drawn content).")
+    elif len(bad_idx) / len(frames) > max_blank_fraction:
+        reasons.append(
+            f"{len(bad_idx)} of {len(frames)} sampled frames are "
+            f"blank/flat (maximum fraction {max_blank_fraction}).")
     return {"passed": not reasons, "reasons": reasons,
-            "blank_indices": blank_idx, "frame_count": len(frames),
-            "stats": stats}
+            "blank_indices": blank_idx, "flat_indices": flat_idx,
+            "frame_count": len(frames), "stats": stats}
 
 
 def frame_diff(a, b) -> dict:
@@ -270,18 +493,45 @@ def check_caption_only_video(frames, *, has_visual_track: bool | None = None,
     for frame in frames:
         img = _load_image(frame)
         bg = _background_rgb(img)
-        above = _nonbg_fraction(img, bg, 0.0, caption_band[0])
+        above = _region_structure(img, bg, 0.0, caption_band[0])
         in_band = _nonbg_fraction(img, bg, caption_band[0], caption_band[1])
-        per_frame.append({"above_caption_band_nonbg": round(above, 5),
-                          "caption_band_nonbg": round(in_band, 5)})
-    if frames and all(
-            f["above_caption_band_nonbg"] < VISUAL_NONBG_MIN
-            for f in per_frame):
+        # Wave 74: area alone is gameable (corner logo, smooth
+        # gradient). A visual above the band must cover area, spread
+        # across the frame, and contain drawn structure (edges).
+        # Wave 118: headline/border/pill-only frames clear all three
+        # — they must also carry interior structure, not just text
+        # bands or a frame margin.
+        text_or_border_only = _text_or_border_only(above)
+        has_visual = (
+            above["nonbg_fraction"] >= VISUAL_NONBG_MIN
+            and max(above["bbox_width_fraction"],
+                    above["bbox_height_fraction"]) >= VISUAL_BBOX_SPAN_MIN
+            and above["edge_fraction"] >= VISUAL_EDGE_FRACTION_MIN
+            and not text_or_border_only)
+        per_frame.append({
+            "above_caption_band_nonbg": above["nonbg_fraction"],
+            "above_bbox_width_fraction": above["bbox_width_fraction"],
+            "above_bbox_height_fraction": above["bbox_height_fraction"],
+            "above_edge_fraction": above["edge_fraction"],
+            "above_interior_occupied_row_fraction":
+                above["interior_occupied_row_fraction"],
+            "above_empty_strip_fraction": above["empty_strip_fraction"],
+            "text_or_border_only": text_or_border_only,
+            "caption_band_nonbg": round(in_band, 5),
+            "has_visual_above_band": has_visual})
+    # Wave 111: one visual frame used to carry a caption-only
+    # majority (intro card + flat captions passed). Majority of
+    # sampled frames must carry a visual, matching
+    # visuals.analyze_video_visuals.
+    visual_frames = sum(1 for f in per_frame if f["has_visual_above_band"])
+    if frames and visual_frames * 2 <= len(frames):
         if any(f["caption_band_nonbg"] >= VISUAL_NONBG_MIN
                for f in per_frame):
             reasons.append(
-                "Caption-only video: all visible content is inside the "
-                "caption band; nothing is drawn above it.")
+                "Caption-only video: no drawn visual above the caption "
+                "band in most sampled frames "
+                f"({visual_frames}/{len(frames)} have one; nothing "
+                "there, or only a logo/flat wash/headline/border).")
         else:
             reasons.append(
                 "Blank video: no visible content in any sampled frame.")
@@ -342,7 +592,9 @@ def run_content_qa(*, slides=None, frames=None,
                    has_visual_track: bool | None = None,
                    texts=None, caption_cues=None, caption_fg="#FFFFFF",
                    caption_bg="#000000", hook_text=None,
-                   duplicate_text=None, recent_posts=None) -> dict:
+                   duplicate_text=None, recent_posts=None,
+                   expected_language=None, language_text=None,
+                   body_text=None) -> dict:
     """Aggregate gate. ``texts`` is a list of dicts accepted by
     :func:`estimate_text_overflow` (``text`` + box parameters).
     Wave 5: ``caption_cues`` runs caption readability, ``hook_text``
@@ -361,6 +613,19 @@ def run_content_qa(*, slides=None, frames=None,
         checks["caption_only"] = check_caption_only_video(
             frames, has_visual_track=has_visual_track)
         hard_fails.extend(checks["caption_only"]["reasons"])
+        # Wave 74: identical sampled frames = a still image with
+        # captions, not a video. Any consecutive pair moving passes.
+        frame_list = list(frames)
+        if len(frame_list) >= 2:
+            diffs = [frame_diff(a, b) for a, b in
+                     zip(frame_list, frame_list[1:])]
+            checks["motion"] = {
+                "passed": any(d["moved"] for d in diffs),
+                "diffs": diffs}
+            if not checks["motion"]["passed"]:
+                hard_fails.append(
+                    "Static video: sampled frames are identical — "
+                    "no motion/visual change across the video.")
     elif has_visual_track is False:
         checks["caption_only"] = check_caption_only_video(
             [], has_visual_track=False)
@@ -380,6 +645,15 @@ def run_content_qa(*, slides=None, frames=None,
         hard_fails.extend(checks["caption_readability"]["reasons"])
     if hook_text is not None:
         checks["hook_strength"] = hook_strength(hook_text)
+        if body_text is not None:
+            checks["hook_bait"] = check_hook_bait(hook_text, body_text)
+            hard_fails.extend(checks["hook_bait"]["reasons"])
+    if expected_language is not None and language_text is not None:
+        checks["language_match"] = check_language_match(
+            language_text, expected_language)
+        hard_fails.extend(checks["language_match"]["reasons"])
+        checks["text_substance"] = text_substance(language_text)
+        hard_fails.extend(checks["text_substance"]["reasons"])
     if duplicate_text is not None and recent_posts is not None:
         checks["duplicate_content"] = check_duplicate_content(
             duplicate_text, recent_posts)
@@ -467,8 +741,17 @@ def _cue_fields(cue) -> dict:
             duration = float(end) - float(start)
         except (TypeError, ValueError):
             duration = None
+    try:
+        start_f = float(start) if start is not None else None
+    except (TypeError, ValueError):
+        start_f = None
+    try:
+        end_f = float(end) if end is not None else None
+    except (TypeError, ValueError):
+        end_f = None
     return {"text": text.strip(),
-            "duration_s": float(duration) if duration else None}
+            "duration_s": float(duration) if duration else None,
+            "start": start_f, "end": end_f}
 
 
 def check_caption_readability(cues, *, fg="#FFFFFF", bg="#000000",
@@ -516,7 +799,20 @@ def check_caption_readability(cues, *, fg="#FFFFFF", bg="#000000",
                     f"Cue {i}: {cps:.0f} chars/sec is brisk "
                     f"(comfortable <= {CAPTION_CPS_WARN:.0f}).")
         else:
-            warnings.append(f"Cue {i}: no duration — chars/sec not measured.")
+            # Wave 74: a cue with missing/zero/negative duration
+            # cannot be shown readable — it was a warning, so a
+            # caption track with broken timing passed. Hard reason.
+            reasons.append(
+                f"Cue {i}: invalid or missing duration — "
+                "readability cannot be verified.")
+        # Wave 105: a numeric-only cue ("3.8", "$40,000") is a readable
+        # caption — word grouping can isolate a number into its own cue,
+        # and the finance secondary track is digit cues by design. Only
+        # emoji/punctuation-only cues are not captions.
+        if not any(c.isalnum() for c in cue["text"]):
+            reasons.append(
+                f"Cue {i}: no letters or numbers "
+                "(emoji/punctuation only) — not a caption.")
         if line_max > CAPTION_LINE_MAX:
             reasons.append(
                 f"Cue {i}: line of {line_max} chars (maximum "
@@ -529,6 +825,17 @@ def check_caption_readability(cues, *, fg="#FFFFFF", bg="#000000",
                         "duration_s": cue["duration_s"],
                         "chars_per_second": cps,
                         "max_line_chars": line_max})
+    # Wave 74: overlapping cues draw on top of each other — neither
+    # is readable. (>0.1s overlap; back-to-back cues are fine.)
+    timed = sorted((c for c in norm
+                    if c["start"] is not None and c["end"] is not None),
+                   key=lambda c: c["start"])
+    for prev, nxt in zip(timed, timed[1:]):
+        if nxt["start"] < prev["end"] - 0.1:
+            reasons.append(
+                "Caption cues overlap in time — stacked captions "
+                "are unreadable.")
+            break
     ratio = contrast_ratio(fg, bg)
     if ratio is None:
         warnings.append("Caption colours unparseable — contrast not measured.")
@@ -611,6 +918,14 @@ def caption_readability_gate(cues, *, fg="#FFFFFF", bg="#000000",
             f"{fast} of {len(per_cue)} cues exceed "
             f"{CAPTION_CPS_MAX:.0f} chars/sec — the whole caption "
             "track is too fast to read, not one brisk phrase.")
+    # Wave 74: broken timing / stacked / letterless cues are
+    # egregious, not warnings — the caption track cannot be read
+    # as drawn, and re-cueing after the encode is too late.
+    for reason in readability["reasons"]:
+        if ("invalid or missing duration" in reason
+                or "overlap in time" in reason
+                or "no letters" in reason):
+            egregious.append(reason)
     ratio = readability["metrics"]["contrast_ratio"]
     if measure_contrast and ratio is not None \
             and ratio < CAPTION_CONTRAST_EGREGIOUS:
@@ -620,6 +935,8 @@ def caption_readability_gate(cues, *, fg="#FFFFFF", bg="#000000",
             "effectively invisible against its outline/box.")
     # Every non-egregious readability failure/warning stays visible.
     for reason in readability["reasons"]:
+        if reason in egregious:
+            continue
         if not any(reason.split(":")[0] in e and
                    ("chars/sec" in e or "line of" in e)
                    for e in egregious):
@@ -675,20 +992,38 @@ def enforce_caption_readability(cues, *, fg="#FFFFFF", bg="#000000",
     return gate
 
 
+# Wave 20: ES/HT greetings, second person, openers and curiosity
+# phrases score the same as their English twins; an emoji/hashtag
+# prefix cannot dodge the greeting cap.
 _HOOK_WEAK_RE = re.compile(
-    r"^\s*[\"'\(\[]?\s*(hey guys|hey everyone|hi guys|hi everyone|"
+    r"^\s*(?:[#@][\wÀ-ÿ]+\s+|[^\w\s]+\s*)?"
+    r"(hey guys|hey everyone|hi guys|hi everyone|"
     r"hello everyone|hello guys|welcome back|welcome to|in this video|"
     r"in today'?s video|in this post|today we'?re going to|"
-    r"today we are going to)\b", re.IGNORECASE)
+    r"today we are going to|hola a todos|hola chicos|bienvenidos a|"
+    r"en este video|hoy vamos a|bonjou tout moun|bonswa tout moun|"
+    r"byenveni sou|byenveni nan|nan videyo sa a|jodi a nou pral)\b",
+    re.IGNORECASE)
 _HOOK_STRONG_OPENERS = {
     "stop", "watch", "listen", "imagine", "discover", "never", "how",
     "why", "what", "did", "are", "is", "can", "this", "here", "your",
     "you", "breaking", "secret",
+    "por", "cómo", "qué", "deja", "nunca", "imagina", "descubre",
+    "mira", "tu", "tú", "nadie",
+    "poukisa", "kijan", "kisa", "sispann", "janm", "imajine", "gade",
+    "ou", "pèsonn", "èske",
 }
 _HOOK_CURIOSITY = (
     "what if", "nobody", "never", "secret", "mistake", "wrong", "stop",
     "before you", "the reason", "actually", "truth", "hidden",
+    "qué pasaría", "nadie", "nunca", "secreto", "error", "deja de",
+    "antes de", "la razón", "la verdad", "oculto",
+    "kisa k ap pase", "pèsonn", "janm", "sekrè", "erè", "sispann",
+    "anvan ou", "rezon an", "verite", "kache",
 )
+_HOOK_SECOND_PERSON_RE = re.compile(
+    r"\b(you|your|yours|tú|tu|tus|usted|ustedes|ou|nou)\b",
+    re.IGNORECASE)
 
 
 def hook_strength(text: str, *, word_timings=None) -> dict:
@@ -721,18 +1056,19 @@ def hook_strength(text: str, *, word_timings=None) -> dict:
         if re.search(r"\d", first):
             score += 15
             signals.append("number")
-        if re.search(r"\b(you|your|yours)\b", first, re.IGNORECASE):
+        if _HOOK_SECOND_PERSON_RE.search(first):
             score += 15
             signals.append("second-person")
         lowered = first.lower()
         if any(p in lowered for p in _HOOK_CURIOSITY):
             score += 15
             signals.append("curiosity")
-        if re.search(r"\s[A-Z][a-z]{2,}\b", first):
+        if re.search(r"\s[A-ZÀ-Þ][a-zà-ÿ]{2,}\b", first):
             score += 10
             signals.append("specific-name")
-        first_word = re.sub(r"[^a-z]", "", first.split()[0].lower()) \
-            if first.split() else ""
+        _words = re.findall(r"[^\W\d_]+(?:['’][^\W\d_]+)?", first,
+                            re.UNICODE)
+        first_word = _words[0].lower() if _words else ""
         if first_word in _HOOK_STRONG_OPENERS:
             score += 10
             signals.append("strong-opener")
@@ -854,3 +1190,417 @@ def check_duplicate_content(text: str, recent_posts, *,
     return {"duplicate": action == "hold", "action": action,
             "similarity": best_sim, "matched_id": best_id,
             "compared": compared, "reasons": reasons}
+
+
+# ---------------------------------------------------------------------------
+# Wave 74: language match, hook-bait, text substance
+# ---------------------------------------------------------------------------
+
+# Stopword fingerprints for the languages this system generates in
+# (EN/ES/HT primary; FR/PT detected so French copy in a Creole slot —
+# and vice versa — is caught). Deterministic counting, no model: a
+# verdict is only "confident" with enough stopword evidence and a
+# clear margin, otherwise the check records inconclusive and passes —
+# short or name-heavy copy must not false-fail.
+_LANGUAGE_STOPWORDS = {
+    "en": frozenset(
+        "the and you your with for this that from are was were will "
+        "would can could should have has had not but they them then "
+        "than when what why how who all any out about into over "
+        "after before because while every".split()),
+    "es": frozenset(
+        "el la los las una unos unas que por para con sin sobre "
+        "entre desde hasta como más muy pero porque cuando donde "
+        "esto esta este eso esa ese también ya no se su sus al del "
+        "es son era fue han hay".split()),
+    "ht": frozenset(
+        "mwen ou nou yo se pa ak nan pou ki sa yon epi men lè tout "
+        "paske kote kijan poukisa kisa anpil deja toujou pral ap te "
+        "fin vin gen fè di wè konnen vle bezwen chak lòt menm jan".split()),
+    "fr": frozenset(
+        "je tu il elle nous vous ils les des une est sont pas pour "
+        "dans qui que avec sur plus mais comme tout cette ces aux "
+        "être avoir fait aussi très chez sans sous entre la le de "
+        "du en au et ou ne se ce cet dont où quand comment pourquoi "
+        "chaque depuis pendant avant après vers par".split()),
+    "pt": frozenset(
+        "você não para com uma uns umas que por pelo pela sobre "
+        "entre desde até como mais muito mas porque quando onde "
+        "isso esta este também já seu sua seus suas são era foi".split()),
+}
+LANGUAGE_MIN_WORDS = 8
+LANGUAGE_MIN_EVIDENCE = 3
+LANGUAGE_MARGIN = 2
+
+
+def detect_language(text: str) -> dict:
+    """Stopword language fingerprint: {language, confident, scores,
+    word_count}. ``language`` is None when evidence is too thin."""
+    words = re.findall(r"[^\W\d_]+", (text or "").lower(), re.UNICODE)
+    scores = {code: sum(1 for w in words if w in stops)
+              for code, stops in _LANGUAGE_STOPWORDS.items()}
+    ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+    best, best_score = ranked[0]
+    second_score = ranked[1][1] if len(ranked) > 1 else 0
+    confident = (len(words) >= LANGUAGE_MIN_WORDS
+                 and best_score >= LANGUAGE_MIN_EVIDENCE
+                 and best_score >= second_score + LANGUAGE_MARGIN)
+    return {"language": best if confident else None,
+            "confident": confident, "scores": scores,
+            "word_count": len(words)}
+
+
+def check_language_match(text: str, expected_language: str) -> dict:
+    """Fail copy confidently written in the wrong language.
+
+    The generation prompt already directs the language
+    (``content_engine.language``); nothing verified the result, so an
+    English caption in a Spanish slot (or French in a Creole slot)
+    published as-is. Inconclusive detection passes and is recorded.
+    """
+    expected = str(expected_language or "").strip().lower() \
+        .replace("_", "-").split("-")[0]
+    detection = detect_language(text)
+    reasons: list[str] = []
+    if expected and detection["confident"] \
+            and detection["language"] != expected:
+        reasons.append(
+            f"Wrong language: copy reads as "
+            f"{detection['language']!r}, expected {expected!r} "
+            f"(stopword evidence {detection['scores']}).")
+    return {"passed": not reasons, "reasons": reasons,
+            "expected_language": expected or None,
+            "detected_language": detection["language"],
+            "confident": detection["confident"],
+            "scores": detection["scores"],
+            "word_count": detection["word_count"]}
+
+
+_HOOK_LIST_NOUNS = (
+    "ways|tips|steps|reasons|things|mistakes|habits|signs|secrets|"
+    "tricks|ideas|rules|lessons|maneras|consejos|pasos|razones|"
+    "cosas|errores|hábitos|habitos|fason|konsèy|konsey|etap|"
+    "rezon|bagay|erè|ere")
+# Spelled-out list promises ("seven ways…", "siete consejos…",
+# "sèt etap…") are the same promise as digits. Haitian "de" (=2) is
+# handled separately below: in Spanish it is the preposition "of",
+# so "de maneras" must not parse as a 2-item promise.
+_HOOK_NUMBER_WORDS = {
+    "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+    "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+    "twenty": 20,
+    "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6,
+    "siete": 7, "ocho": 8, "nueve": 9, "diez": 10,
+    "doce": 12, "trece": 13, "catorce": 14, "quince": 15,
+    "veinte": 20,
+    "twa": 3, "kat": 4, "senk": 5, "sis": 6, "uit": 8,
+    "nef": 9, "dis": 10, "onz": 11, "douz": 12, "trez": 13,
+    "katoz": 14, "kenz": 15, "ven": 20,
+}
+_HOOK_PROMISE_RE = re.compile(
+    r"\b(?:(\d{1,2})|("
+    + "|".join(sorted(_HOOK_NUMBER_WORDS, key=len, reverse=True))
+    + r"))[\s-]+(?:" + _HOOK_LIST_NOUNS + r")\b", re.IGNORECASE)
+_HOOK_PROMISE_HT_DE_RE = re.compile(
+    r"\bde[\s-]+(?:fason|konsèy|etap|rezon|bagay|erè)\b",
+    re.IGNORECASE)
+# Content stopwords are FRAMING, not topic: grammar words plus the
+# generic hook furniture (ordinals, time spans, list nouns, outcome
+# verbs like "fail", clickbait nouns like "secret"/"trick") that a
+# body legitimately never repeats. Wave 84 root cause: the good
+# moneyprinter script "Why do 9 out of 10 budgets fail in the first
+# month?" scored content=[budgets, fail, first, month] with zero
+# literal overlap over a body delivering it as spent/money/numbers,
+# so framing words inflated the topic set and hard-failed it.
+_HOOK_CONTENT_STOP = frozenset(
+    "the and you your with for this that from are was will would can "
+    "could should have has not but they them then than when what why "
+    "how who all any out about into over after before because while "
+    "every each stop watch listen imagine discover never here there "
+    "really actually just like know knows need needs want wants "
+    "between only away still even also already always often "
+    "sometimes maybe perhaps almost quite rather instead together "
+    "alone back down under through against without within across "
+    "most more less much many several various "
+    "behind beyond around toward towards upon among ago once twice "
+    "first second third fourth fifth sixth seventh eighth ninth "
+    "tenth last next month months week weeks year years day days "
+    "today tomorrow yesterday morning night time times minute "
+    "minutes second seconds hour hours "
+    "way ways tip tips step steps reason reasons thing things "
+    "mistake mistakes habit habits sign signs secret secrets "
+    "trick tricks idea ideas rule rules lesson lessons hack hacks "
+    "fail fails failed failing "
+    "el la los las una que por para con sin como más muy pero porque "
+    "cuando donde esto esta también tambien cada semana mes ano "
+    "hoy manana entre solo siempre nunca "
+    "maneras consejos pasos razones cosas errores habitos "
+    "mwen nou yo se pa ak nan pou ki sa yon epi men lè tout paske "
+    "kote kijan poukisa kisa anpil deja toujou chak semen mwa ane "
+    "ant selman janm "
+    "jodi demen fason konsey etap rezon bagay ere".split()) \
+    | frozenset(_HOOK_NUMBER_WORDS)
+
+# Irregular verb forms whose stem no suffix rule recovers.
+_HOOK_IRREGULAR_STEMS = {
+    "spent": "spend", "bought": "buy", "brought": "bring",
+    "took": "take", "went": "go", "grew": "grow", "lost": "lose",
+    "paid": "pay", "sold": "sell", "made": "make", "gave": "give",
+    "found": "find", "ate": "eat", "drank": "drink",
+    "slept": "sleep", "ran": "run", "won": "win",
+    "children": "child", "people": "person",
+}
+
+
+def _hook_stem_variants(word: str) -> set[str]:
+    """Stem variants of one normalised word.
+
+    A set, not one stem: "savings" must meet "save" (savings ->
+    saving -> sav/save) and "spent" must meet "spending" (spend),
+    which no single suffix strip achieves. Variants stay close to
+    the surface form so unrelated words do not collide ("moonlight"
+    never yields "moon")."""
+    variants = {word}
+    if word in _HOOK_IRREGULAR_STEMS:
+        variants.add(_HOOK_IRREGULAR_STEMS[word])
+    base = word
+    if base.endswith("ies") and len(base) > 4:
+        base = base[:-3] + "y"
+        variants.add(base)
+    elif base.endswith("es") and len(base) > 4:
+        variants.add(base[:-2])
+        base = base[:-1]
+        variants.add(base)
+    elif base.endswith("s") and len(base) > 3:
+        base = base[:-1]
+        variants.add(base)
+    for suffix in ("ing", "ed"):
+        if base.endswith(suffix) and len(base) > len(suffix) + 2:
+            stem = base[:-len(suffix)]
+            variants.add(stem)
+            variants.add(stem + "e")
+            if len(stem) >= 2 and stem[-1] == stem[-2]:
+                variants.add(stem[:-1])  # running -> run
+    if base.endswith("ly") and len(base) > 5:
+        variants.add(base[:-2])  # yearly -> year, finally -> final
+    return variants
+
+
+# Topic synonym clusters (EN/ES/HT, accent-folded forms): a hook
+# delivered in synonyms is not bait — "budgets" answered with
+# spent/money, "dinero" with gastos/dólares, "lajan" with
+# depans/dola. Words are kept unambiguous (no post/page/content/
+# market/total) so a cluster hit is real topic evidence. A cluster
+# only counts as overlap when the BODY carries >=2 distinct words
+# from it: one incidental synonym ("great value for your money" in
+# a soap ad under a budgets hook) is not delivery.
+_HOOK_TOPIC_CLUSTERS = (
+    # money / finance
+    "money budget cash dollar spend expense cost price save saving "
+    "bank debt loan income salary paycheck bill rent tax invest "
+    "investment wealth compound afford expensive discount coupon "
+    "sale buy "
+    "purchase shop pay payment dinero gasto dolar ahorro ahorrar "
+    "deuda ingreso precio compra pagar pago banco presupuesto "
+    "factura alquiler lajan depans dola ekonomize det prete pri "
+    "acha peye peman bidje fakti lwaye",
+    # food / groceries
+    "food grocery meal recipe cook cooking kitchen eat breakfast "
+    "lunch dinner snack rice ingredient fruit vegetable meat "
+    "chicken comida receta cocina arroz fruta verdura carne pollo "
+    "desayuno almuerzo cena manje reset kwizin diri fwi legim vyann "
+    "poul dejene dine",
+    # fitness
+    "workout exercise gym muscle strength cardio running walking "
+    "weight protein diet calorie burn ejercicio gimnasio musculo "
+    "peso proteina dieta caloria salud egzesis misk pwa pwoteyin "
+    "sante",
+    # health / sleep
+    "sleep sleeping tired energy doctor healthy pain sick illness "
+    "stress anxiety brain heart blood vitamin dormir sueno cansado "
+    "energia medico dolor estres cerebro corazon sangre domi "
+    "fatige eneji dokte doule sevo san",
+    # beauty / skin / hair
+    "skin skincare hair beauty makeup face glow acne wrinkle cream "
+    "serum shampoo nail lip piel cabello belleza maquillaje cara "
+    "crema champu labio po cheve bote makiyaj figi krem "
+    "chanpou zong",
+    # home / cleaning
+    "cleaning soap detergent stain laundry dish floor bathroom "
+    "closet organize jabon limpieza mancha ropa plato piso bano "
+    "savon netwayaj tach rad asyet etaj twalet",
+    # tech / phone
+    "phone computer laptop app software internet camera screen "
+    "battery charger password website telefono computadora "
+    "aplicacion pantalla bateria contrasena telefon odinate "
+    "aplikasyon ekran batri modpas",
+    # space / astronomy
+    "nasa moon earth mars planet space rocket astronaut orbit "
+    "gravity telescope solar lunar eclipse galaxy universe luna "
+    "tierra marte planeta espacio cohete astronauta orbita "
+    "gravedad telescopio estrella lalin planet espas fize astronot "
+    "obit gravitasyon teleskop zetwal soley",
+    # business / audience
+    "business empire customer marketing brand follower audience "
+    "engagement "
+    "subscriber channel negocio cliente mercadeo marca seguidor "
+    "audiencia biznis kliyan maketing odyans",
+    # travel
+    "travel flight hotel trip vacation beach airport ticket "
+    "passport destination viaje vuelo vacaciones playa aeropuerto "
+    "boleto pasaporte destino vwayaj vol otel vakans plaj ayewopo "
+    "biye paspo destinasyon",
+    # car / driving
+    "car driving driver engine tire fuel brake road traffic carro "
+    "coche conducir motor gasolina freno carretera trafico machin "
+    "kondwi mote gaz fren wout trafik",
+    # growth / motivation (abstract hooks delivered by a story:
+    # "waiting ... life you want" -> started/finished/course)
+    "waiting wait start begin finish goal dream discipline focus "
+    "success successful course learn learning study practice "
+    "progress esperar empezar terminar meta sueno disciplina "
+    "exito curso aprender estudiar progreso tann komanse fini "
+    "objektif rev disiplin sikse kou aprann etidye pwogre",
+    # crime / interrogation story
+    "detective suspect interrogation police officer crime criminal "
+    "evidence witness arrest prison guilty innocent murder victim "
+    "tape recording silence pause sospechoso policia crimen "
+    "evidencia testigo arresto prision culpable inocente asesinato "
+    "victima cinta silencio pausa detektif sispe lapolis krim prev "
+    "temwen arestasyon prizon koupab inosan asasina viktim kaset "
+    "silans poz",
+)
+_HOOK_CLUSTER_BY_VARIANT: dict[str, set[int]] = {}
+for _cluster_idx, _cluster_words in enumerate(_HOOK_TOPIC_CLUSTERS):
+    for _cluster_word in _cluster_words.split():
+        for _variant in _hook_stem_variants(_cluster_word):
+            _HOOK_CLUSTER_BY_VARIANT.setdefault(_variant, set()).add(
+                _cluster_idx)
+
+# Enumeration markers that prove a list was delivered, incl. prose
+# ordinals ("First… Second… Third…") and inline numbering, not only
+# line-start "1." / bullets. Distinct values only, so repeating
+# "first first first" cannot game the count.
+_HOOK_ORDINALS = frozenset(
+    "first second third fourth fifth sixth seventh eighth ninth "
+    "tenth primero segundo tercero cuarto quinto sexto septimo "
+    "octavo noveno decimo premye dezyem twazyem katriyem senkyem "
+    "sizyem setyem uityem nevyem dizyem".split())
+
+
+def check_hook_bait(hook: str, body: str) -> dict:
+    """Fail a hook the body does not deliver (hook-bait mismatch).
+
+    Two deterministic signals, either hard-fails:
+    1. Zero topic overlap: the hook carries >=3 topic words (framing
+       words excluded) and NONE is delivered in a body of >=15 words
+       — neither by stem variant (savings/save, spent/spending) nor
+       by topic synonym cluster with >=2 body words from the hook's
+       cluster (budgets -> spent + money). The hook is about
+       something else entirely.
+    2. Undelivered list promise: "7 ways/tips/steps…" (digits or
+       spelled out, EN/ES/HT) whose body is too short to contain
+       that many items (<6 words per promised item and fewer
+       distinct enumeration markers — numbered, bulleted or prose
+       ordinals — than promised). This signal is independent of
+       topic overlap: an on-topic body that never enumerates the
+       promised items still fails.
+    A hook with no body, or a short body, is not judged here — other
+    gates own emptiness.
+    """
+    reasons: list[str] = []
+    hook_words = _norm_text(hook).split()
+    body_words = _norm_text(body).split()
+    content = [w for w in hook_words
+               if len(w) >= 4 and w not in _HOOK_CONTENT_STOP
+               and not w.isdigit()]
+
+    body_variants: set[str] = set()
+    for body_word in body_words:
+        body_variants |= _hook_stem_variants(body_word)
+    overlap = sorted(
+        {w for w in content
+         if _hook_stem_variants(w) & body_variants})
+
+    # Synonym-cluster delivery: hook topic words name a cluster and
+    # the body carries >=2 distinct words from that same cluster.
+    hook_clusters: set[int] = set()
+    for word in content:
+        for variant in _hook_stem_variants(word):
+            hook_clusters |= _HOOK_CLUSTER_BY_VARIANT.get(
+                variant, set())
+    cluster_body_words: dict[int, set[str]] = {}
+    for body_word in set(body_words):
+        for variant in _hook_stem_variants(body_word):
+            for cluster_idx in _HOOK_CLUSTER_BY_VARIANT.get(
+                    variant, set()):
+                if cluster_idx in hook_clusters:
+                    cluster_body_words.setdefault(
+                        cluster_idx, set()).add(body_word)
+    cluster_overlap = sorted(
+        {word for words in cluster_body_words.values()
+         if len(words) >= 2 for word in words})
+
+    if len(content) >= 3 and len(body_words) >= 15 \
+            and not overlap and not cluster_overlap:
+        reasons.append(
+            "Hook-bait mismatch: hook topic words "
+            f"({', '.join(sorted(set(content))[:5])}) never appear "
+            "in the body — the hook promises a different post.")
+    promised = None
+    match = _HOOK_PROMISE_RE.search(_norm_text(hook))
+    if match:
+        promised = int(match.group(1)) if match.group(1) else \
+            _HOOK_NUMBER_WORDS[match.group(2)]
+    elif _HOOK_PROMISE_HT_DE_RE.search(hook or ""):
+        promised = 2
+    if promised is not None and len(body_words) >= 15:
+        numbered = set(re.findall(
+            r"(?:^|\s)(\d{1,2})[.)]\s", body or ""))
+        bullets = len(re.findall(r"(?:^|\n)\s*[-•]\s", body or ""))
+        ordinals = {w for w in body_words if w in _HOOK_ORDINALS}
+        markers = max(len(numbered), bullets, len(ordinals))
+        if 2 <= promised <= 30 and markers < promised \
+                and len(body_words) < promised * 6:
+            reasons.append(
+                f"Hook-bait mismatch: hook promises {promised} "
+                f"items but the body ({len(body_words)} words) "
+                "cannot deliver them.")
+    return {"passed": not reasons, "reasons": reasons,
+            "hook_content_words": sorted(set(content)),
+            "overlap": overlap,
+            "cluster_overlap": cluster_overlap,
+            "body_word_count": len(body_words)}
+
+
+def text_substance(text: str) -> dict:
+    """Is there actual copy here? Emoji/hashtag/URL/punctuation-only
+    and one-word-repeated drafts scored 80-88 in the judge (Wave 74
+    probe) because every rubric check is about shape, not substance.
+    Real words = alphabetic tokens after stripping hashtags,
+    mentions and URLs."""
+    cleaned = re.sub(r"https?://\S+|www\.\S+", " ", text or "")
+    cleaned = re.sub(r"[#@][\w.]+", " ", cleaned)
+    words = [w.lower() for w in
+             re.findall(r"[^\W\d_]{2,}", cleaned, re.UNICODE)]
+    unique = set(words)
+    top_share = 0.0
+    if words:
+        from collections import Counter
+
+        top_share = Counter(words).most_common(1)[0][1] / len(words)
+    reasons: list[str] = []
+    if len(words) < 2 or len(unique) < 2:
+        reasons.append(
+            f"No substantive copy: {len(words)} real word(s), "
+            f"{len(unique)} unique (emoji/hashtags/URLs/punctuation "
+            "are not content).")
+    elif len(words) >= 8 and top_share > 0.6:
+        reasons.append(
+            f"Repeated-word filler: one word is {top_share:.0%} "
+            "of the draft.")
+    return {"passed": not reasons, "reasons": reasons,
+            "word_count": len(words), "unique_word_count": len(unique),
+            "top_word_share": round(top_share, 3)}

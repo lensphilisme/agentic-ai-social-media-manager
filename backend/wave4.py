@@ -11,7 +11,8 @@ from datetime import datetime, time, timedelta, timezone
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, load_only
 
 from backend.media_engine.providers.phase2_templates import TEMPLATES
 from backend.models.agent import Agent
@@ -480,22 +481,39 @@ def _zone(name: str | None):
         return timezone.utc
 
 
+def _count(value) -> int:
+    """Measured count from a possibly legacy row: NULL/bool/negative/
+    non-numeric are not measurements and read as 0 (wave 86 — the
+    weekly report summed raw int() values, so a legacy -4 dragged a
+    total down and a NULL crashed it, unlike every queries.py path)."""
+    if isinstance(value, bool):
+        return 0
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def week_window(*, timezone_name: str | None, week_start: str | None = None,
                 now: datetime | None = None) -> tuple[datetime, datetime, object]:
     """[Monday 00:00 local, next Monday) as aware UTC, plus the zone."""
     zone = _zone(timezone_name)
-    if week_start:
-        try:
+    try:
+        if week_start:
             day = datetime.strptime(week_start.strip()[:10], "%Y-%m-%d").date()
-        except ValueError:
-            raise ValueError("week_start must look like 2026-12-14.") from None
-        monday = day - timedelta(days=day.weekday())
-    else:
-        local_now = (_aware(now) or datetime.now(timezone.utc)).astimezone(zone)
-        monday = local_now.date() - timedelta(days=local_now.weekday())
-    start_local = datetime.combine(monday, time.min, tzinfo=zone)
-    end_local = start_local + timedelta(days=7)
-    return start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc), zone
+            monday = day - timedelta(days=day.weekday())
+        else:
+            local_now = (_aware(now) or datetime.now(timezone.utc)).astimezone(zone)
+            monday = local_now.date() - timedelta(days=local_now.weekday())
+        start_local = datetime.combine(monday, time.min, tzinfo=zone)
+        end_local = start_local + timedelta(days=7)
+        return (start_local.astimezone(timezone.utc),
+                end_local.astimezone(timezone.utc), zone)
+    except (ValueError, OverflowError):
+        # Wave 109: week_start=9999-12-31 (next Monday unrepresentable)
+        # or 0001-01-01 in a UTC+ zone overflowed instead of raising
+        # the ValueError the route turns into a clean 400.
+        raise ValueError("week_start must look like 2026-12-14.") from None
 
 
 def _instagram_block(db: Session, published: list, *, before: datetime) -> dict:
@@ -510,13 +528,24 @@ def _instagram_block(db: Session, published: list, *, before: datetime) -> dict:
                    and (getattr(p, "instagram_status", None) in (None, "published"))]
     latest: dict[int, InstagramMetric] = {}
     if crossposted:
+        # Wave 44: latest snapshot per post in SQL (window), not every
+        # historical snapshot transferred and deduped in Python.
+        ranked = (
+            select(InstagramMetric.id.label("id"),
+                   func.row_number().over(
+                       partition_by=InstagramMetric.post_id,
+                       order_by=(InstagramMetric.timestamp.desc(),
+                                 InstagramMetric.id.desc()),
+                   ).label("rn"))
+            .where(InstagramMetric.post_id.in_([p.id for p in crossposted]),
+                   InstagramMetric.timestamp < before)
+            .subquery()
+        )
         rows = (db.query(InstagramMetric)
-                .filter(InstagramMetric.post_id.in_([p.id for p in crossposted]),
-                        InstagramMetric.timestamp < before)
-                .order_by(InstagramMetric.timestamp.desc(), InstagramMetric.id.desc())
+                .join(ranked, ranked.c.id == InstagramMetric.id)
+                .filter(ranked.c.rn == 1)
                 .all())
-        for row in rows:
-            latest.setdefault(int(row.post_id), row)
+        latest = {int(row.post_id): row for row in rows}
     return summarize_snapshots(crossposted=len(crossposted),
                                latest_rows=list(latest.values()))
 
@@ -530,7 +559,13 @@ def weekly_report(db: Session, *, user_id: int, timezone_name: str | None = "UTC
             Page.id == page_id, Page.user_id == user_id).first() is None:
         raise LookupError("Page not found")
     start, end, zone = week_window(timezone_name=timezone_name, week_start=week_start, now=now)
-    next_end = end + timedelta(days=7)
+    try:
+        next_end = end + timedelta(days=7)
+    except OverflowError:
+        # Wave 109: a week ending in the last days of 9999 has no
+        # representable next-week bound; clamp so the queue query
+        # still covers everything that can exist.
+        next_end = datetime.max.replace(tzinfo=timezone.utc)
 
     def scoped(query):
         query = query.join(Agent, Agent.id == Post.agent_id).filter(Agent.user_id == user_id)
@@ -542,7 +577,12 @@ def weekly_report(db: Session, *, user_id: int, timezone_name: str | None = "UTC
 
     # Fetch one past the cap so truncation is disclosed, never silent:
     # totals over a capped set must not read as complete-week totals.
-    published_rows = (scoped(db.query(Post))
+    # Wave 44: column-only — the report needs ids/times/snippet/IG
+    # state, never content_json/media_urls for up to 1,000 rows.
+    published_rows = (scoped(db.query(Post).options(load_only(
+                     Post.id, Post.agent_id, Post.page_id, Post.content,
+                     Post.content_type, Post.published_time,
+                     Post.instagram_media_id, Post.instagram_status)))
                  .filter(Post.post_status == "published", Post.published_time.isnot(None),
                          Post.published_time >= start, Post.published_time < end)
                  .order_by(Post.published_time.asc()).limit(1001).all())
@@ -550,10 +590,29 @@ def weekly_report(db: Session, *, user_id: int, timezone_name: str | None = "UTC
     published = published_rows[:1000]
     latest: dict[int, Analytics] = {}
     if published:
-        rows = (db.query(Analytics).filter(Analytics.post_id.in_([p.id for p in published]))
-                .order_by(Analytics.timestamp.desc(), Analytics.id.desc()).all())
-        for row in rows:
-            latest.setdefault(int(row.post_id), row)
+        # Wave 44: latest snapshot per post in SQL; the collector
+        # writes one row per tick, so history grew without bound.
+        ranked = (
+            select(Analytics.id.label("id"),
+                   func.row_number().over(
+                       partition_by=Analytics.post_id,
+                       order_by=(Analytics.timestamp.desc(), Analytics.id.desc()),
+                   ).label("rn"))
+            # Wave 86: as-of week end, exactly like the Instagram block
+            # and follower samples. Unbounded, a past week's report
+            # silently rewrote itself with snapshots taken weeks later
+            # (probe: in-week likes=10 reported as 999 after a later
+            # snapshot), so the same week never reported the same
+            # numbers twice.
+            .where(Analytics.post_id.in_([p.id for p in published]),
+                   Analytics.timestamp < end)
+            .subquery()
+        )
+        rows = (db.query(Analytics)
+                .join(ranked, ranked.c.id == Analytics.id)
+                .filter(ranked.c.rn == 1)
+                .all())
+        latest = {int(row.post_id): row for row in rows}
 
     def metrics(post: Post) -> dict:
         row = latest.get(post.id)
@@ -563,9 +622,9 @@ def weekly_report(db: Session, *, user_id: int, timezone_name: str | None = "UTC
             # snapshot it is a stale/default value, not a measurement.
             return {"likes": 0, "comments": 0, "shares": 0, "impressions": 0,
                     "engagement_points": 0, "measured": False}
-        return {"likes": int(row.likes), "comments": int(row.comments),
-                "shares": int(row.shares), "impressions": int(row.impressions),
-                "engagement_points": int(row.engagement_points), "measured": True}
+        return {"likes": _count(row.likes), "comments": _count(row.comments),
+                "shares": _count(row.shares), "impressions": _count(row.impressions),
+                "engagement_points": _count(row.engagement_points), "measured": True}
 
     # Totals and the top post come from measured posts only, so the
     # average's numerator and denominator describe the same posts.
@@ -578,32 +637,66 @@ def weekly_report(db: Session, *, user_id: int, timezone_name: str | None = "UTC
     top_post = None
     if ranked:
         post = ranked[0]
-        agent = db.get(Agent, post.agent_id)
-        page = db.get(Page, post.page_id)
+        names = db.query(
+            select(Agent.name).where(Agent.id == post.agent_id).scalar_subquery(),
+            select(Page.page_name).where(Page.id == post.page_id).scalar_subquery(),
+        ).first()
         snippet = " ".join((post.content or "").split())[:200]
         top_post = {"post_id": post.id, "snippet": snippet, "content_type": post.content_type,
-                    "agent_name": agent.name if agent else None,
-                    "page_name": page.page_name if page else None,
+                    "agent_name": names[0] if names else None,
+                    "page_name": names[1] if names else None,
                     "published_time": _iso(post.published_time), **metrics(post)}
 
     # Follower delta per owned page: last sample before week end minus last
     # sample before week start. No baseline -> delta None (honest, not 0).
-    pages_query = db.query(Page).filter(Page.user_id == user_id)
+    pages_query = (db.query(Page.id, Page.page_name, Page.platform)
+                   .filter(Page.user_id == user_id))
     if page_id is not None:
         pages_query = pages_query.filter(Page.id == page_id)
     follower_pages = []
     page_rows = pages_query.order_by(Page.id).limit(51).all()
     pages_truncated = len(page_rows) > 50
-    for page in page_rows[:50]:
-        def sample(before: datetime):
-            return (db.query(PageMetric)
-                    .filter(PageMetric.page_id == page.id, PageMetric.timestamp < before)
-                    .order_by(PageMetric.timestamp.desc(), PageMetric.id.desc()).first())
-        current_row, baseline_row = sample(end), sample(start)
+    page_rows = page_rows[:50]
+    # Wave 44: was 2 sample queries per Page (<=100). Two window
+    # queries total: latest sample before week end, latest before
+    # week start, per Page.
+    def _latest_samples(before: datetime) -> dict[int, PageMetric]:
+        if not page_rows:
+            return {}
+        ranked = (
+            select(PageMetric.id.label("id"),
+                   func.row_number().over(
+                       partition_by=PageMetric.page_id,
+                       order_by=(PageMetric.timestamp.desc(),
+                                 PageMetric.id.desc()),
+                   ).label("rn"))
+            .where(PageMetric.page_id.in_([r.id for r in page_rows]),
+                   PageMetric.timestamp < before)
+            .subquery()
+        )
+        rows = (db.query(PageMetric)
+                .join(ranked, ranked.c.id == PageMetric.id)
+                .filter(ranked.c.rn == 1)
+                .all())
+        return {int(r.page_id): r for r in rows}
+
+    current_samples = _latest_samples(end)
+    baseline_samples = _latest_samples(start)
+    for page in page_rows:
+        current_row = current_samples.get(int(page.id))
+        baseline_row = baseline_samples.get(int(page.id))
 
         def value(row, field):
             raw = getattr(row, field) if row is not None else None
-            return int(raw) if raw is not None else None
+            # Bool/negative legacy counts are malformed, not a level
+            # (wave 86: they produced a follower delta from garbage).
+            if raw is None or isinstance(raw, bool):
+                return None
+            try:
+                raw = int(raw)
+            except (TypeError, ValueError):
+                return None
+            return raw if raw >= 0 else None
 
         # Same field on both sides (followers preferred, else fans) —
         # never followers-now minus fans-then.
@@ -633,22 +726,31 @@ def weekly_report(db: Session, *, user_id: int, timezone_name: str | None = "UTC
         })
     deltas = [p["delta"] for p in follower_pages if p["delta"] is not None]
 
-    queue = (scoped(db.query(Post))
+    # Wave 44: names joined + column-only (was db.get(Agent)+db.get(Page)
+    # per queued post, full Post rows incl. content_json).
+    queue = (scoped(db.query(Post.id, Post.content_type, Post.content,
+                             Post.scheduled_time, Agent.name, Page.page_name)
+                    .outerjoin(Page, Page.id == Post.page_id))
              .filter(Post.post_status.in_(("scheduled", "queued")),
                      Post.scheduled_time.isnot(None),
                      Post.scheduled_time >= end, Post.scheduled_time < next_end)
              .order_by(Post.scheduled_time.asc()).limit(100).all())
-    queue_items = []
-    for post in queue:
-        agent = db.get(Agent, post.agent_id)
-        page = db.get(Page, post.page_id)
-        queue_items.append({
-            "post_id": post.id, "content_type": post.content_type,
-            "snippet": " ".join((post.content or "").split())[:140],
-            "scheduled_time": _iso(post.scheduled_time),
-            "agent_name": agent.name if agent else None,
-            "page_name": page.page_name if page else None,
-        })
+    queue_items = [{
+        "post_id": post_id, "content_type": content_type,
+        "snippet": " ".join((content or "").split())[:140],
+        "scheduled_time": _iso(scheduled_time),
+        "agent_name": agent_name,
+        "page_name": page_name,
+    } for post_id, content_type, content, scheduled_time, agent_name, page_name in queue]
+    # Wave 86: next_week_scheduled was len(queue_items), so a queue
+    # over the 100-item display cap silently reported "100 scheduled"
+    # as the true total. Count for real; flag the truncated list.
+    queue_total = (scoped(db.query(Post))
+                   .filter(Post.post_status.in_(("scheduled", "queued")),
+                           Post.scheduled_time.isnot(None),
+                           Post.scheduled_time >= end,
+                           Post.scheduled_time < next_end)
+                   .count())
     drafts = (scoped(db.query(Post)).filter(Post.post_status == "draft").count())
 
     local_start, local_end = start.astimezone(zone), (end - timedelta(days=1)).astimezone(zone)
@@ -669,7 +771,8 @@ def weekly_report(db: Session, *, user_id: int, timezone_name: str | None = "UTC
         # unmeasured block — labelled, never zero-filled.
         "instagram": _instagram_block(db, published, before=end),
         "next_week_queue": queue_items,
-        "next_week_scheduled": len(queue_items),
+        "next_week_scheduled": queue_total,
+        "queue_truncated": queue_total > len(queue_items),
         "drafts_waiting": drafts,
         "posts_truncated": posts_truncated,
         "pages_truncated": pages_truncated,
@@ -722,6 +825,9 @@ def weekly_copy_text(report: dict) -> str:
         lines.append("Note: totals cover the first 1,000 published posts / 50 Pages only (report cap reached).")
     lines.append(f"Next week: {report['next_week_scheduled']} scheduled, "
                  f"{report['drafts_waiting']} draft(s) waiting.")
+    if report.get("queue_truncated"):
+        lines.append(f"Note: only the first {len(report['next_week_queue'])} "
+                     "scheduled post(s) are listed below.")
     for item in report["next_week_queue"][:10]:
         when = (item["scheduled_time"] or "")[:16].replace("T", " ")
         lines.append(f"- {when} UTC · {item['snippet']}")

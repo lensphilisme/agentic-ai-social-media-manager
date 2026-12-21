@@ -334,8 +334,12 @@ class FakeProvider:
         return {
             "hook": f"Did you know {headline[0].lower() + headline[1:]} "
                     f"this week?",
+            # Wave 105: body must deliver the hook's topic (the
+            # hook-bait judge check flags a body that never mentions
+            # the headline) — repeat the headline in the body.
             "body": (
-                f"The update landed Tuesday with {40 + n} new "
+                f"The update on {headline[0].lower() + headline[1:]} "
+                f"landed Tuesday with {40 + n} new "
                 f"measurements from 3 field teams, and the first results "
                 f"cover 18 sites over 6 days of checks. That pace matters "
                 f"because each site gets compared again next month."
@@ -585,7 +589,8 @@ class AutonomousDaySimulationTests(SimulationBase):
             else:
                 script = (
                     f"Did you know {title[0].lower() + title[1:]} this "
-                    f"week? The update landed Tuesday with 42 new "
+                    f"week? The update on {title[0].lower() + title[1:]} "
+                    f"landed Tuesday with 42 new "
                     f"measurements from 3 field teams across 18 sites "
                     f"over 6 days. What would you check first?")
             judge = score_draft(script, guardrails={}, topic=title)

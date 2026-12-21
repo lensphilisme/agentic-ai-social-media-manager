@@ -118,8 +118,23 @@ _STRONG_OPENERS = {
     "stop", "watch", "listen", "imagine", "discover", "learn", "try", "never",
     "always", "how", "why", "what", "did", "are", "is", "can", "the", "this",
     "here", "your", "you", "we", "breaking", "new", "free", "secret",
+    # ES / HT (Wave 20: a Spanish/Creole hook was scored as if it had
+    # no opener, no second person and no greeting cap — see below).
+    "por", "cómo", "como", "qué", "que", "deja", "nunca", "imagina",
+    "descubre", "mira", "escucha", "tu", "tú", "esto", "nadie",
+    "poukisa", "kijan", "kisa", "sispann", "janm", "imajine", "gade",
+    "koute", "ou", "sa", "pèsonn", "èske",
 }
 _PLACEHOLDERS = ("[generating]", "[insert", "[todo]", "[placeholder]", "lorem ipsum", "xxx")
+# Wave 20: an unfilled hook-library template ("[your topic]", "[the
+# fix]", "[Number]") is placeholder copy — it scored 83 and passed.
+# Any bracketed fill-in slot hard-fails; "[sic]"/"[1]" citations do not
+# match (a slot is bracketed words, not a number or a single short tag).
+_BRACKET_SLOT_RE = re.compile(
+    r"\[(?:your|the|a|an|number|option|insert|todo|placeholder|"
+    r"topic|result|fix|obstacle|situation|challenge|starting|change|"
+    r"strongest|things|lessons|tu|el|la|ou|yon)\b[^\]]*\]",
+    re.IGNORECASE)
 
 # Greeting / summary opens: score a flat 5 whatever else the line contains.
 _WEAK_OPENERS = (
@@ -128,15 +143,34 @@ _WEAK_OPENERS = (
     r"in this video", r"in today'?s video", r"in this post", r"in today'?s episode",
     r"today we'?re going to", r"today we are going to", r"today i'?m going to",
     r"today i am going to",
+    # ES / HT equivalents (Wave 20): "Hola a todos, ¿sabían que 7…?"
+    # scored 23/25 while its English twin scored the flat 5.
+    r"hola a todos", r"hola chicos", r"hola a todas", r"bienvenidos a",
+    r"bienvenido a", r"en este video", r"en el video de hoy",
+    r"en esta publicación", r"hoy vamos a", r"hoy les voy a",
+    r"bonjou tout moun", r"bonswa tout moun", r"alo tout moun",
+    r"byenveni sou", r"byenveni nan", r"nan videyo sa a",
+    r"nan videyo jodi a", r"jodi a nou pral", r"jodi a mwen pral",
 )
+# Emoji / hashtag / punctuation prefixes must not dodge the greeting
+# cap ("👋 Hey guys…" scored 10, not 5 — Wave 20).
 _WEAK_OPENER_RE = re.compile(
-    r"^\s*[\"'\(\[]?\s*(?:" + "|".join(_WEAK_OPENERS) + r")\b", re.IGNORECASE
+    r"^\s*(?:[#@][\wÀ-ÿ]+\s+|[^\w\s]+\s*)?(?:"
+    + "|".join(_WEAK_OPENERS) + r")\b", re.IGNORECASE
 )
+_SECOND_PERSON_RE = re.compile(
+    r"\b(you|your|yours|tú|tu|tus|usted|ustedes|vosotros|"
+    r"ou|nou|w)\b", re.IGNORECASE)
 
 _STOPWORDS = {
     "about", "with", "from", "that", "this", "these", "those", "when",
     "where", "which", "their", "there", "into", "over", "under", "your",
     "you", "the", "and", "for",
+    # ES / HT function words must not become the swap-test noun.
+    "para", "con", "los", "las", "una", "unos", "unas", "que", "por",
+    "como", "más", "muy", "sin", "sobre", "entre", "desde", "hasta",
+    "pou", "ak", "nan", "yon", "epi", "men", "ki", "se", "pa", "chak",
+    "tout", "lè", "sa", "yo", "nou", "mwen", "ou",
 }
 
 # Fallback AI tells, used ONLY if backend/prompts/banned_patterns.md cannot
@@ -184,17 +218,22 @@ def _hook_score(text: str, format: str | None = None) -> int:
             points += 10
         if re.search(r"\d", first):
             points += 8
-        if re.search(r"\b(you|your|yours)\b", first, re.IGNORECASE):
+        if _SECOND_PERSON_RE.search(first):
             points += 8
         # Mid-sentence capitalised word (not the first word of the line):
-        # a specific name/place, e.g. "the Moon", "in Lisbon".
-        if re.search(r"\s[A-Z][a-z]{2,}\b", first):
+        # a specific name/place, e.g. "the Moon", "in Lisbon", "en
+        # Madrid", "nan Pòtoprens" (accented capitals count — Wave 20).
+        if re.search(r"\s[A-ZÀ-Þ][a-zà-ÿ]{2,}\b", first):
             points += 5
         if len(first) <= 80:
             points += 5
         elif len(first) <= 120:
             points += 2
-        first_word = re.sub(r"[^a-z]", "", first.split()[0].lower()) if first.split() else ""
+        # First alphabetic word, accents kept ("¿Por…", "Èske…",
+        # "🔥 Why…" all resolve to their real opener).
+        _words = re.findall(r"[^\W\d_]+(?:['’][^\W\d_]+)?", first,
+                            re.UNICODE)
+        first_word = _words[0].lower() if _words else ""
         if first_word in _STRONG_OPENERS:
             points += 5
         points = min(HOOK_MAX, points)
@@ -213,8 +252,11 @@ def derive_topic_noun(topic: str | None) -> str | None:
     """
     if not topic:
         return None
+    # Unicode letters: "hábitos" must stay "hábitos" (the ASCII regex
+    # derived the swap noun "bitos" — Wave 20).
     candidates = [
-        w for w in re.findall(r"[A-Za-z]{4,}", topic) if w.lower() not in _STOPWORDS
+        w for w in re.findall(r"[^\W\d_]{4,}", topic, re.UNICODE)
+        if w.lower() not in _STOPWORDS
     ]
     if not candidates:
         return None
@@ -297,8 +339,10 @@ def _count_specifics(text: str) -> int:
     count = 0
     # Numbers / dates / measurements: "3.8", "12", "40 kg", "2026", "1,000".
     count += len(re.findall(r"\b\d+(?:[.,]\d+)?\b", text))
-    # Quoted strings: one specific per quoted span.
-    count += len(re.findall(r'"[^"]+"|\'[^\']+\'', text))
+    # Quoted strings: one specific per quoted span (curly/guillemet
+    # quotes included — ES/HT copy rarely uses straight quotes).
+    count += len(re.findall(
+        r'"[^"]+"|\'[^\']+\'|“[^”]+”|«[^»]+»|‘[^’]+’', text))
     # Mid-sentence capitalised words.
     sentence_start_words = {
         "The", "This", "That", "What", "When", "Where", "Which", "There",
@@ -309,7 +353,7 @@ def _count_specifics(text: str) -> int:
         "Many", "Most", "More", "First", "One", "Two", "Three", "It", "Its",
         "He", "She", "We", "Our", "His", "Her",
     }
-    for match in re.finditer(r"\b[A-Z][a-z]{2,}\b", text):
+    for match in re.finditer(r"\b[A-ZÀ-Þ][a-zà-ÿ]{2,}\b", text):
         word = match.group(0)
         if word in sentence_start_words:
             continue
@@ -502,6 +546,7 @@ def score_draft(
     caption_fg: str = "#FFFFFF",
     caption_bg: str = "#000000",
     recent_posts=None,
+    language: str | None = None,
 ) -> dict:
     """Score a draft 0-100. ``passed`` is True only when score >= 60 and no hard fail fires.
 
@@ -547,6 +592,18 @@ def score_draft(
         score -= 30
         reasons.append(f"Draft is too short ({len(stripped)} chars, minimum {MIN_LENGTH}).")
 
+    # 1b. Substance (Wave 74): emoji/hashtag/URL/punctuation-only and
+    # one-word-repeated drafts passed at 80-88 — every rubric check
+    # was about shape. No real copy = hard fail.
+    from backend.content_qa import text_substance
+
+    substance = text_substance(stripped)
+    checks["text_substance"] = substance
+    if not substance["passed"]:
+        hard_fail = True
+        score -= 40
+        reasons.extend(substance["reasons"])
+
     # 2. Hook strength (0-25 dimension): what the hook loses is deducted.
     hook_points = _hook_score(stripped, format=format)
     checks["hook_score"] = hook_points
@@ -582,7 +639,17 @@ def score_draft(
 
     # 4. Length bounds.
     checks["length_bounds"] = MIN_LENGTH <= len(stripped) <= MAX_LENGTH
-    if len(stripped) > MAX_LENGTH:
+    if len(stripped) > 2 * MAX_LENGTH:
+        # Wave 74: egregiously overlong copy passed at 90 on a -10
+        # deduction. Past 2x the rubric maximum it is not a caption/
+        # script any template can publish — hard fail. Between MAX
+        # and 2x stays a deduction (long-form scripts).
+        hard_fail = True
+        score -= 40
+        reasons.append(
+            f"Draft is far too long ({len(stripped)} chars, maximum "
+            f"{MAX_LENGTH}) — not publishable copy.")
+    elif len(stripped) > MAX_LENGTH:
         score -= 10
         reasons.append(f"Draft is too long ({len(stripped)} chars, maximum {MAX_LENGTH}).")
 
@@ -605,6 +672,7 @@ def score_draft(
     # 7. Placeholder text — hard fail.
     lowered = stripped.lower()
     found = [p for p in _PLACEHOLDERS if p in lowered]
+    found += [m.group(0) for m in _BRACKET_SLOT_RE.finditer(stripped)]
     checks["no_placeholders"] = not found
     if found:
         hard_fail = True
@@ -613,8 +681,11 @@ def score_draft(
 
     # 8. Topic relevance (soft — a draft that never mentions its topic loses points).
     if topic:
-        topic_words = {w.lower() for w in re.findall(r"[A-Za-z]{4,}", topic)}
-        checks["topic_mentioned"] = bool(topic_words & set(re.findall(r"[a-z]{4,}", lowered)))
+        topic_words = {w.lower() for w in
+                       re.findall(r"[^\W\d_]{4,}", topic, re.UNICODE)}
+        checks["topic_mentioned"] = bool(
+            topic_words & set(re.findall(r"[^\W\d_]{4,}", lowered,
+                                         re.UNICODE)))
         if not checks["topic_mentioned"]:
             score -= 15
             reasons.append(f"Draft does not mention its topic ({topic!r}).")
@@ -742,6 +813,20 @@ def score_draft(
         if not readability["passed"]:
             score -= min(15, 5 * len(readability["reasons"]))
             reasons.extend(readability["reasons"])
+        # Wave 74: egregious captions (flashing/stacked/broken-timing/
+        # letterless/invisible) hard-fail the draft, matching the
+        # render gate — a deduction let them publish.
+        from backend.content_qa import caption_readability_gate
+
+        gate = caption_readability_gate(
+            caption_cues, fg=caption_fg, bg=caption_bg)
+        checks["caption_readability_gate"] = gate["verdict"]
+        if gate["hard_fail"]:
+            hard_fail = True
+            score -= 30
+            reasons.extend(
+                r for r in gate["egregious_reasons"]
+                if r not in reasons)
 
     # 16. Duplicate content vs recent posts for the same page/agent
     # (Wave 5): the caller scopes ``recent_posts``; a near-duplicate
@@ -762,6 +847,36 @@ def score_draft(
         elif dup["action"] == "warn":
             score -= 10
             reasons.extend(dup["reasons"])
+
+    # 17. Hook-bait mismatch (Wave 74): a hook about one thing over a
+    # body about another scored 100. First line vs the rest.
+    from backend.content_qa import check_hook_bait, check_language_match
+
+    _lines = [ln for ln in stripped.splitlines() if ln.strip()]
+    # Carousel covers legitimately share no words with step bodies;
+    # slide-body/repeat gates own carousel delivery.
+    if len(_lines) >= 2 and format != "carousel":
+        bait = check_hook_bait(_lines[0], "\n".join(_lines[1:]))
+        checks["hook_bait"] = bait
+        if not bait["passed"]:
+            hard_fail = True
+            score -= 30
+            reasons.extend(bait["reasons"])
+    else:
+        checks["hook_bait"] = None
+
+    # 18. Wrong language (Wave 74): generation is directed to the
+    # agent/page language; nothing verified the result. Only a
+    # confident stopword verdict hard-fails (see content_qa).
+    if language:
+        lang_check = check_language_match(stripped, language)
+        checks["language_match"] = lang_check
+        if not lang_check["passed"]:
+            hard_fail = True
+            score -= 30
+            reasons.extend(lang_check["reasons"])
+    else:
+        checks["language_match"] = None
 
     score = max(0, min(100, score))
     passed = score >= PASS_THRESHOLD and not hard_fail
@@ -787,10 +902,24 @@ def score_draft(
 # ("Comment 'GUIDE' and I'll DM you the guide") counts as ONE ask —
 # the DM is the fulfilment of that ask, not a second ask, so "dm" is
 # deliberately not in this list.
-_CTA_VERBS = (
-    "comment", "save", "share", "follow", "like", "subscribe",
-    "tap", "click", "visit", "download", "sign up", "join",
+# CTA ask GROUPS (Wave 20): one group = one ask, in EN/ES/HT/FR/PT.
+# "Guarda esto para luego" / "Sove sa pou pita" counted 0 asks and
+# hard-failed every ES/HT carousel; "guarda y comparte" is two asks.
+_CTA_GROUPS = (
+    ("comment", "comenta", "comentad", "kòmante", "commente", "comenta aí"),
+    ("save", "guarda", "guardad", "sove", "enregistre", "salva", "guarde"),
+    ("share", "comparte", "compartid", "pataje", "partage", "compartilha"),
+    ("follow", "sigue", "sígueme", "swiv", "suis", "segue", "siga"),
+    ("like", "dale like", "renmen", "aime", "curte"),
+    ("subscribe", "suscríbete", "abonne", "inscreva"),
+    ("tap", "toca", "tape", "peze"),
+    ("click", "haz clic", "clique", "klike", "clica"),
+    ("visit", "visita", "vizite", "visite"),
+    ("download", "descarga", "telechaje", "télécharge", "baixa"),
+    ("sign up", "regístrate", "enskri", "inscris", "cadastra"),
+    ("join", "únete", "rantre", "rejoins", "junta"),
 )
+_CTA_VERBS = tuple(v for group in _CTA_GROUPS for v in group)
 CAROUSEL_BODY_MAX_CHARS = 140
 
 
@@ -827,13 +956,20 @@ def _carousel_slides(slides) -> list[dict]:
 
 def _count_cta_asks(end_text: str) -> tuple[int, list[str]]:
     lowered = (end_text or "").lower()
-    found = [v for v in _CTA_VERBS if re.search(r"\b" + re.escape(v) + r"\b", lowered)]
-    quoted = re.findall(r"'([^']+)'|\"([^\"]+)\"", end_text or "")
+    # One count per ask group: "save / guarda" bilingual end slides
+    # are one ask, "guarda y comparte" is two.
+    found = [group[0] for group in _CTA_GROUPS
+             if any(re.search(r"\b" + re.escape(v) + r"\b", lowered)
+                    for v in group)]
+    quoted = re.findall(r"'([^']+)'|\"([^\"]+)\"|“([^”]+)”|«([^»]+)»",
+                        end_text or "")
+    quoted = [(a or b or c or d, "") for a, b, c, d in quoted]
     keywords = [a or b for a, b in quoted if (a or b).strip()]
     return len(found), keywords
 
 
-def score_carousel(slides, *, topic: str | None = None, guardrails: dict | None = None) -> dict:
+def score_carousel(slides, *, topic: str | None = None, guardrails: dict | None = None,
+                   language: str | None = None) -> dict:
     """Score a carousel (list of slide dicts / CarouselSlide objects).
 
     Runs the base :func:`score_draft` (``format="carousel"``) on the
@@ -863,7 +999,8 @@ def score_carousel(slides, *, topic: str | None = None, guardrails: dict | None 
     # Base judge on cover + one-idea slides (summary excluded: it repeats
     # the steps by design; end excluded: it is a CTA, not copy).
     base_text = "\n\n".join(s["text"] for s in ([cover] if cover else []) + one_idea if s["text"])
-    base = score_draft(base_text, guardrails=guardrails, topic=topic, format="carousel")
+    base = score_draft(base_text, guardrails=guardrails, topic=topic,
+                       format="carousel", language=language)
     score = int(base["score"])
     reasons.extend(base["reasons"])
     checks.update({f"base_{k}": v for k, v in base["checks"].items()})
@@ -939,7 +1076,10 @@ def score_carousel(slides, *, topic: str | None = None, guardrails: dict | None 
 
     # 3. No repeated ideas across one-idea slides.
     def _norm(text: str) -> str:
-        return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+        # Keep accented letters: "pè" vs "pe" are different HT words,
+        # not a repeated idea (Wave 20).
+        return re.sub(r"[^\w]+", " ", (text or "").lower(),
+                      flags=re.UNICODE).strip()
     seen: dict[str, str] = {}
     repeats: list[str] = []
     for s in one_idea:

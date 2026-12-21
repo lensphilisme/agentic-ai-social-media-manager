@@ -101,6 +101,8 @@ def update_settings(payload: SettingsRequest, db: Session = Depends(get_db)):
 def change_password(payload: PasswordRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     user = owner(db)
     verify(db, user, payload)
+    if payload.new_password == payload.password:
+        raise HTTPException(422, 'Choose a new password different from the current one')
     user.password = hash_password(payload.new_password)
     current = token_digest(request_token(request) or '')
     session = db.get(AuthSession, current)
@@ -130,6 +132,19 @@ def sessions(request: Request, db: Session = Depends(get_db)):
     current = token_digest(request_token(request) or '')
     rows = db.query(AuthSession).filter(AuthSession.expires_at > datetime.now(timezone.utc)).order_by(AuthSession.created_at.desc()).all()
     return {'items': [{'id': row.token_hash, 'label': row.label, 'created_at': row.created_at, 'expires_at': row.expires_at, 'current': row.token_hash == current} for row in rows]}
+
+
+@router.post('/sessions/revoke-others')
+def revoke_other_sessions(request: Request, db: Session = Depends(get_db)):
+    """Wave 31: sign out every device except this one, in one action
+    (the UI previously made people revoke sessions one by one)."""
+    current = token_digest(request_token(request) or '')
+    count = (db.query(AuthSession)
+             .filter(AuthSession.token_hash != current)
+             .delete(synchronize_session=False))
+    event(db, owner(db), 'sessions_revoked_others')
+    db.commit()
+    return {'ok': True, 'revoked': count}
 
 
 @router.delete('/sessions/{session_id}')
@@ -174,11 +189,17 @@ def confirm_totp(payload: VerifyRequest, request: Request, db: Session = Depends
 
 
 @router.post('/totp/disable')
-def disable_totp(payload: VerifyRequest, db: Session = Depends(get_db)):
+def disable_totp(payload: VerifyRequest, request: Request, db: Session = Depends(get_db)):
     user = owner(db)
     verify(db, user, payload)
     user.totp_secret = user.totp_pending_secret = user.totp_last_counter = None
+    user.totp_pending_secret = None
     user.recovery_code_hashes = []
+    # Wave 19: disabling MFA is a security downgrade — other live
+    # sessions must not keep riding on the old, stronger posture.
+    # Mirror totp/confirm: revoke every session except this one.
+    current = token_digest(request_token(request) or '')
+    db.query(AuthSession).filter(AuthSession.token_hash != current).delete(synchronize_session=False)
     event(db, user, 'totp_disabled')
     db.commit()
     return {'ok': True}

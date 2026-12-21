@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { TabScroller } from "@/components/TabScroller";
 import { useRovingTabs } from "@/components/useRovingTabs";
+import { useUrlState } from "@/lib/url-state";
 
 export type EngagementTab = "queue" | "create" | "bulk";
 
@@ -29,16 +30,14 @@ type Props = {
  * vertically (grid: Create/Bulk in a 420px column, Queue beside it).
  */
 export function EngagementTabs({ queue, create, bulk, initialTab }: Props) {
-  const [active, setActive] = useState<EngagementTab>(initialTab || "queue");
-
-  const selectTab = (tab: EngagementTab) => {
-    setActive(tab);
-    // Keep the URL deep-linkable without a navigation (which would
-    // re-run the server component and re-fetch tasks).
-    if (typeof window !== "undefined") {
-      window.history.replaceState(null, "", `/engagement?tab=${tab}`);
-    }
-  };
+  // Wave 60: pushState + popstate (was replaceState, so Back left
+  // the page instead of restoring the previous tab). Switching tabs
+  // drops stale ?notice=/?error= banners from a form redirect so a
+  // copied link shows the tab, not last submit's message.
+  const [active, selectTab] = useUrlState<EngagementTab>(
+    "tab", ["queue", "create", "bulk"], initialTab || "queue",
+    { extraOnChange: () => ({ notice: null, error: null }) },
+  );
 
   const roving = useRovingTabs(TABS.length, (i) => selectTab(TABS[i].id));
 
@@ -59,8 +58,8 @@ export function EngagementTabs({ queue, create, bulk, initialTab }: Props) {
             onClick={() => selectTab(t.id)}
             className={`shrink-0 rounded-full border px-4 py-2 text-sm font-medium ${
               t.id === active
-                ? "border-emerald-400/60 bg-emerald-400/15 text-success"
-                : "border-stroke bg-white/[0.03] text-muted hover:bg-surface-2"
+                ? "border-[color-mix(in_srgb,var(--success)_55%,transparent)] bg-[color-mix(in_srgb,var(--success)_13%,transparent)] text-success"
+                : "border-stroke bg-surface text-muted hover:bg-surface-2 hover:text-foreground"
             }`}
           >
             {t.label}

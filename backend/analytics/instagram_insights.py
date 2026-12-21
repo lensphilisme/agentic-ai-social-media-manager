@@ -142,12 +142,19 @@ def summarize_snapshots(*, crossposted: int, latest_rows: list) -> dict:
     totals: dict = {}
     covered: dict = {}
     for metric in METRICS:
+        # Wave 86: stored legacy rows can hold negative/bool values
+        # (fetch_media_insights rejects them, imports may not); they
+        # are not measurements and must not drag a total or inflate
+        # its covered-post count. type() excludes bool.
         values = [getattr(r, metric) for r in rows
-                  if getattr(r, metric, None) is not None]
+                  if type(getattr(r, metric, None)) is int
+                  and getattr(r, metric) >= 0]
         totals[metric] = sum(values) if values else None
         covered[metric] = len(values)
+    from datetime import timezone as _tz
     stamps = [getattr(r, "timestamp", None) for r in rows]
-    stamps = [t for t in stamps if t is not None]
+    stamps = [(t.replace(tzinfo=_tz.utc) if t.tzinfo is None else t)
+              for t in stamps if t is not None]
     measured = len(rows)
     return {
         "posts_crossposted": int(crossposted),

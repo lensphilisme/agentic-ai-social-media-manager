@@ -57,13 +57,17 @@ def _component(key: str, label: str, score: float | None, detail: str, **extra) 
 
 
 def _token_component(page: Page) -> dict:
+    # Empty token first: disconnect deletes the token AND stamps
+    # credential_issue_at, so checking the stamp first would blame
+    # Facebook for a disconnect the user chose (wave 34).
+    if not (page.access_token or "").strip():
+        return _component("token_health", "Token health", 0.0,
+                          "Disconnected — no Page access token stored. "
+                          "Reconnect the Page to resume posting.")
     if page.credential_issue_at:
         return _component("token_health", "Token health", 0.0,
                           "Facebook rejected this Page's access; reconnect needed. "
                           "Posting and sync are paused for it.")
-    if not (page.access_token or "").strip():
-        return _component("token_health", "Token health", 0.0,
-                          "No Page access token stored — reconnect the Page.")
     return _component("token_health", "Token health", 100.0,
                       "Token stored and no credential issue recorded. "
                       "Not live-verified with Meta in this score.")

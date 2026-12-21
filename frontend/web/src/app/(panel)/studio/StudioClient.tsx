@@ -1,18 +1,24 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 
 import {runJob, type Job} from "@/lib/jobs";
 import {JobNotice} from "@/components/JobNotice";
 import {MediaPreview} from "@/components/MediaPreview";
 import {localInputToUtc} from "@/lib/display-time";
-import Link from "next/link";
 
 import { mediaPreviewUrl, apiPatchJson, apiPostJson } from "@/lib/api";
+import { bool, cleanRows, droppedNote, idNum, isRec, num, str } from "@/lib/api-shape";
 import { HookLibrary } from "@/components/HookLibrary";
 import { BatchLimitsNote } from "@/components/GatewayHealth";
 import { WizardDone, WizardNav, WizardProgress, type WizardStepDef } from "@/components/Wizard";
 import type { WorkspaceAgent, WorkspacePage } from "@/lib/workspace";
+import { DraftBanner, SearchableSelect, useAutosaveDraft } from "@/components/FormKit";
+import { DateTimePresets } from "@/components/DateTimePresets";
+import { useConfirm } from "@/components/FormKitConfirm";
+import { td } from "@/lib/i18n-deep";
+import { useLocale } from "@/components/useLocale";
 
 type ContentType =
   | "text_post"
@@ -74,10 +80,74 @@ type PostResponse = {
   published_time?: string | null;
 };
 
+const CONTENT_TYPES: ContentType[] = [
+  "text_post", "story_image", "hashtags", "caption", "meme_post",
+  "quote_image", "carousel_post", "reel_script",
+];
+
+/** Wave 69: generation POST/job results sanitised at the boundary.
+ * Whole payload wrong = honest error + Generate again; output
+ * fields of the wrong type never reach composeDraft/render. */
+function cleanContentResult(raw: unknown, fallbackType: ContentType): ContentGenerateResponse {
+  if (!isRec(raw) || !isRec(raw.output)) {
+    throw new Error("Generation finished without usable content — nothing was posted. Try Generate again.");
+  }
+  const output: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw.output)) {
+    if (typeof value === "string") output[key] = value.slice(0, 20000);
+    else if (Array.isArray(value)) {
+      output[key] = value
+        .filter((v): v is string => typeof v === "string")
+        .map((v) => v.slice(0, 5000));
+    }
+  }
+  return {
+    agent_id: num(raw.agent_id),
+    platform: "facebook",
+    content_type: CONTENT_TYPES.includes(raw.content_type as ContentType)
+      ? (raw.content_type as ContentType) : fallbackType,
+    topic: str(raw.topic, "", 1000),
+    provider: str(raw.provider, "", 100),
+    output,
+  };
+}
+
+function cleanMediaResult(raw: unknown): MediaAssetResponse {
+  if (!isRec(raw)) {
+    throw new Error("Media generation finished without a usable image — nothing was posted. Try again.");
+  }
+  const url = typeof raw.url === "string" && raw.url ? raw.url.slice(0, 2000) : null;
+  return {
+    asset_id: num(raw.asset_id), agent_id: num(raw.agent_id),
+    kind: (["quote_image", "meme", "infographic", "carousel_slide", "twitter_style"]
+      .includes(raw.kind as string)
+      ? raw.kind : "quote_image") as MediaAssetResponse["kind"],
+    provider: str(raw.provider, "", 100),
+    prompt: str(raw.prompt, "", 5000),
+    url,
+  };
+}
+
+function cleanPostResult(raw: unknown): PostResponse {
+  if (!isRec(raw) || idNum(raw.id) === null) {
+    throw new Error("The post may have been saved but its confirmation did not come back — check Saved content before saving again, so nothing is duplicated.");
+  }
+  return {
+    id: idNum(raw.id) ?? 0, agent_id: num(raw.agent_id),
+    page_id: num(raw.page_id), content: str(raw.content, "", 20000),
+    media_url: typeof raw.media_url === "string" ? raw.media_url : null,
+    content_type: str(raw.content_type, "", 50),
+    post_status: str(raw.post_status, "draft", 50),
+    scheduled_time: typeof raw.scheduled_time === "string" ? raw.scheduled_time : null,
+    published_time: typeof raw.published_time === "string" ? raw.published_time : null,
+  };
+}
+
 function joinHashtags(raw: unknown) {
   const tags = Array.isArray(raw) ? raw : [];
   const cleaned = tags
-    .map((t) => String(t || "").trim())
+    .filter((t): t is string => typeof t === "string")
+    .map((t) => t.trim())
     .filter(Boolean)
     .map((t) => (t.startsWith("#") ? t : `#${t.replace(/\s+/g, "")}`));
   return cleaned.length ? `\n\n${cleaned.join(" ")}` : "";
@@ -114,7 +184,11 @@ function composeDraft(res: ContentGenerateResponse) {
   if (res.content_type === "reel_script") {
     const caption = String(get("caption") || "").trim();
     const hook = String(get("hook") || "").trim();
-    const beats = Array.isArray(get("beats")) ? (get("beats") as unknown[]).map((x) => `- ${String(x)}`) : [];
+    const beats = Array.isArray(get("beats"))
+      ? (get("beats") as unknown[])
+        .filter((x): x is string => typeof x === "string")
+        .map((x) => `- ${x}`)
+      : [];
     const cta = String(get("call_to_action") || "").trim();
     const body = [hook, beats.join("\n"), cta].filter(Boolean).join("\n\n");
     return `${caption ? `${caption}\n\n` : ""}${body}${joinHashtags(get("hashtags"))}`.trim();
@@ -125,6 +199,7 @@ function composeDraft(res: ContentGenerateResponse) {
 type Props = { agents: WorkspaceAgent[]; pages: WorkspacePage[]; accountZone: string; onCreated: () => void; onOpenSaved?: () => void };
 
 export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSaved }: Props) {
+  const [locale] = useLocale();
   const [job,setJob]=useState<Job|null>(null);
   const createKeys = useRef(new Map<string, string>());
   const storyPreview = useRef<{ input: string; url: string } | null>(null);
@@ -155,6 +230,29 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
   const [captionAutoApplyBusy, setCaptionAutoApplyBusy] = useState(false);
   const [captionAutoApplyNote, setCaptionAutoApplyNote] = useState<string | null>(null);
   const [created, setCreated] = useState<PostResponse | null>(null);
+  const { ask, confirmElement } = useConfirm();
+  const askPublish = (proceed: () => void) => ask({
+    title: td(locale, "publishNowQ", "Publish this reviewed content to Facebook now?"),
+    confirmLabel: td(locale, "publishNow", "Publish now"), onConfirm: proceed,
+  });
+  // Wave 17 autosave: topic + draft survive refresh/crash on this device.
+  const autosaveValue = topic.trim() || draft.trim()
+    ? JSON.stringify({ topic, draft, agentId, contentType, scheduledLocal }) : "";
+  const { restored, savedAt, clearDraft, dismissRestored } =
+    useAutosaveDraft("agentic:studio:ai-draft", autosaveValue, !created);
+  const restoreAutosave = () => {
+    if (!restored) return;
+    try {
+      const d = JSON.parse(restored) as { topic?: string; draft?: string; agentId?: string; contentType?: ContentType; scheduledLocal?: string };
+      if (typeof d.topic === "string") setTopic(d.topic);
+      if (typeof d.draft === "string") setDraft(d.draft);
+      if (d.agentId && agents.some((a) => String(a.id) === d.agentId)) setAgentId(d.agentId);
+      if (d.contentType) setContentType(d.contentType);
+      if (typeof d.scheduledLocal === "string") setScheduledLocal(d.scheduledLocal);
+      if (d.draft?.trim()) { setFurthest((f) => Math.max(f, 1)); }
+    } catch { /* corrupted draft: ignore */ }
+    dismissRestored();
+  };
 
   const selectedAgent = useMemo(() => {
     const id = Number(agentId);
@@ -184,14 +282,25 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
     return () => window.removeEventListener("beforeunload", warn);
   }, [unsaved]);
 
-  async function generate() {
+  function generate() {
     if (!topic.trim() || !agentId) return;
-    if (unsaved && !window.confirm("Replace your unsaved draft with newly generated content?")) return;
+    if (unsaved) {
+      ask({
+        title: "Replace your unsaved draft with newly generated content?",
+        confirmLabel: "Replace draft", danger: true,
+        onConfirm: () => void applyGenerate(),
+      });
+      return;
+    }
+    void applyGenerate();
+  }
+
+  async function applyGenerate() {
     setLoading(true);
     setErr(null);
     setCreated(null);
     try {
-      const res = await runJob<ContentGenerateResponse>("content", {
+      const res = cleanContentResult(await runJob<unknown>("content", {
         agent_id: Number(agentId || 0),
         platform: "facebook",
         content_type: contentType,
@@ -204,12 +313,17 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
           include_question: true,
         },
         max_chars: 600,
-      }, setJob);
+      }, setJob), contentType);
       setOut(res);
       setDraft(composeDraft(res));
       setMedia(null);
       setCarouselMedia([]);
 
+      // Wave 13B: land on Review immediately — the extra "Review
+      // draft" click after every generate was pure friction. Back
+      // returns here with the topic intact.
+      setFurthest((f) => Math.max(f, 1));
+      setStep(1);
       if (res.content_type === "quote_image") {
         const o = res.output || {};
         setQuoteText(String(o["quote"] || "").trim());
@@ -232,12 +346,40 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
     setCaptionABLoading(true);
     setCaptionABErr(null);
     try {
-      const res = await apiPostJson<CaptionABResponse>("/workspace/caption-ab", {
+      const raw: unknown = await apiPostJson("/workspace/caption-ab", {
         caption: draft,
         topic: topic.trim() || undefined,
         agent_id: agentId ? Number(agentId) : undefined,
       });
-      setCaptionAB(res);
+      // Wave 69: whole A/B payload wrong = honest error; bad
+      // variants drop + count, good variants render.
+      if (!isRec(raw) || !Array.isArray(raw.variants)) {
+        throw new Error("Caption comparison could not be loaded — try Compare again in a moment.");
+      }
+      const cleaned = cleanRows(raw.variants, (row) => {
+        const variantId = str(row.id, "", 100);
+        const text = str(row.text, "", 10000);
+        if (!variantId || !text) return null;
+        return {
+          id: variantId, label: str(row.label, "Variant", 200),
+          change: str(row.change, "", 1000), text,
+          judge_score: num(row.judge_score), judge_passed: bool(row.judge_passed),
+          judge_reasons: Array.isArray(row.judge_reasons)
+            ? row.judge_reasons.filter((r): r is string => typeof r === "string")
+              .map((r) => r.slice(0, 500))
+            : [],
+          hook_score: num(row.hook_score),
+          hook_grade: str(row.hook_grade, "", 20), rank: num(row.rank),
+        } satisfies CaptionABVariant;
+      }, (row) => row.id);
+      setCaptionAB({
+        variants: cleaned.rows,
+        recommended_id: typeof raw.recommended_id === "string"
+          ? raw.recommended_id : null,
+        margin: typeof raw.margin === "number" ? raw.margin : null,
+        note: str(raw.note, "", 1000)
+          + (cleaned.dropped > 0 ? ` ${droppedNote(cleaned.dropped, "caption variant")}` : ""),
+      });
     } catch (e: unknown) {
       const msg =
         e && typeof e === "object" && "message" in e
@@ -254,13 +396,15 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
     setCaptionAutoApplyBusy(true);
     setCaptionAutoApplyNote(null);
     try {
-      const res = await apiPatchJson<{ caption_ab_auto_apply: boolean }>(
+      const raw: unknown = await apiPatchJson(
         "/workspace/caption-ab/auto-apply/opt-in",
         { agent_id: Number(agentId), enabled },
       );
-      setCaptionAutoApply(res.caption_ab_auto_apply);
+      const applied = isRec(raw) && typeof raw.caption_ab_auto_apply === "boolean"
+        ? raw.caption_ab_auto_apply : enabled;
+      setCaptionAutoApply(applied);
       setCaptionAutoApplyNote(
-        res.caption_ab_auto_apply
+        applied
           ? "Auto-apply is on for this agent: when a stronger opening line wins the quality check, it can replace the caption. Every change is recorded in Activity."
           : "Auto-apply off: captions are never rewritten automatically.",
       );
@@ -276,12 +420,17 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
     setCaptionAutoApplyBusy(true);
     setCaptionAutoApplyNote(null);
     try {
-      const res = await apiPostJson<{ applied: boolean; caption: string; reason: string }>(
+      const raw: unknown = await apiPostJson(
         "/workspace/caption-ab/auto-apply",
         { agent_id: Number(agentId), caption: draft, topic: topic.trim() || undefined },
       );
-      if (res.applied) setDraft(res.caption);
-      setCaptionAutoApplyNote(res.reason);
+      if (!isRec(raw)) {
+        throw new Error("Auto-apply could not be confirmed — your caption is unchanged.");
+      }
+      if (bool(raw.applied) && typeof raw.caption === "string" && raw.caption) {
+        setDraft(raw.caption.slice(0, 20000));
+      }
+      setCaptionAutoApplyNote(str(raw.reason, "Auto-apply finished.", 1000));
     } catch (e: unknown) {
       setCaptionAutoApplyNote(e instanceof Error ? e.message : "Auto-apply failed.");
     } finally {
@@ -339,7 +488,8 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
     [],
   );
 
-  const mediaJob=(payload:unknown)=>runJob<MediaAssetResponse>("media",payload,setJob);
+  const mediaJob = async (payload: unknown) =>
+    cleanMediaResult(await runJob<unknown>("media", payload, setJob));
 
   async function generateMedia() {
     if (!suggestedMediaReq) return;
@@ -470,7 +620,8 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
         const fingerprint = JSON.stringify(payload);
         const key = createKeys.current.get(fingerprint) || crypto.randomUUID();
         createKeys.current.set(fingerprint, key);
-        return apiPostJson<PostResponse>("/posts", { ...payload, idempotency_key: key });
+        return cleanPostResult(
+          await apiPostJson<unknown>("/posts", { ...payload, idempotency_key: key }));
       }
       const res = await submitPost({
         agent_id: Number(agentId || 0),
@@ -484,6 +635,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
         approved: mode !== "draft",
       });
       setCreated(res);
+      clearDraft();
       onCreated();
 
       // Manual studio workflow: also create a Story post record next to the feed post.
@@ -535,9 +687,9 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
 
   // Wizard state lives in the parent, so Back never loses typed input.
   const STEPS: WizardStepDef[] = [
-    { id: "generate", label: "Generate", hint: "Pick the agent and content type, give it a topic, and generate a draft." },
-    { id: "review", label: "Review & media", hint: "Edit the draft, add media, and set a schedule time." },
-    { id: "publish", label: "Publish & done", hint: "Save as a draft, schedule it, or publish it now." },
+    { id: "generate", label: td(locale, "aiStepGenerate", "Generate"), hint: td(locale, "aiStepGenerateHint", "Pick the agent and content type, give it a topic, and generate a draft.") },
+    { id: "review", label: td(locale, "aiStepReview", "Review & media"), hint: td(locale, "aiStepReviewHint", "Edit the draft, add media, and set a schedule time.") },
+    { id: "publish", label: td(locale, "aiStepPublish", "Publish & done"), hint: td(locale, "aiStepPublishHint", "Save as a draft, schedule it, or publish it now.") },
   ];
   const [step, setStep] = useState(0);
   const [furthest, setFurthest] = useState(0);
@@ -556,6 +708,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
     setStep((s) => Math.max(0, s - 1));
   }
   function createAnother() {
+    clearDraft();
     setCreated(null);
     setOut(null);
     setDraft("");
@@ -572,45 +725,35 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
     setFurthest(0);
   }
 
-  const nextDisabled = step === 0 ? !agentId : step === 1 ? !draft.trim() : false;
+  const nextDisabled = step === 0 ? !agentId || !draft.trim() : step === 1 ? !draft.trim() : false;
   const nextHidden = step === lastStep;
-  const nextLabel = step === 0 ? "Review draft" : "Continue to publish";
+  const nextLabel = step === 0 ? td(locale, "reviewDraft", "Review draft") : td(locale, "continueToPublish", "Continue to publish");
 
   return (
     <div className="mx-auto w-full max-w-3xl rounded-2xl border border-stroke bg-surface p-5">
-      <WizardProgress steps={STEPS} current={step} furthest={furthest} onStep={goTo} />
-      {err ? <div className="mt-3 rounded-xl border border-rose-300/20 bg-rose-300/10 p-3 text-xs text-danger">{err}</div> : null}
+      {confirmElement}
+      {restored ? (
+        <div className="mb-3"><DraftBanner onRestore={restoreAutosave} onDiscard={clearDraft} /></div>
+      ) : savedAt && !created ? (
+        <p role="status" className="mb-2 text-xs text-muted">{td(locale, "draftAutosavedAt", "Draft autosaved on this device at {time}.", { time: savedAt.toLocaleTimeString(locale) })}</p>
+      ) : null}
+      <WizardProgress steps={STEPS} current={step} furthest={furthest} onStep={goTo} stepLabel={td(locale, "wizStepOf", "Step {current} of {total} — {label}", { current: String(step + 1), total: String(STEPS.length), label: STEPS[step]?.label ?? "" })} />
+      {err ? <div className="mt-3 rounded-xl border border-[color-mix(in_srgb,var(--danger)_38%,transparent)] bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] p-3 text-xs text-danger">{err}</div> : null}
 
       <div className="mt-4 space-y-3">
         {step === 0 ? (
           <div className="space-y-3">
-            <div className="text-sm text-muted">Generate draft</div>
+            <div className="text-sm text-muted">{td(locale, "generateDraft", "Generate draft")}</div>
             <div className="mt-3"><JobNotice job={job} /></div>
-            <label className="block text-xs text-muted">
-              Agent
-              <select
-                value={agentId}
-                onChange={(e) => {
-                  setAgentId(e.target.value);
-                  setMedia(null);
-                  setCarouselMedia([]);
-                }}
-                disabled={loading || creating}
-                className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
-              >
-                {agents.map((a) => (
-                  <option key={a.id} value={String(a.id)}>
-                    {a.name} (#{a.id})
-                  </option>
-                ))}
-                {agents.length === 0 ? <option value="">No agents yet</option> : null}
-              </select>
-            </label>
+            <SearchableSelect label={td(locale, "agentWord", "Agent")} value={agentId}
+              options={agents.map((a) => ({ value: String(a.id), label: `${a.name} (#${a.id})` }))}
+              placeholder={agents.length ? td(locale, "searchAgentsTypePh", "Type to search agents…") : td(locale, "noAgentsYet", "No agents yet")}
+              onChange={(v) => { setAgentId(v); setMedia(null); setCarouselMedia([]); }} />
 
-            <p className="text-sm text-foreground/70">Page: {selectedPage?.page_name || selectedPage?.page_id || "No Page selected"}</p>
+            <p className="text-sm text-foreground/70">{td(locale, "pageColon", "Page: {page}", { page: selectedPage?.page_name || selectedPage?.page_id || td(locale, "noPageSelected", "No Page selected") })}</p>
 
             <label className="block text-xs text-muted">
-              Content Type
+              {td(locale, "contentType", "Content Type")}
               <select
                 value={contentType}
                 onChange={(e) => {
@@ -621,21 +764,27 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                 disabled={loading || creating}
                 className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               >
-                <option value="text_post">Text Post</option>
-                <option value="story_image">Story (Image)</option>
-                <option value="hashtags">Hashtags Only</option>
-                <option value="caption">Caption</option>
-                <option value="meme_post">Meme Post</option>
-                <option value="quote_image">Quote Image</option>
-                <option value="carousel_post">Carousel</option>
-                <option value="reel_script">Reel Script</option>
+                <option value="text_post">{td(locale, "ctTextPost", "Text Post")}</option>
+                <option value="story_image">{td(locale, "ctStoryImage", "Story (Image)")}</option>
+                <option value="hashtags">{td(locale, "ctHashtags", "Hashtags Only")}</option>
+                <option value="caption">{td(locale, "ctCaption", "Caption")}</option>
+                <option value="meme_post">{td(locale, "ctMeme", "Meme Post")}</option>
+                <option value="quote_image">{td(locale, "ctQuote", "Quote Image")}</option>
+                <option value="carousel_post">{td(locale, "ctCarousel", "Carousel")}</option>
+                <option value="reel_script">{td(locale, "ctReel", "Reel Script")}</option>
               </select>
             </label>
             <label className="block text-xs text-muted">
-              Topic / Prompt
+              {td(locale, "topicPrompt", "Topic / Prompt")}
               <textarea
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && topic.trim() && agentId && !loading) {
+                    e.preventDefault(); generate();
+                  }
+                }}
+                placeholder={td(locale, "topicPh", "What should this post be about? (Ctrl/⌘+Enter generates)")}
                 rows={5}
                 className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               />
@@ -651,7 +800,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                 loading ? "opacity-70" : "",
               ].join(" ")}
             >
-              {loading ? "Generating..." : "Generate"}
+              {loading ? td(locale, "generating", "Generating...") : td(locale, "generateWord", "Generate")}
             </button>
 
             {suggestedMediaReq ? (
@@ -665,16 +814,15 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                   loading ? "opacity-70" : "",
                 ].join(" ")}
               >
-                {media?.url ? "Regenerate Image" : "Generate Image"}
+                {media?.url ? td(locale, "regenerateImage", "Regenerate Image") : td(locale, "generateImage", "Generate Image")}
               </button>
             ) : null}
             <BatchLimitsNote kind="image" />
 
-            {out ? <p className="text-xs text-success">Draft ready — continue to review it.</p> : null}
+            {!topic.trim() && agentId ? <p className="text-xs text-muted-2">{td(locale, "typeTopicHint", "Type a topic above to enable Generate — one line is enough.")}</p> : null}
+            {out ? <p className="text-xs text-success">{td(locale, "draftReadyReview", "Draft ready — continue to review it.")}</p> : null}
             {!agentId ? (
-              <div className="text-xs text-muted-2">
-                Create an agent first (Agents page), then come back to generate drafts.
-              </div>
+              <div className="text-xs text-muted-2">{td(locale, "createAgentFirstBody", "Create an agent first (Agents page), then come back to generate drafts.")}</div>
             ) : null}
           </div>
         ) : null}
@@ -682,15 +830,15 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
         {step === 1 ? (
           <div className="space-y-4">
             <div>
-              <div className="text-sm text-muted">Review &amp; media</div>
-              <div className="mt-2 text-xs text-muted-2">Post text (editable)</div>
+              <div className="text-sm text-muted">{td(locale, "aiStepReview", "Review & media")}</div>
+              <div className="mt-2 text-xs text-muted-2">{td(locale, "postTextEditable", "Post text (editable)")}</div>
               <textarea
-                aria-label="Post text (editable)"
+                aria-label={td(locale, "postTextEditable", "Post text (editable)")}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 rows={10}
                 className="mt-2 w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
-                placeholder="Generate a draft to start editing..."
+                placeholder={td(locale, "draftEditPh", "Generate a draft to start editing...")}
               />
 
               <div className="mt-3">
@@ -703,20 +851,18 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
 
               <div className="mt-3 rounded-xl border border-stroke bg-inset p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs text-muted-2">
-                    Caption A/B — different versions of your text, scored for quality
-                  </div>
+                  <div className="text-xs text-muted-2">{td(locale, "captionAbTitle", "Caption A/B — different versions of your text, scored for quality")}</div>
                   <button
                     type="button"
                     onClick={compareCaptionAB}
                     disabled={captionABLoading || draft.trim().length < 20}
                     className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-2 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
                   >
-                    {captionABLoading ? "Comparing..." : "Compare caption A/B"}
+                    {captionABLoading ? td(locale, "comparing", "Comparing...") : td(locale, "compareCaptionAb", "Compare caption A/B")}
                   </button>
                 </div>
                 {draft.trim().length < 20 ? (
-                  <div className="mt-2 text-xs text-muted">Write at least 20 characters to compare variants.</div>
+                  <div className="mt-2 text-xs text-muted">{td(locale, "captionAbMinChars", "Write at least 20 characters to compare variants.")}</div>
                 ) : null}
                 {captionABErr ? <div className="mt-2 text-xs text-warning">{captionABErr}</div> : null}
                 {captionAB ? (
@@ -726,7 +872,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                           <span className="font-medium text-foreground/85">
                             #{v.rank} {v.label}
-                            {captionAB.recommended_id === v.id ? " — recommended" : ""}
+                            {captionAB.recommended_id === v.id ? ` — ${td(locale, "recommendedSuffix", "recommended")}` : ""}
                           </span>
                           <span className="text-muted">
                             Judge {v.judge_score}/100{v.judge_passed ? "" : " (held)"} · Hook {v.hook_score}/100 ({v.hook_grade})
@@ -743,7 +889,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                           disabled={draft === v.text}
                           className="mt-2 min-h-11 rounded-xl border border-stroke bg-surface px-3 py-2 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
                         >
-                          {draft === v.text ? "In use" : "Use this caption"}
+                          {draft === v.text ? td(locale, "inUse", "In use") : td(locale, "useThisCaption", "Use this caption")}
                         </button>
                       </div>
                     ))}
@@ -758,7 +904,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                       disabled={!agentId || captionAutoApplyBusy || captionAutoApply === null}
                       onChange={(e) => void toggleCaptionAutoApply(e.target.checked)}
                     />
-                    Auto-apply the winning opening line for this agent (off by default)
+                    {td(locale, "autoApplyLabel", "Auto-apply the winning opening line for this agent (off by default)")}
                   </label>
                   <button
                     type="button"
@@ -766,7 +912,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                     disabled={!agentId || captionAutoApplyBusy || captionAutoApply !== true || draft.trim().length < 20}
                     className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-2 text-xs font-medium transition hover:bg-surface-2 disabled:opacity-50"
                   >
-                    {captionAutoApplyBusy ? "Working…" : "Auto-apply winner now"}
+                    {captionAutoApplyBusy ? td(locale, "working", "Working…") : td(locale, "autoApplyNow", "Auto-apply winner now")}
                   </button>
                 </div>
                 {captionAutoApplyNote ? (
@@ -782,17 +928,26 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                     onChange={(e) => setAlsoShareToStory(e.target.checked)}
                     disabled={contentType === "story_image"}
                   />
-                  Also share this post to Stories
+                  {td(locale, "alsoShareStories", "Also share this post to Stories")}
                 </label>
-                <label className="block text-xs text-muted">
-                  Schedule time (optional)
-                  <input
-                    type="datetime-local"
-                    value={scheduledLocal}
-                    onChange={(e) => setScheduledLocal(e.target.value)}
-                    className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
-                  />
-                </label>
+                <div className="text-xs text-muted">
+                  <label className="block">
+                    {td(locale, "scheduleTimeOptional", "Schedule time (optional, {zone})", { zone: timezone })}
+                    <input
+                      type="datetime-local"
+                      value={scheduledLocal}
+                      onChange={(e) => setScheduledLocal(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
+                    />
+                  </label>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <DateTimePresets value={scheduledLocal} zone={timezone} onPick={setScheduledLocal} />
+                    {scheduledLocal ? (
+                      <button type="button" onClick={() => setScheduledLocal("")}
+                        className="min-h-11 rounded-full border border-stroke bg-surface px-3 py-1 text-xs text-foreground/75 hover:bg-surface-2">{td(locale, "clearWord", "Clear")}</button>
+                    ) : null}
+                  </div>
+                </div>
               </div>
 
               {media?.url && media.url.startsWith("/") ? (
@@ -802,45 +957,35 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                 </div>
               ) : null}
 
-              <div className="mt-3 text-xs text-muted">
-                Selected: {selectedAgent ? `${selectedAgent.name} (#${selectedAgent.id})` : "-"} on{" "}
-                {selectedPage ? selectedPage.page_name || selectedPage.page_id : "-"}
-              </div>
+              <div className="mt-3 text-xs text-muted">{td(locale, "selectedOn", "Selected: {agent} on {page}", { agent: selectedAgent ? `${selectedAgent.name} (#${selectedAgent.id})` : "-", page: selectedPage ? selectedPage.page_name || selectedPage.page_id : "-" })}</div>
             </div>
 
             <div className="rounded-xl border border-stroke bg-inset p-4">
-              <div className="text-xs text-muted-2">Media</div>
-              {carouselMedia.length > 1 ? <MediaPreview urls={carouselMedia.map((m) => m.url)} caption="Carousel preview" /> : null}
+              <div className="text-xs text-muted-2">{td(locale, "mediaWord", "Media")}</div>
+              {carouselMedia.length > 1 ? <MediaPreview urls={carouselMedia.map((m) => m.url)} caption={td(locale, "carouselPreview", "Carousel preview")} /> : null}
               {media?.url ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img
+                <img loading="lazy" decoding="async"
                   src={mediaPreviewUrl(media.url)}
-                  alt="Generated media"
+                  alt={td(locale, "generatedMedia", "Generated media")}
                   className="mt-3 aspect-square w-full rounded-xl border border-stroke object-cover"
                 />
               ) : (
                 <div className="mt-3 rounded-xl border border-stroke bg-inset-2 p-4 text-sm text-muted-2">
                   {suggestedMediaReq
-                    ? "Generate an image to attach to this post."
-                    : "Optional: render a template image from your text."}
+                    ? td(locale, "generateImageAttach", "Generate an image to attach to this post.")
+                    : td(locale, "renderTemplateOptional", "Optional: render a template image from your text.")}
                 </div>
               )}
 
               <div className="mt-3 space-y-2">
-                <div className="text-xs text-muted-2">Template</div>
-                <div className="flex gap-2">
-                  <select
-                    aria-label="Template"
-                    value={quoteTemplate}
-                    onChange={(e) => setQuoteTemplate(e.target.value)}
-                    className="min-w-0 flex-1 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
-                  >
-                    {quoteTemplates.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
+                <div className="text-xs text-muted-2">{td(locale, "templateWord", "Template")}</div>
+                <div className="flex items-end gap-2">
+                  <div className="min-w-0 flex-1">
+                    <SearchableSelect label={td(locale, "templateWord", "Template")} value={quoteTemplate}
+                      options={quoteTemplates.map((t) => ({ value: t.id, label: t.label }))}
+                      onChange={setQuoteTemplate} />
+                  </div>
                   <button
                     type="button"
                     onClick={renderQuoteCard}
@@ -851,29 +996,29 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                       loading ? "opacity-70" : "",
                     ].join(" ")}
                   >
-                    {loading ? "Rendering…" : contentType === "story_image" ? "Render Story preview" : media?.url ? "Regenerate" : "Render"}
+                    {loading ? td(locale, "rendering", "Rendering…") : contentType === "story_image" ? td(locale, "renderStoryPreview", "Render Story preview") : media?.url ? td(locale, "regenerateWord", "Regenerate") : td(locale, "renderWord", "Render")}
                   </button>
                 </div>
                 <div className="text-xs text-muted-2">
                   Works for all templates. Auto uses the agent&apos;s allowed quote templates. Twitter Light/Dark renders a twitter-style card.
                 </div>
-                {carouselMedia.length > 0 ? <div className="text-xs text-muted">{carouselMedia.length} carousel slides ready</div> : null}
+                {carouselMedia.length > 0 ? <div className="text-xs text-muted">{td(locale, "carouselSlidesReady", "{count} carousel slides ready", { count: String(carouselMedia.length) })}</div> : null}
               </div>
 
               <div className="mt-3 space-y-2">
                 <label className="block text-xs text-muted-2">
-                  Image text (used on the template)
+                  {td(locale, "imageTextLabel", "Image text (used on the template)")}
                   <textarea
                     value={quoteText}
                     onChange={(e) => setQuoteText(e.target.value)}
                     rows={4}
                     className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
-                    placeholder="Type the text you want on the image..."
+                    placeholder={td(locale, "imageTextPh", "Type the text you want on the image...")}
                   />
                 </label>
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                   <label className="block text-xs text-muted-2">
-                    Attribution (optional)
+                    {td(locale, "attributionOptional", "Attribution (optional)")}
                     <input
                       value={quoteAttribution}
                       onChange={(e) => setQuoteAttribution(e.target.value)}
@@ -882,7 +1027,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                     />
                   </label>
                   <label className="block text-xs text-muted-2">
-                    Background prompt (optional)
+                    {td(locale, "backgroundPromptOptional", "Background prompt (optional)")}
                     <input
                       value={quoteBackgroundPrompt}
                       onChange={(e) => setQuoteBackgroundPrompt(e.target.value)}
@@ -892,9 +1037,22 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                   </label>
                 </div>
               </div>
+              <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                <button type="button" disabled={creating || !draft.trim() || !agentId || !pageId}
+                  onClick={() => { setFurthest(2); setStep(2); void createPost("draft"); }}
+                  className="min-h-11 flex-1 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">
+                  {td(locale, "saveDraftNow", "Save draft now")}
+                </button>
+                <button type="button" disabled={creating || !draft.trim() || !agentId || !pageId}
+                  onClick={() => askPublish(() => { setFurthest(2); setStep(2); void createPost("publish"); })}
+                  className="min-h-11 flex-1 rounded-xl border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-4 py-2 text-sm text-success hover:bg-[color-mix(in_srgb,var(--success)_15%,transparent)] disabled:opacity-50">
+                  {td(locale, "publishNow", "Publish now")}
+                </button>
+              </div>
+              <p className="mt-1 text-xs text-muted-2">{td(locale, "orContinuePublish", "Or Continue to publish for scheduling and the summary.")}{scheduledLocal ? ` (${scheduledLocal})` : ""}</p>
               {out ? (
                 <details className="mt-4">
-                  <summary className="cursor-pointer text-xs text-muted-2">Technical details</summary>
+                  <summary className="cursor-pointer text-xs text-muted-2">{td(locale, "technicalDetails", "Technical details")}</summary>
                   <pre className="mt-2 max-h-[240px] overflow-auto rounded-xl border border-stroke bg-inset-2 p-3 text-xs text-foreground/70">
                     {JSON.stringify(out, null, 2)}
                   </pre>
@@ -905,23 +1063,36 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
         ) : null}
 
         {step === 2 && created ? (
-          <WizardDone title="Post created" message={`Created post #${created.id} (${created.post_status}).`}>
-            <button type="button" onClick={createAnother} className="action action-primary">Create another</button>
-            <button type="button" onClick={() => onOpenSaved?.()} className="action">Open saved content</button>
+          <WizardDone title={td(locale, "postCreated", "Post created")} message={created.post_status === "scheduled"
+            ? `Post #${created.id} is scheduled${created.scheduled_time ? ` for ${new Date(created.scheduled_time).toLocaleString()}` : ""}. See it on the calendar to check or move it.`
+            : created.post_status === "draft"
+              ? `Post #${created.id} is saved as a draft — it will not publish until you approve, schedule or publish it from Saved content.`
+              : `Created post #${created.id} (${created.post_status}).`}>
+            <Link href="/scheduler" className="action action-primary">{td(locale, "seeOnCalendar", "See it on the calendar")}</Link>
+            <button type="button" onClick={() => onOpenSaved?.()} className="action">{td(locale, "openSavedContent", "Open saved content")}</button>
+            <button type="button" onClick={createAnother} className="action">{td(locale, "createAnother", "Create another")}</button>
           </WizardDone>
         ) : null}
 
         {step === 2 && !created ? (
           <div className="space-y-3">
-            <div className="text-sm text-muted">Publish &amp; done</div>
+            <div className="text-sm text-muted">{td(locale, "aiStepPublish", "Publish & done")}</div>
             <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
-              <div className="font-medium text-foreground/85">Summary</div>
-              <p className="mt-1 whitespace-pre-wrap break-words">{draft.trim() || "(empty draft)"}</p>
-              <p className="mt-2">Agent: {selectedAgent ? `${selectedAgent.name} (#${selectedAgent.id})` : "-"} · Page: {selectedPage ? selectedPage.page_name || selectedPage.page_id : "-"}</p>
-              <p>Content type: {contentType}{media?.url ? " · Media attached" : " · No media"}</p>
-              <p>Schedule: {scheduledLocal || "Not set — saves as a draft unless you publish now"}</p>
+              <div className="font-medium text-foreground/85">{td(locale, "summaryWord", "Summary")}</div>
+              <p className="mt-1 whitespace-pre-wrap break-words">{draft.trim() || td(locale, "emptyDraft", "(empty draft)")}</p>
+              <p className="mt-2">{td(locale, "summaryAgentPage", "Agent: {agent} · Page: {page}", { agent: selectedAgent ? `${selectedAgent.name} (#${selectedAgent.id})` : "-", page: selectedPage ? selectedPage.page_name || selectedPage.page_id : "-" })}</p>
+              <p>{td(locale, "summaryContentType", "Content type: {type}", { type: contentType })}{media?.url ? ` · ${td(locale, "mediaAttached", "Media attached")}` : ` · ${td(locale, "noMedia", "No media")}`}</p>
+              <p>{td(locale, "summarySchedule", "Schedule: {when}", { when: scheduledLocal || td(locale, "noTimeScheduleOff", "No time set yet — Schedule stays off until you pick one. Save draft keeps it unpublished; Publish now sends it immediately.") })}</p>
             </div>
-            <div className="flex flex-col gap-2 sm:flex-row">
+            {!scheduledLocal ? (
+              <p className="flex flex-wrap items-center gap-2 text-sm text-muted" role="status">
+                {td(locale, "wantLaterPickTime", "Want this to go out later? Pick a time first, then Schedule lights up.")}
+                <button type="button" className="action min-h-11" onClick={() => setStep(1)}>{td(locale, "pickATime", "Pick a time")}</button>
+              </p>
+            ) : null}
+            {/* Wave 26: Save/Schedule/Publish stick in thumb reach on
+                mobile; Publish is the taller thumb-primary target. */}
+            <div className="sticky-action-bar flex flex-col gap-2 sm:flex-row">
               <button
                 type="button"
                 onClick={() => createPost("draft")}
@@ -932,7 +1103,7 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                   creating ? "opacity-70" : "",
                 ].join(" ")}
               >
-                {creating ? "Saving..." : "Save draft"}
+                {creating ? td(locale, "saving", "Saving…") : td(locale, "saveDraft", "Save draft")}
               </button>
               <button
                 type="button"
@@ -944,19 +1115,19 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
                   creating ? "opacity-70" : "",
                 ].join(" ")}
               >
-                {creating ? "Saving..." : "Schedule"}
+                {creating ? td(locale, "saving", "Saving…") : td(locale, "scheduleWord", "Schedule")}
               </button>
               <button
                 type="button"
-                onClick={() => { if (window.confirm("Publish this reviewed content to Facebook now?")) void createPost("publish"); }}
+                onClick={() => askPublish(() => void createPost("publish"))}
                 disabled={creating || Boolean(created) || !draft.trim() || !agentId || !pageId}
                 className={[
-                  "min-h-11 flex-1 rounded-xl px-4 py-2 text-sm font-medium transition",
-                  "border border-emerald-300/20 bg-emerald-300/10 hover:bg-emerald-300/15 text-success",
+                  "thumb-primary min-h-11 flex-1 rounded-xl px-4 py-2 text-sm font-medium transition",
+                  "border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] hover:bg-[color-mix(in_srgb,var(--success)_15%,transparent)] text-success",
                   creating ? "opacity-70" : "",
                 ].join(" ")}
               >
-                {creating ? "Queueing..." : "Publish now"}
+                {creating ? td(locale, "queueing", "Queueing...") : td(locale, "publishNow", "Publish now")}
               </button>
             </div>
           </div>
@@ -972,7 +1143,9 @@ export function StudioClient({ agents, pages, accountZone, onCreated, onOpenSave
             nextDisabled={nextDisabled}
             nextHidden={nextHidden}
             backHidden={step === 0}
+            backLabel={td(locale, "wizBack", "Back")}
             busy={loading || creating}
+            sticky={step !== lastStep}
           />
         </div>
       ) : null}

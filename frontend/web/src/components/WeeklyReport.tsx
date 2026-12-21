@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiDownload, apiGetJson } from "@/lib/api";
+import { bool, cleanRows, droppedNote, idNum, isRec, num, numOrNull, str } from "@/lib/api-shape";
 
 type Report = {
   week_start: string;
@@ -35,6 +36,87 @@ type Report = {
   copy_text: string;
 };
 
+/** Wave 66: a report in the wrong shape is an honest error with
+ * retry; bad follower/queue rows are dropped and counted. */
+function cleanReport(raw: unknown): { report: Report; dropped: number } | null {
+  if (!isRec(raw) || !isRec(raw.engagement) || !isRec(raw.followers)
+      || !Array.isArray(raw.followers.pages) || !Array.isArray(raw.next_week_queue)) return null;
+  const cnt = (v: unknown) => Math.max(0, num(v, 0));
+  const opt = (v: unknown, max = 500) => (typeof v === "string" ? v.slice(0, max) : null);
+  const pages = cleanRows(raw.followers.pages, (row) => {
+    const pageId = idNum(row.page_id);
+    if (pageId === null) return null;
+    return {
+      page_id: pageId, page_name: opt(row.page_name, 200),
+      platform: str(row.platform, "", 60),
+      followers: numOrNull(row.followers), delta: numOrNull(row.delta),
+      delta_reason: opt(row.delta_reason, 300), sampled_at: opt(row.sampled_at, 80),
+    };
+  }, (pg) => pg.page_id);
+  const queue = cleanRows(raw.next_week_queue, (row) => {
+    const postId = idNum(row.post_id);
+    if (postId === null) return null;
+    return {
+      post_id: postId, content_type: str(row.content_type, "post", 80) || "post",
+      snippet: str(row.snippet, "", 1000),
+      scheduled_time: opt(row.scheduled_time, 80),
+      agent_name: opt(row.agent_name, 200), page_name: opt(row.page_name, 200),
+    };
+  }, (item) => item.post_id);
+  const top = isRec(raw.top_post) && idNum(raw.top_post.post_id) !== null ? {
+    post_id: idNum(raw.top_post.post_id) as number,
+    snippet: str(raw.top_post.snippet, "", 1000),
+    content_type: str(raw.top_post.content_type, "post", 80) || "post",
+    agent_name: opt(raw.top_post.agent_name, 200),
+    page_name: opt(raw.top_post.page_name, 200),
+    published_time: opt(raw.top_post.published_time, 80),
+    likes: cnt(raw.top_post.likes), comments: cnt(raw.top_post.comments),
+    shares: cnt(raw.top_post.shares), impressions: cnt(raw.top_post.impressions),
+    engagement_points: num(raw.top_post.engagement_points, 0),
+    measured: bool(raw.top_post.measured),
+  } : null;
+  const ig = isRec(raw.instagram) ? {
+    posts_crossposted: cnt(raw.instagram.posts_crossposted),
+    posts_measured: cnt(raw.instagram.posts_measured),
+    measured: bool(raw.instagram.measured),
+    reason: str(raw.instagram.reason, "", 500),
+    totals: isRec(raw.instagram.totals) ? {
+      reach: numOrNull(raw.instagram.totals.reach),
+      likes: numOrNull(raw.instagram.totals.likes),
+      comments: numOrNull(raw.instagram.totals.comments),
+      shares: numOrNull(raw.instagram.totals.shares),
+      saved: numOrNull(raw.instagram.totals.saved),
+    } : undefined,
+  } : undefined;
+  return {
+    dropped: pages.dropped + queue.dropped,
+    report: {
+      week_start: str(raw.week_start, "", 20),
+      week_end: str(raw.week_end, "", 20),
+      timezone: str(raw.timezone, "UTC", 80) || "UTC",
+      posts_published: cnt(raw.posts_published),
+      posts_measured: cnt(raw.posts_measured),
+      engagement: {
+        likes: cnt(raw.engagement.likes), comments: cnt(raw.engagement.comments),
+        shares: cnt(raw.engagement.shares), impressions: cnt(raw.engagement.impressions),
+        engagement_points: num(raw.engagement.engagement_points, 0),
+      },
+      avg_engagement_points: numOrNull(raw.avg_engagement_points),
+      top_post: top,
+      followers: {
+        total_delta: numOrNull(raw.followers.total_delta),
+        pages_measured: numOrNull(raw.followers.pages_measured) ?? undefined,
+        pages: pages.rows,
+      },
+      instagram: ig,
+      next_week_queue: queue.rows,
+      next_week_scheduled: cnt(raw.next_week_scheduled),
+      drafts_waiting: cnt(raw.drafts_waiting),
+      copy_text: str(raw.copy_text, "", 20000),
+    },
+  };
+}
+
 function shiftWeek(weekStart: string, days: number): string {
   const date = new Date(`${weekStart}T12:00:00Z`);
   date.setUTCDate(date.getUTCDate() + days);
@@ -44,6 +126,7 @@ function shiftWeek(weekStart: string, days: number): string {
 /** Wave 4 in-app weekly report: view + copy text. No email is sent. */
 export function WeeklyReport() {
   const [report, setReport] = useState<Report | null>(null);
+  const [dropped, setDropped] = useState(0);
   const [weekStart, setWeekStart] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -53,7 +136,10 @@ export function WeeklyReport() {
     setLoading(true); setError(""); setCopied(false);
     try {
       const qs = start ? `?week_start=${encodeURIComponent(start)}` : "";
-      setReport(await apiGetJson<Report>(`/analytics/weekly-report${qs}`));
+      const cleaned = cleanReport(await apiGetJson<unknown>(`/analytics/weekly-report${qs}`));
+      if (!cleaned) throw new Error("The weekly report came back in an unexpected shape, so nothing is shown rather than guessed. Try again in a moment.");
+      setReport(cleaned.report);
+      setDropped(cleaned.dropped);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load the weekly report.");
     } finally {
@@ -132,7 +218,17 @@ export function WeeklyReport() {
         </div>
       </div>
 
-      {error ? <p role="alert" className="panel text-sm text-danger">{error}</p> : null}
+      {dropped > 0 ? (
+        <p role="alert" className="panel text-sm text-warning">
+          {droppedNote(dropped, "report row")}{" "}
+          <button type="button" className="underline" onClick={() => void load(weekStart)}>Try again</button>
+        </p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="panel text-sm text-danger">{error}{" "}
+          <button type="button" className="underline" onClick={() => void load(weekStart)}>Try again</button>
+        </p>
+      ) : null}
       {loading && !report ? <p className="panel text-sm text-muted">Building your weekly report…</p> : null}
 
       {report ? (

@@ -132,7 +132,9 @@ class BestTimeDialectTests(unittest.TestCase):
             db=db, user_id=1, zone=_zone(tz_name), timezone_name=tz_name)
 
     def test_postgres_branch_compiles_timezone_extract_window_groupby(self):
-        row = SimpleNamespace(weekday=0, hour=9, posts=3, sum_points=30,
+        # Wave 105: aggregates also carry scoped_total (window count).
+        row = SimpleNamespace(weekday=0, hour=9, posts=3, scoped_total=3,
+                              sum_points=30,
                               sum_rated_rate=1.5, rated_posts=2)
         db = _FakeSession("postgresql", [_FakeResult([row])])
         slots = self._slots(db)
@@ -164,7 +166,10 @@ class BestTimeDialectTests(unittest.TestCase):
         published = datetime(2026, 12, 14, 14, 30, tzinfo=UTC)  # Mon 09:30 EST
         db = _FakeSession("postgresql", [
             RuntimeError('time zone "localtime" not recognized'),
-            _FakeResult([(published, 10, 0.5, 100), (published, 20, 0.0, 0)]),
+            # Wave 105: python-bucketing rows carry (scoped_total,
+            # is_measured) after the metric columns.
+            _FakeResult([(published, 10, 0.5, 100, 2, True),
+                         (published, 20, 0.0, 0, 2, True)]),
         ])
         slots = self._slots(db, "America/New_York")
         self.assertEqual(db.rollbacks, 1)
@@ -172,7 +177,8 @@ class BestTimeDialectTests(unittest.TestCase):
 
     def test_generic_dialect_python_bucketing(self):
         published = datetime(2026, 12, 14, 14, 30, tzinfo=UTC)
-        db = _FakeSession("mysql", [_FakeResult([(published, 7, 0.25, 10)])])
+        db = _FakeSession("mysql", [_FakeResult(
+            [(published, 7, 0.25, 10, 1, True)])])
         self.assertEqual(self._slots(db), {(0, 9): [1, 7, 0.25, 1]})
 
     def test_sqlite_branch_executes_and_matches_python_slots(self):

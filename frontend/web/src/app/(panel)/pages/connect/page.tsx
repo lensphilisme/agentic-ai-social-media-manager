@@ -36,6 +36,9 @@ export default function ConnectPage() {
   const [oauthError, setOauthError] = useState("");
   // Arriving from a Page's "Reconnect" button: ?reconnect=<page_id>&name=…
   const [reconnect, setReconnect] = useState<{ pageId: string; name: string } | null>(null);
+  const [discoveredQuery, setDiscoveredQuery] = useState("");
+  const [showTokens, setShowTokens] = useState(false);
+  const [partial, setPartial] = useState<string[]>([]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -90,12 +93,14 @@ export default function ConnectPage() {
     setPageToken("");
     setDiscovered([]);
     setSelected(new Set());
+    setDiscoveredQuery("");
+    setPartial([]);
   }
 
   function openConnections() {
     setPageToken("");
     setUserToken("");
-    router.push("/pages");
+    router.push("/pages?connected=1");
     router.refresh();
   }
 
@@ -112,8 +117,13 @@ export default function ConnectPage() {
         user_access_token: userToken.trim(),
       });
       setDiscovered(pages);
+      setDiscoveredQuery("");
+      setPartial([]);
       if (reconnect && pages.some((pg) => pg.page_id === reconnect.pageId)) {
         setSelected(new Set([reconnect.pageId]));
+      }
+      if (reconnect && pages.length && !pages.some((pg) => pg.page_id === reconnect.pageId)) {
+        setError(`The Page you are reconnecting (${reconnect.name || reconnect.pageId}) was not returned for this token. Sign in / use a token for the Facebook account that admins that Page — connecting a different Page will not fix it.`);
       }
       setStatus(pages.length ? `${pages.length} Facebook Pages found. Select the Pages you want to connect.` : "No Pages came back for that token. Check that you pasted the right access token and that it is allowed to manage your Pages.");
     } catch (cause) {
@@ -129,13 +139,19 @@ export default function ConnectPage() {
     setStatus("");
     setBusy("connect");
     try {
-      const { pages } = await apiPostJson<{ pages: ConnectedPage[] }>("/pages/facebook/connect-from-user-token", {
+      const { pages, skipped_page_ids } = await apiPostJson<{ pages: ConnectedPage[]; skipped_page_ids?: string[] }>("/pages/facebook/connect-from-user-token", {
         user_id: userId,
         user_access_token: userToken.trim(),
         page_ids: [...selected],
       });
-      if (pages.length) openConnections();
-      else setError("Facebook did not give access to the selected Pages. Check that your token is allowed to manage them, then try again.");
+      const skipped = skipped_page_ids ?? [];
+      if (pages.length && !skipped.length) openConnections();
+      else if (pages.length) {
+        // Partial success must not look like a full one (wave 34).
+        setPartial(skipped);
+        setStatus(`Connected ${pages.length} of ${selected.size} selected Pages. Facebook did not give access to: ${skipped.join(", ")}. Check that your token is allowed to manage them, then try those again.`);
+        setSelected(new Set(skipped));
+      } else setError("Facebook did not give access to the selected Pages. Check that your token is allowed to manage them, then try again.");
     } catch (cause) {
       setError(connectionError(cause, "Could not connect the selected Pages.", userToken.trim()));
     } finally {
@@ -174,6 +190,16 @@ export default function ConnectPage() {
           and posting resumes once it is reconnected.
         </p>
       ) : null}
+      <ol className="flex flex-wrap gap-2 text-xs" aria-label="How connecting works">
+        {["1 · Sign in with Facebook (recommended)", "2 · Pick which Pages to connect", "3 · Set language, Stories and Instagram defaults on the Pages screen"].map((step) => (
+          <li key={step} className="rounded-full border border-stroke px-3 py-1.5 text-muted">{step}</li>
+        ))}
+      </ol>
+      <p className="max-w-2xl text-sm text-muted">
+        Instagram connects only when a professional (business or creator) Instagram account is linked to the
+        Facebook Page in Meta. Nothing publishes just because you connect a Page — agents publish only
+        what you set them up to publish, and you can require approval first.
+      </p>
       <div className="panel max-w-2xl space-y-4" aria-busy={oauth === "loading" || oauthBusy}>
         <div className="space-y-2">
           <h2 className="break-words text-base font-medium">Connect with Facebook</h2>
@@ -243,13 +269,13 @@ export default function ConnectPage() {
                     aria-current={state === "current" ? "step" : undefined}
                     className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 ${
                       state === "current"
-                        ? "border-emerald-400/60 bg-emerald-400/15 font-semibold text-success"
+                        ? "border-[color-mix(in_srgb,var(--success)_55%,transparent)] bg-[color-mix(in_srgb,var(--success)_13%,transparent)] font-semibold text-success"
                         : state === "done"
                           ? "border-stroke-2 bg-surface text-foreground/70"
                           : "border-stroke text-muted"
                     }`}
                   >
-                    <span aria-hidden="true" className={`flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold ${state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-surface-3 text-foreground" : "bg-surface-2 text-muted"}`}>
+                    <span aria-hidden="true" className={`flex h-5 w-5 items-center justify-center rounded-full text-xs font-bold ${state === "current" ? "bg-[var(--accent-2)] text-[var(--background)]" : state === "done" ? "bg-surface-3 text-foreground" : "bg-surface-2 text-muted"}`}>
                       {state === "done" ? "✓" : i + 1}
                     </span>
                     {label}
@@ -264,7 +290,7 @@ export default function ConnectPage() {
             <form className="space-y-4" onSubmit={discover}>
               <label className="block text-sm">
                 Facebook user access token
-                <input type="password" className="field mt-2" value={userToken} required maxLength={8192} autoComplete="off" spellCheck={false} disabled={!!busy} onChange={(event) => {
+                <input type={showTokens ? "text" : "password"} className="field mt-2" value={userToken} required maxLength={8192} autoComplete="off" spellCheck={false} disabled={!!busy} onChange={(event) => {
                   setUserToken(event.target.value);
                   setDiscovered([]);
                   setSelected(new Set());
@@ -272,13 +298,44 @@ export default function ConnectPage() {
                   setError("");
                 }} />
               </label>
-              <button className="action" disabled={!!busy || !userToken.trim()}>{busy === "discover" ? "Fetching Pages…" : "Fetch my Pages"}</button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button className="action min-h-11" disabled={!!busy || !userToken.trim()}>{busy === "discover" ? "Fetching Pages…" : "Fetch my Pages"}</button>
+                <button type="button" className="action min-h-11" aria-pressed={showTokens} onClick={() => setShowTokens((v) => !v)}>
+                  {showTokens ? "Hide token" : "Show token"}
+                </button>
+              </div>
+              <p className="text-xs text-muted-2">
+                The token is used once to list your Pages and is not stored. This token flow does not check
+                Instagram — use Facebook Login above to record linked Instagram accounts.
+              </p>
             </form>
             {discovered.length ? (
               <div className="space-y-4">
+                <div className="flex flex-wrap items-end gap-2">
+                  <label className="min-w-0 flex-1 text-sm">
+                    Search found Pages
+                    <input className="field mt-1 min-h-11" type="search" value={discoveredQuery}
+                      placeholder="Page name or ID"
+                      onChange={(e) => setDiscoveredQuery(e.target.value)}
+                      onKeyDown={(e) => { if (e.key === "Escape") setDiscoveredQuery(""); }} />
+                  </label>
+                  <button type="button" className="action min-h-11" disabled={!!busy}
+                    onClick={() => setSelected(new Set(discovered.map((pg) => pg.page_id)))}>Select all</button>
+                  <button type="button" className="action min-h-11" disabled={!!busy || !selected.size}
+                    onClick={() => setSelected(new Set())}>Clear</button>
+                </div>
+                <p role="status" className="text-xs text-muted">
+                  {selected.size} of {discovered.length} selected
+                  {reconnect && selected.has(reconnect.pageId) ? " · includes the Page you are reconnecting" : ""}
+                </p>
                 <fieldset className="space-y-2" disabled={!!busy}>
                   <legend className="mb-2 text-sm font-medium">Managed Pages</legend>
-                  {discovered.map((page) => (
+                  {discovered
+                    .filter((page) => {
+                      const q = discoveredQuery.trim().toLowerCase();
+                      return !q || (page.page_name || "").toLowerCase().includes(q) || page.page_id.includes(q);
+                    })
+                    .map((page) => (
                     <label key={page.page_id} className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg border border-stroke px-3 py-2 text-sm">
                       <input type="checkbox" className="h-5 w-5 shrink-0" checked={selected.has(page.page_id)} onChange={(event) => {
                         const checked = event.target.checked;
@@ -293,14 +350,32 @@ export default function ConnectPage() {
                     </label>
                   ))}
                 </fieldset>
-                <button type="button" className="action action-primary" disabled={!!busy || !selected.size} onClick={() => void connectSelected()}>{busy === "connect" ? "Connecting…" : "Connect selected Pages"}</button>
+                {discoveredQuery && !discovered.some((page) => (page.page_name || "").toLowerCase().includes(discoveredQuery.trim().toLowerCase()) || page.page_id.includes(discoveredQuery.trim())) ? (
+                  <p role="status" className="text-sm text-muted">No found Page matches “{discoveredQuery}”.</p>
+                ) : null}
+                <button type="button" className="action action-primary min-h-11" disabled={!!busy || !selected.size} onClick={() => void connectSelected()}>
+                  {busy === "connect" ? "Connecting…" : `Connect ${selected.size} selected Page${selected.size === 1 ? "" : "s"}`}
+                </button>
+                {partial.length ? (
+                  <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                    <Link href="/influencers/new" className="font-medium underline underline-offset-4">Create your first influencer with the connected Page</Link>
+                    <Link href="/pages" className="underline underline-offset-4">View the Pages that did connect</Link>
+                  </p>
+                ) : null}
               </div>
             ) : null}
           </>
         ) : (
           <form className="space-y-4" onSubmit={connectManual}>
-            <label className="block text-sm">Facebook Page ID<input className="field mt-2" value={pageId} onChange={(event) => setPageId(event.target.value.trim())} inputMode="numeric" pattern="[0-9]{1,32}" maxLength={32} required disabled={!!busy} /></label>
-            <label className="block text-sm">Page access token<input type="password" className="field mt-2" value={pageToken} onChange={(event) => setPageToken(event.target.value)} autoComplete="off" spellCheck={false} maxLength={8192} required disabled={!!busy} /></label>
+            <label className="block text-sm">Facebook Page ID (numbers only)<input className="field mt-2" value={pageId} onChange={(event) => setPageId(event.target.value.trim())} inputMode="numeric" pattern="[0-9]{1,32}" maxLength={32} required disabled={!!busy} aria-describedby="manual-page-id-hint" /></label>
+            <p id="manual-page-id-hint" className="text-xs text-muted-2">The numeric ID from the Page&apos;s About / Page transparency section — not the Page name or username.</p>
+            <label className="block text-sm">Page access token<input type={showTokens ? "text" : "password"} className="field mt-2" value={pageToken} onChange={(event) => setPageToken(event.target.value)} autoComplete="off" spellCheck={false} maxLength={8192} required disabled={!!busy} /></label>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className="action min-h-11" aria-pressed={showTokens} onClick={() => setShowTokens((v) => !v)}>
+                {showTokens ? "Hide token" : "Show token"}
+              </button>
+              <p className="text-xs text-muted-2">Manual connect stores this Page token encrypted. It does not check Instagram.</p>
+            </div>
             <label className="block text-sm">Page name (optional)<input className="field mt-2" value={pageName} onChange={(event) => setPageName(event.target.value)} maxLength={255} disabled={!!busy} /></label>
             <button className="action action-primary" disabled={!!busy || !pageId.trim() || !pageToken.trim()}>{busy === "connect" ? "Connecting…" : "Connect Page"}</button>
           </form>

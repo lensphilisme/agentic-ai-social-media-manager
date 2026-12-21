@@ -48,6 +48,7 @@
   --success: #6ee7b7;
   --warning: #fcd34d;
   --danger: #fda4af;
+  --info: #38bdf8;
 }
 
 :root[data-theme="light"] {
@@ -66,26 +67,27 @@
   --stroke: rgba(26, 29, 36, 0.13);
   --stroke-2: rgba(26, 29, 36, 0.22);
   --muted: #454e5a;
-  --muted-2: #5a636f;
+  --muted-2: #4e5965;
   --popover: #ffffff;
   --bar: rgba(255, 255, 255, 0.94);
   --toast: #fffbeb;
   --nav-bg: rgba(255, 255, 255, 0.95);
   --nav-active-bg: rgba(4, 120, 87, 0.12);
-  --nav-active-text: #047857;
+  --nav-active-text: #046348;
   --overlay: rgba(26, 29, 36, 0.45);
   --primary-bg: rgba(4, 120, 87, 0.1);
   --primary-border: rgba(4, 120, 87, 0.4);
   --primary-text: #065f46;
-  --chart-line: #d97706;
-  --chart-line-2: #059669;
+  --chart-line: #b45309;
+  --chart-line-2: #047857;
 
   /* amber-800: 6.29:1 on --background (amber-700 was 4.45:1, under AA for small text) */
   --accent: #92400e;
-  --accent-2: #059669;
-  --success: #047857;
+  --accent-2: #047857;
+  --success: #046348;
   --warning: #92400e;
-  --danger: #be123c;
+  --danger: #af1137;
+  --info: #075985;
 }
 
 @theme inline {
@@ -107,6 +109,7 @@
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-danger: var(--danger);
+  --color-info: var(--info);
   --font-sans: var(--app-font-body);
   --font-serif: var(--app-font-display);
   --font-mono: var(--app-font-mono);
@@ -163,33 +166,47 @@ button,a[role="button"],summary,select,input:not([type="checkbox"]):not([type="r
    row): expand the tap area to >=44px tall/wide with padding cancelled
    by negative margins, so line layout and text position do not move.
    Wave 7 sweep: these were the only sub-44 targets left (h=19-20). */
-a.underline{display:inline-block;max-width:100%;overflow-wrap:anywhere;padding:.75rem .5rem;margin:-.75rem -.5rem}
+a.underline,button.underline{display:inline-block;min-height:44px;max-width:100%;overflow-wrap:anywhere;padding:.75rem .5rem;margin:-.75rem -.5rem}
 /* Button labels never wrap mid-word: mobile body overflow-wrap:anywhere
    (below, for long URLs/emails in prose) otherwise inherits into buttons
    squeezed beside inputs — "Sear/ch", "Refres/h" in the 2026-12-12 audit. */
-button,.action,[role="tab"]{white-space:normal;overflow-wrap:break-word;word-break:normal;max-width:100%;min-width:0;text-align:center}
+/* Layered (Wave 72): unlayered text-align:center beat text-left
+   utilities, centering whole post-card captions in Studio. */
+@layer components{button,.action,[role="tab"]{white-space:normal;overflow-wrap:break-word;word-break:normal;max-width:100%;min-width:0;text-align:center}}
 /* Unlayered min-width:0 above beats Tailwind's layered min-w-11, so
    restate it unlayered: flex rows were shrinking Clear to 42px. */
 button.min-w-11,a.min-w-11{min-width:2.75rem}
-.action{flex-shrink:0}
+/* Layered (Wave 72): unlayered flex-shrink:0 beat flex-1 utilities. */
+@layer components{.action{flex-shrink:0}}
 /* Checkboxes/radios: 20px visual, and the wrapping label is a >=44px
    tap target (audit found 13-16px boxes with tiny hit areas). */
 input[type="checkbox"],input[type="radio"]{width:1.25rem;height:1.25rem;flex-shrink:0}
-label:has(>input[type="checkbox"]),label:has(>input[type="radio"]){min-height:44px;cursor:pointer}
+label:has(>input[type="checkbox"]),label:has(>input[type="radio"]){min-height:44px;min-width:44px;cursor:pointer}
 button:not(:disabled),summary{cursor:pointer}
 button:disabled{opacity:.5;cursor:not-allowed}
 input:disabled,select:disabled,textarea:disabled{opacity:.45;cursor:not-allowed}
 .field:disabled{background:var(--inset-2)}
-button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="tab"]:focus-visible,[role="button"]:focus-visible,[role="option"]:focus-visible,[role="combobox"]:focus-visible,[role="checkbox"]:focus-visible,[role="switch"]:focus-visible,[role="menuitem"]:focus-visible,[tabindex="-1"]:focus-visible{outline:2px solid var(--accent-2)!important;outline-offset:3px}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="tab"]:focus-visible,[role="button"]:focus-visible,[role="option"]:focus-visible,[role="combobox"]:focus-visible,[role="checkbox"]:focus-visible,[role="switch"]:focus-visible,[role="menuitem"]:focus-visible,[role="link"]:focus-visible,[role="menuitemradio"]:focus-visible,[role="menuitemcheckbox"]:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--accent-2)!important;outline-offset:3px}
 /* Skip-link target receives programmatic focus; a full-page outline helps no one. */
 main#main-content:focus{outline:none!important}
+/* Wave 117: Chrome makes scrollable regions (tab panels, chart table,
+   sidebar, result <pre>) keyboard-focusable even without tabindex, and
+   the UA outline there was 1px grey. Same accent ring as controls. */
+div:focus-visible,ul:focus-visible,pre:focus-visible,aside:focus-visible,section:focus-visible{outline:2px solid var(--accent-2)!important;outline-offset:3px}
+/* Wave 117: sr-only file input inside a label-button (OPML import):
+   the input takes focus but is invisible, so ring the label. */
+label:has(>input[type="file"].sr-only:focus-visible){outline:2px solid var(--accent-2);outline-offset:3px}
 /* Date/time inputs focus an internal segment; Chrome does not always
    match :focus-visible on the host, leaving keyboard users with no
-   visible indicator — outline on plain :focus for these types. */
-input[type="date"]:focus,input[type="time"]:focus,input[type="datetime-local"]:focus,input[type="month"]:focus,input[type="week"]:focus{outline:2px solid var(--accent-2)!important;outline-offset:3px}
+   visible indicator — outline on plain :focus for these types.
+   Wave 79: the calendar/clock picker-indicator Tab stop matches
+   neither :focus nor :focus-visible on the host (verified headless:
+   activeElement is the input, outline none) but does match
+   :focus-within, so cover that too or that stop is invisible. */
+input[type="date"]:focus,input[type="time"]:focus,input[type="datetime-local"]:focus,input[type="month"]:focus,input[type="week"]:focus,input[type="date"]:focus-within,input[type="time"]:focus-within,input[type="datetime-local"]:focus-within,input[type="month"]:focus-within,input[type="week"]:focus-within{outline:2px solid var(--accent-2)!important;outline-offset:3px}
 /* Placeholder is not a label, but it still has to be readable (browser default is ~54% grey). */
 ::placeholder{color:var(--muted-2);opacity:1}
-@media(forced-colors:active){button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="tab"]:focus-visible{outline:2px solid Highlight!important}.skip-link{border:2px solid ButtonText}}
+@media(forced-colors:active){button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[role="tab"]:focus-visible,[role="button"]:focus-visible,[role="option"]:focus-visible,[tabindex]:focus-visible{outline:2px solid Highlight!important}.skip-link{border:2px solid ButtonText}[aria-selected="true"],[aria-pressed="true"],[aria-current="page"]{outline:1px solid Highlight;outline-offset:-1px}}
 input,select,textarea{accent-color:var(--accent-2)}
 /* Native date/time picker icons render near-black by default and were
    almost invisible on the dark fields (2026-12-12 audit, Scheduler). */
@@ -206,11 +223,28 @@ select option{background:var(--popover);color:var(--foreground)}
 .mobile-drawer::backdrop{background:var(--overlay)}
 .mobile-drawer[open]{animation:slide-in 180ms ease-out}
 .skeleton{animation:pulse-soft 1.4s ease-in-out infinite}
+/* Wave 58: skeleton waking-up hint, revealed by CSS after 6s (a
+   Suspense fallback does not hydrate during a cold stream, so no
+   JS timer can do this). Grid-rows 0fr->1fr avoids a layout jump
+   reserve; visibility keeps it out of the a11y tree until shown.
+   Reduced-motion block below only shrinks duration, delay stands. */
+.slow-hint{display:grid;grid-template-rows:0fr;opacity:0;visibility:hidden;animation:slow-hint-in .4s ease-out 6s forwards}
+.slow-hint>*{min-height:0}
+@keyframes slow-hint-in{to{grid-template-rows:1fr;opacity:1;visibility:visible}}
+/* Shared component classes live in @layer components so Tailwind
+   utilities layered above them win where a call site sets its own
+   padding/size/visibility. Unlayered (Wave 72 audit) they silently
+   beat utilities: `action hidden min-[560px]:inline-flex` rendered
+   on phones and squeezed the agent-editor save bar to three
+   wrapped buttons, and every `action px-2 py-1 text-xs` compact
+   button rendered at full .action padding instead. */
+@layer components{
 .status-pill{display:inline-flex;border:1px solid var(--stroke);border-radius:999px;padding:.3rem .65rem;font-size:12px;background:var(--surface)}
 .field{display:block;width:100%;border:1px solid var(--stroke);border-radius:.75rem;padding:.75rem;background:var(--input-bg);color:var(--foreground)}
 .panel{border:1px solid var(--stroke);border-radius:1rem;padding:1.25rem;background:var(--panel)}
 .action{display:inline-flex;align-items:center;justify-content:center;gap:.4rem;min-height:44px;border:1px solid var(--stroke);border-radius:.75rem;padding:.6rem 1rem;font-size:14px;background:var(--surface);color:var(--foreground)}
 .action-primary{background:var(--primary-bg);border-color:var(--primary-border);color:var(--primary-text)}
+}
 /* Horizontally scrolling tab bars: edge fade shows more tabs exist
    off-screen (audit: Templates showed 2 of 5 tabs, no affordance).
    components/TabScroller.tsx sets data-fade-* from live scroll position,
@@ -245,4 +279,54 @@ td[data-label]::before{content:attr(data-label);display:block;font-size:11px;col
 }
 @media(prefers-reduced-motion:reduce){
 *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+.skeleton,.preview-shimmer,.toast-in,.mobile-drawer[open]{animation:none!important}
+}
+
+/* Wave 15 forms/tables: toast entrance, invalid field ring, sticky
+   mobile form actions above bottom nav, confirm dialog sizing. */
+@keyframes toast-in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.toast-in{animation:toast-in 160ms ease-out}
+.field[aria-invalid="true"],input[aria-invalid="true"],textarea[aria-invalid="true"],select[aria-invalid="true"]{border-color:var(--danger)!important;box-shadow:0 0 0 1px var(--danger)}
+dialog::backdrop{background:rgba(0,0,0,.6)}
+@media(max-width:767px){
+.form-actions-sticky{position:sticky;bottom:calc(var(--mobile-nav-h,64px) + env(safe-area-inset-bottom,0px) + .5rem);z-index:20;background:var(--surface);border:1px solid var(--stroke);border-radius:1rem;padding:.75rem;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+form .field,form select,form input,form textarea{min-height:44px}
+}
+
+/* Wave 21 performance: long lists skip rendering off-screen rows.
+   content-visibility keeps every row in the DOM (find-in-page,
+   keyboard triage, screen readers all still see the full list) while
+   the browser skips layout/paint for rows far from the viewport —
+   the safe form of "virtualization" for variable-height cards.
+   contain-intrinsic-size reserves an estimated height so the
+   scrollbar does not jump; `auto` remembers the real size after
+   first render. */
+.cv-list > * { content-visibility: auto; contain-intrinsic-size: auto 9rem; }
+.cv-grid > * { content-visibility: auto; contain-intrinsic-size: auto 22rem; }
+.cv-row { content-visibility: auto; contain-intrinsic-size: auto 9rem; }
+/* Preview placeholders shimmer with opacity only (compositor-cheap,
+   no layout), and stop entirely under reduced motion (rule above). */
+.preview-shimmer { animation: pulse-soft 1.4s ease-in-out infinite; }
+/* Mobile paint: the atmosphere gradients are full-viewport layers;
+   keep them but stop the fixed grain blend layer repainting on
+   scroll (already display:none <=767px) and avoid backdrop blur
+   costs on low-end phones. */
+@media (max-width: 767px) {
+  .bg-atmosphere { background-attachment: scroll; }
+}
+
+/* Wave 100 toast stacking: rate-limit/offline share the bottom slot
+   and slow/session the slot above, so simultaneous banners painted
+   over each other unreadably (390 screenshot). :has() shifts the
+   later banner up one slot per banner already occupying its slot.
+   All are pointer-events-none; this is purely legibility. */
+body:has([data-offline-banner]) [data-rate-toast]{bottom:calc(var(--mobile-nav-h,0px) + env(safe-area-inset-bottom,0px) + 7.75rem)}
+body:has([data-session-banner]) [data-slow-banner]{bottom:calc(var(--mobile-nav-h,0px) + env(safe-area-inset-bottom,0px) + 17.75rem)}
+body:has([data-offline-banner]):has([data-rate-toast]) [data-session-banner]{bottom:calc(var(--mobile-nav-h,0px) + env(safe-area-inset-bottom,0px) + 17.75rem)}
+body:has([data-offline-banner]):has([data-rate-toast]):has([data-session-banner]) [data-slow-banner]{bottom:calc(var(--mobile-nav-h,0px) + env(safe-area-inset-bottom,0px) + 29.75rem)}
+@media(min-width:768px){
+body:has([data-offline-banner]) [data-rate-toast]{bottom:7.75rem}
+body:has([data-session-banner]) [data-slow-banner]{bottom:17.75rem}
+body:has([data-offline-banner]):has([data-rate-toast]) [data-session-banner]{bottom:17.75rem}
+body:has([data-offline-banner]):has([data-rate-toast]):has([data-session-banner]) [data-slow-banner]{bottom:29.75rem}
 }

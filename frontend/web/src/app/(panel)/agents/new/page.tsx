@@ -1,20 +1,47 @@
 "use client";
 
 import Link from "next/link";
+import { scrollIntoViewSafe } from "@/lib/motion";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 import { PageMultiSelect } from "@/components/PageMultiSelect";
 import {
-  TemplatePicker,
   deriveTemplateCompat,
   legacySelectionFromMix,
   useTemplateCatalog,
-} from "@/components/TemplatePicker";
-import { HookLibrary } from "@/components/HookLibrary";
+} from "@/lib/template-catalog";
+import dynamic from "next/dynamic";
+import { CardGridSkeleton } from "@/components/Skeleton";
+
+// Wave 21: picker UI loads when its wizard step/editor section opens.
+// Wave 80: ssr:false — later-step content must not ride in this
+// route's synchronous JS (headroom was under the 4kB floor).
+const TemplatePicker = dynamic(
+  () => import("@/components/TemplatePicker").then((m) => m.TemplatePicker),
+  { ssr: false, loading: () => <CardGridSkeleton label="Loading templates…" cards={4} /> },
+);
+
+// Wave 21: hook library is step content, not first paint.
+// Wave 113: steps 5-6 (Safety, Review) lazy-load — reached only
+// after earlier steps or Skip to review, not first paint.
+const NewAgentSafetyStep = dynamic(
+  () => import("./NewAgentLaterSteps").then((m) => m.NewAgentSafetyStep),
+  { ssr: false, loading: () => <CardGridSkeleton label="Loading safety step…" cards={2} /> },
+);
+const NewAgentReviewStep = dynamic(
+  () => import("./NewAgentLaterSteps").then((m) => m.NewAgentReviewStep),
+  { ssr: false, loading: () => <CardGridSkeleton label="Loading review…" cards={2} /> },
+);
+const HookLibrary = dynamic(
+  () => import("@/components/HookLibrary").then((m) => m.HookLibrary),
+  { ssr: false, loading: () => <CardGridSkeleton label="Loading hooks…" cards={2} /> },
+);
 import { TopBar } from "@/components/TopBar";
 import { WizardNav, WizardProgress, type WizardStepDef } from "@/components/Wizard";
 import { apiGetJson, apiPostJson } from "@/lib/api";
+import { DraftBanner, SearchableSelect, useAutosaveDraft } from "@/components/FormKit";
+import { timeZoneOptions } from "@/lib/form-utils";
 
 type PageConn = {
   id: number;
@@ -67,14 +94,45 @@ const STEPS: WizardStepDef[] = [
   { id: "review", label: "Review", hint: "Check the key choices, then create the agent." },
 ];
 
+
+/** Wave 13B quick-start presets: one click fills mix, frequency and
+ *  voice. Everything stays editable on the later steps. */
+const AGENT_PRESETS: {
+  id: string; label: string; hint: string;
+  mix: [number, number, number, number, number];
+  frequency: number; personality: string; tone: string; hashtags: string;
+}[] = [
+  { id: "balanced", label: "Balanced", hint: "3/day · mixed formats",
+    mix: [40, 30, 20, 10, 0], frequency: 3,
+    personality: "bold funny sarcastic", tone: "short viral engaging", hashtags: "light" },
+  { id: "viral", label: "Viral / memes", hint: "6/day · meme-heavy",
+    mix: [70, 10, 5, 15, 0], frequency: 6,
+    personality: "chaotic funny meme-fluent", tone: "punchy one-liners, very short", hashtags: "medium" },
+  { id: "educational", label: "Educational", hint: "2/day · teach-first",
+    mix: [10, 65, 10, 15, 0], frequency: 2,
+    personality: "clear patient expert", tone: "plain-language, one idea per post", hashtags: "light" },
+  { id: "news", label: "News desk", hint: "6/day · headlines",
+    mix: [5, 20, 65, 10, 0], frequency: 6,
+    personality: "neutral reporter", tone: "factual, headline-first, no hype", hashtags: "light" },
+  { id: "community", label: "Community", hint: "2/day · conversation",
+    mix: [20, 20, 10, 50, 0], frequency: 2,
+    personality: "warm neighbourly host", tone: "questions and shout-outs", hashtags: "light" },
+];
+
 export default function NewAgentPage() {
   const router = useRouter();
   const userId = Number(process.env.NEXT_PUBLIC_DEMO_USER_ID || 1);
 
   const [pages, setPages] = useState<PageConn[]>([]);
   const [loadingPages, setLoadingPages] = useState(true);
-  const [templates, setTemplates] = useState<AgentTemplate[]>([]);
+  // Wave 50: the copy-from picker lists summary rows only; the one
+  // picked agent's full config is fetched lazily on apply (and
+  // cached), instead of downloading every agent's config up front.
+  const [templates, setTemplates] = useState<{ id: number; name: string }[]>([]);
   const [templateId, setTemplateId] = useState<string>("");
+  const [copyingTemplate, setCopyingTemplate] = useState(false);
+  const templateCache = useRef(new Map<string, AgentTemplate>());
+  const templatePick = useRef(0);
 
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -108,7 +166,7 @@ export default function NewAgentPage() {
 
   // Feed text posts are always text-only. Twitter Light/Dark are image templates (quote/image + story snapshot).
 
-  const { families: templateFamilies, catalogError } = useTemplateCatalog();
+  const { families: templateFamilies, catalogError, retryCatalog } = useTemplateCatalog();
   const [preferredTemplates, setPreferredTemplates] = useState<string[]>([]);
 
   const [hashtagsStrategy, setHashtagsStrategy] = useState("light");
@@ -136,7 +194,7 @@ export default function NewAgentPage() {
   const errRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!err) return;
-    errRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    scrollIntoViewSafe(errRef.current, { block: "center" });
     // Move focus to the error summary: role="alert" announces it, but
     // focus staying on Next leaves keyboard/SR users hunting for the
     // invalid field. Tab from the summary reaches the step fields.
@@ -147,11 +205,95 @@ export default function NewAgentPage() {
   const [step, setStep] = useState(0);
   const [furthest, setFurthest] = useState(0);
 
+  // Wave 76 autosave: this wizard was the one creation form without a
+  // draft (agent editor, influencer form and studio already had one),
+  // so a session expiring mid-wizard silently lost everything typed.
+  // Only a state that differs from the pristine defaults is stored;
+  // the auto-selected first Page and the step alone never create a
+  // draft. Restoring is offered, never forced.
+  const autosaveFields = {
+    name, description, selectedPageIds, personality, tone, writingStyle,
+    instructions, postingFrequency, autoReplyEnabled, maxRepliesPerHour,
+    autolikeEnabled, likeCommentsEnabled, maxLikesPerHour, pinEnabled,
+    pinMinLikeCount, previewMode, captionAutoApply, forbiddenWords,
+    allowDomains, rssUrl, seedTopicsText, mixMeme, mixEducational,
+    mixNews, mixCommunity, mixStory, preferredTemplates,
+    hashtagsStrategy, permanentHashtags, hashtagBank, hashtagsPerPost,
+    engagementStyle, storyEnabled, storyShareAllPosts, storyDelaySeconds,
+    storyTemplate, recentHeadlinesDays, scheduleType, timezone,
+    customTimes, step,
+  };
+  const [initialAutosave] = useState(() =>
+    JSON.stringify({ ...autosaveFields, selectedPageIds: [], step: 0 }));
+  const autosaveMeaningful =
+    JSON.stringify({ ...autosaveFields, selectedPageIds: [], step: 0 }) !== initialAutosave;
+  const { restored, savedAt, clearDraft, dismissRestored } = useAutosaveDraft(
+    "agentic:agent:new:draft",
+    autosaveMeaningful ? JSON.stringify(autosaveFields) : "",
+  );
+  const restoreAutosave = () => {
+    if (!restored) return;
+    try {
+      const d = JSON.parse(restored) as Partial<typeof autosaveFields>;
+      const str = (v: unknown, set: (x: string) => void) => { if (typeof v === "string") set(v); };
+      const num = (v: unknown, set: (x: number) => void) => { if (typeof v === "number" && Number.isFinite(v)) set(v); };
+      const bool = (v: unknown, set: (x: boolean) => void) => { if (typeof v === "boolean") set(v); };
+      str(d.name, setName); str(d.description, setDescription);
+      if (Array.isArray(d.selectedPageIds) && d.selectedPageIds.length)
+        setSelectedPageIds(d.selectedPageIds.filter((x) => typeof x === "number"));
+      str(d.personality, setPersonality); str(d.tone, setTone);
+      str(d.writingStyle, setWritingStyle); str(d.instructions, setInstructions);
+      num(d.postingFrequency, setPostingFrequency);
+      bool(d.autoReplyEnabled, setAutoReplyEnabled);
+      num(d.maxRepliesPerHour, setMaxRepliesPerHour);
+      bool(d.autolikeEnabled, setAutolikeEnabled);
+      bool(d.likeCommentsEnabled, setLikeCommentsEnabled);
+      num(d.maxLikesPerHour, setMaxLikesPerHour);
+      bool(d.pinEnabled, setPinEnabled); num(d.pinMinLikeCount, setPinMinLikeCount);
+      bool(d.previewMode, setPreviewMode); bool(d.captionAutoApply, setCaptionAutoApply);
+      str(d.forbiddenWords, setForbiddenWords); str(d.allowDomains, setAllowDomains);
+      str(d.rssUrl, setRssUrl); str(d.seedTopicsText, setSeedTopicsText);
+      num(d.mixMeme, setMixMeme); num(d.mixEducational, setMixEducational);
+      num(d.mixNews, setMixNews); num(d.mixCommunity, setMixCommunity);
+      num(d.mixStory, setMixStory);
+      if (Array.isArray(d.preferredTemplates))
+        setPreferredTemplates(d.preferredTemplates.filter((x) => typeof x === "string"));
+      str(d.hashtagsStrategy, setHashtagsStrategy);
+      str(d.permanentHashtags, setPermanentHashtags);
+      str(d.hashtagBank, setHashtagBank); num(d.hashtagsPerPost, setHashtagsPerPost);
+      str(d.engagementStyle, setEngagementStyle);
+      bool(d.storyEnabled, setStoryEnabled);
+      bool(d.storyShareAllPosts, setStoryShareAllPosts);
+      num(d.storyDelaySeconds, setStoryDelaySeconds);
+      str(d.storyTemplate, setStoryTemplate);
+      num(d.recentHeadlinesDays, setRecentHeadlinesDays);
+      if (d.scheduleType === "frequency" || d.scheduleType === "custom") setScheduleType(d.scheduleType);
+      str(d.timezone, setTimezone); str(d.customTimes, setCustomTimes);
+      if (typeof d.step === "number" && d.step >= 0 && d.step < STEPS.length) {
+        setStep(d.step); setFurthest((f) => Math.max(f, d.step as number));
+      }
+    } catch { /* corrupted draft: ignore */ }
+    dismissRestored();
+  };
+
+  // Wave 76: which preset (if any) the current values exactly match,
+  // so the click shows pressed state + a confirmation note — the mix
+  // and frequency it sets live on later steps, so without this the
+  // preset click looked like it did nothing.
+  const [clickedPreset, setClickedPreset] = useState<string | null>(null);
+  const activePreset = AGENT_PRESETS.find((preset) =>
+    preset.id === clickedPreset &&
+    preset.mix[0] === mixMeme && preset.mix[1] === mixEducational &&
+    preset.mix[2] === mixNews && preset.mix[3] === mixCommunity &&
+    preset.mix[4] === mixStory && preset.frequency === postingFrequency &&
+    preset.personality === personality && preset.tone === tone &&
+    preset.hashtags === hashtagsStrategy);
+
   useEffect(() => {
     let mounted = true;
     Promise.all([
       apiGetJson<PageConn[]>(`/pages?user_id=${userId}`),
-      apiGetJson<AgentTemplate[]>(`/agents?user_id=${userId}`),
+      apiGetJson<{ id: number; name: string }[]>(`/agents?user_id=${userId}&summary=true`),
     ])
       .then(([pageData, agentData]) => {
         if (!mounted) return;
@@ -241,6 +383,36 @@ export default function NewAgentPage() {
     setRecentHeadlinesDays(Number(agent.recent_headlines_days ?? 10));
   }
 
+  async function pickTemplate(next: string) {
+    setTemplateId(next);
+    const pick = ++templatePick.current;
+    if (!next) {
+      setCopyingTemplate(false);
+      return;
+    }
+    const cached = templateCache.current.get(next);
+    if (cached) {
+      setCopyingTemplate(false);
+      applyTemplate(cached);
+      return;
+    }
+    setCopyingTemplate(true);
+    try {
+      const agent = await apiGetJson<AgentTemplate>(`/agents/${encodeURIComponent(next)}`);
+      templateCache.current.set(next, agent);
+      // A newer pick (or clearing the picker) wins; never apply a
+      // config the user has already moved away from.
+      if (templatePick.current === pick) applyTemplate(agent);
+    } catch (cause: unknown) {
+      if (templatePick.current === pick) {
+        setTemplateId("");
+        setErr(cause instanceof Error ? cause.message : "Could not load that agent's settings to copy.");
+      }
+    } finally {
+      if (templatePick.current === pick) setCopyingTemplate(false);
+    }
+  }
+
   function goTo(index: number) {
     if (index < 0 || index >= STEPS.length || index > furthest) return;
     setErr(null);
@@ -276,6 +448,39 @@ export default function NewAgentPage() {
     const nextStep = Math.min(step + 1, STEPS.length - 1);
     setFurthest((f) => Math.max(f, nextStep));
     setStep(nextStep);
+  }
+
+  function applyPreset(preset: (typeof AGENT_PRESETS)[number]) {
+    setMixMeme(preset.mix[0]); setMixEducational(preset.mix[1]);
+    setMixNews(preset.mix[2]); setMixCommunity(preset.mix[3]); setMixStory(preset.mix[4]);
+    setPostingFrequency(preset.frequency);
+    setPersonality(preset.personality); setTone(preset.tone);
+    setHashtagsStrategy(preset.hashtags);
+    setClickedPreset(preset.id);
+    setTemplateId("");
+  }
+
+  /** Fast path: every later step already has working defaults, so a
+   *  name + Page is enough to jump straight to Review (wave 13B).
+   *  Before: 5 Next clicks through optional steps. */
+  function skipToReview() {
+    if (!name.trim()) {
+      setStep(0); setErrField("name"); setErr("Agent Name is required.");
+      return;
+    }
+    if (selectedPageIds.length === 0) {
+      setStep(0); setErrField("page");
+      setErr(pages.length
+        ? "Select at least one connected Page first."
+        : "No Facebook Page is connected yet — connect a Page first, then come back.");
+      return;
+    }
+    if ([mixMeme, mixEducational, mixNews, mixCommunity, mixStory].every((w) => w === 0)) {
+      setMixMeme(40); setMixEducational(30); setMixNews(20); setMixCommunity(10);
+    }
+    setErrField(null); setErr(null);
+    setFurthest(STEPS.length - 1);
+    setStep(STEPS.length - 1);
   }
 
   function back() {
@@ -407,11 +612,12 @@ export default function NewAgentPage() {
           } catch (e: unknown) { warnings.push(`RSS feed was not added (${e instanceof Error ? e.message : "unknown error"})`); }
         }
       }
+      clearDraft();
       if (warnings.length) {
         setErr(`Agent created${agentId ? ` (#${agentId})` : ""}, but ${warnings.join(" and ")}. Fix it in Topics — do not create the agent again.`);
         return;
       }
-      router.push("/agents");
+      router.push("/agents?created=1");
       router.refresh();
     } catch (e: unknown) {
       const msg =
@@ -459,8 +665,13 @@ export default function NewAgentPage() {
 
       <div className="mx-auto w-full max-w-5xl space-y-5">
         <WizardProgress steps={STEPS} current={step} furthest={furthest} onStep={goTo} />
+        {restored ? (
+          <DraftBanner onRestore={restoreAutosave} onDiscard={clearDraft} />
+        ) : savedAt ? (
+          <p role="status" className="text-xs text-muted">Draft autosaved on this device at {savedAt.toLocaleTimeString()}.</p>
+        ) : null}
         {err ? (
-          <div ref={errRef} id="agent-wizard-error" role="alert" tabIndex={-1} className="scroll-mt-24 rounded-xl border border-rose-400/40 bg-rose-400/10 px-3 py-2 text-sm text-danger">
+          <div ref={errRef} id="agent-wizard-error" role="alert" tabIndex={-1} className="scroll-mt-24 rounded-xl border border-[color-mix(in_srgb,var(--danger)_38%,transparent)] bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] px-3 py-2 text-sm text-danger">
             {err}
           </div>
         ) : null}
@@ -468,30 +679,43 @@ export default function NewAgentPage() {
         {step === 0 ? (
           <div className="space-y-3 rounded-2xl border border-stroke bg-surface p-5">
             <div className="text-sm text-muted">Basics</div>
-            <label className="block text-xs text-muted">
-              Copy settings from agent (optional)
-              <select
-                value={templateId}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setTemplateId(next);
-                  const picked = templates.find((a) => String(a.id) === String(next));
-                  if (picked) applyTemplate(picked);
-                }}
-                className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
-                disabled={templates.length === 0}
-              >
-                <option value="">None</option>
-                {templates.map((a) => (
-                  <option key={a.id} value={String(a.id)}>
-                    {a.name} (#{a.id})
-                  </option>
-                ))}
-              </select>
-              <div className="mt-1 text-xs text-muted">
-                This pre-fills the configuration. You only need to set Name, Description, and Pages for the new agent.
+            <div>
+              <SearchableSelect label="Copy settings from agent (optional)" value={templateId}
+                allowEmptyLabel="None"
+                options={templates.map((a) => ({ value: String(a.id), label: `${a.name} (#${a.id})` }))}
+                onChange={(next) => void pickTemplate(next)} />
+              <div className="mt-1 text-xs text-muted" aria-live="polite">
+                {copyingTemplate
+                  ? "Copying that agent's settings…"
+                  : "This pre-fills the configuration. You only need to set Name, Description, and Pages for the new agent."}
               </div>
-            </label>
+            </div>
+
+            <div>
+              <span className="text-xs text-muted">Quick-start preset (optional — one click, still editable)</span>
+              <div className="mt-1.5 flex flex-wrap gap-2" role="group" aria-label="Quick-start presets">
+                {AGENT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={activePreset?.id === preset.id}
+                    onClick={() => applyPreset(preset)}
+                    className={`min-h-11 rounded-xl border px-3 py-2 text-left text-sm hover:bg-surface-2 ${activePreset?.id === preset.id ? "border-[color-mix(in_srgb,var(--accent-2)_60%,transparent)] bg-[color-mix(in_srgb,var(--accent-2)_10%,transparent)]" : "border-stroke bg-inset"}`}
+                    title={`${preset.hint} — sets content mix, posting frequency and voice`}
+                  >
+                    <span className="font-medium">{preset.label}</span>
+                    <span className="block text-xs text-muted">{preset.hint}</span>
+                  </button>
+                ))}
+              </div>
+              {activePreset ? (
+                <p role="status" className="mt-1.5 text-xs text-muted">
+                  Preset applied: {activePreset.label} — content mix, posting
+                  frequency and voice are set. Review or edit them on the
+                  later steps; nothing is final until you create the agent.
+                </p>
+              ) : null}
+            </div>
 
             <label className="block text-xs text-muted">
               Agent Name
@@ -500,7 +724,7 @@ export default function NewAgentPage() {
                 aria-invalid={errField === "name" || undefined}
                 aria-describedby={errField === "name" ? "agent-wizard-error" : undefined}
                 onChange={(e) => { setName(e.target.value); if (errField === "name") { setErrField(null); setErr(null); } }}
-                className={`mt-1 w-full rounded-xl border bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2 ${errField === "name" ? "border-rose-400/70 ring-2 ring-rose-400/30" : "border-stroke"}`}
+                className={`mt-1 w-full rounded-xl border bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2 ${errField === "name" ? "border-[color-mix(in_srgb,var(--danger)_70%,transparent)] ring-2 ring-[color-mix(in_srgb,var(--danger)_30%,transparent)]" : "border-stroke"}`}
               />
             </label>
             <label className="block text-xs text-muted">
@@ -535,7 +759,7 @@ export default function NewAgentPage() {
               </p>
             </div>
             {!loadingPages && pages.length === 0 ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[color-mix(in_srgb,var(--warning)_40%,transparent)] bg-[color-mix(in_srgb,var(--warning)_8%,transparent)] px-3 py-2">
                 <p className="text-sm text-warning">
                   No Facebook Page is connected yet. An agent needs a Page to manage.
                 </p>
@@ -590,7 +814,7 @@ export default function NewAgentPage() {
 
             {/* Notes are read-only callouts, not fields: accent rule +
                 tint, no input-style box. */}
-            <div className="space-y-2 border-l-2 border-emerald-400/50 bg-emerald-400/5 px-4 py-3">
+            <div className="space-y-2 border-l-2 border-[color-mix(in_srgb,var(--success)_50%,transparent)] bg-[color-mix(in_srgb,var(--success)_6%,transparent)] px-4 py-3">
               <div className="text-xs font-medium text-success">Notes</div>
               <p className="text-sm text-foreground/75">
                 Enabled agents run side by side on their own. Each one writes
@@ -609,7 +833,7 @@ export default function NewAgentPage() {
         {step === 1 ? (
           <div className="space-y-3 rounded-2xl border border-stroke bg-surface p-5">
             <div className="text-sm text-muted">Content</div>
-            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+            <div className="rounded-xl border border-stroke bg-surface p-3">
               <div className="text-xs text-muted">Templates</div>
               <div className="mb-2 mt-1 text-xs text-muted-2">
                 Pick the templates this agent may use — quote/image, carousel, video, motion and
@@ -618,12 +842,13 @@ export default function NewAgentPage() {
               <TemplatePicker
                 families={templateFamilies}
                 catalogError={catalogError}
+                retryCatalog={retryCatalog}
                 selected={preferredTemplates}
                 onChange={setPreferredTemplates}
               />
             </div>
 
-            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+            <div className="rounded-xl border border-stroke bg-surface p-3">
               <div className="text-xs text-muted">Content Types (Mix)</div>
               <div className="mt-3 grid grid-cols-2 gap-3 text-xs text-muted">
                 <label>
@@ -674,7 +899,7 @@ export default function NewAgentPage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+            <div className="rounded-xl border border-stroke bg-surface p-3">
               <div className="text-xs text-muted">Text Posts</div>
               <div className="mt-2 text-xs text-muted-2">
                 Feed text posts are always text-only. Twitter Light/Dark are image templates and can be used for Quote/Image posts
@@ -687,7 +912,7 @@ export default function NewAgentPage() {
         {step === 2 ? (
           <div className="space-y-3 rounded-2xl border border-stroke bg-surface p-5">
             <div className="text-sm text-muted">Stories &amp; hashtags</div>
-            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+            <div className="rounded-xl border border-stroke bg-surface p-3">
               <div className="text-xs text-muted">Stories</div>
               <div className="mt-3 grid grid-cols-1 gap-3 text-xs text-foreground/70 md:grid-cols-2">
                 <label className="flex items-center gap-2">
@@ -749,7 +974,7 @@ export default function NewAgentPage() {
               </div>
             </div>
 
-            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+            <div className="rounded-xl border border-stroke bg-surface p-3">
               <div className="text-xs text-muted">Hashtags</div>
               <label className="mt-3 block text-xs text-muted">
                 Strategy
@@ -822,7 +1047,7 @@ export default function NewAgentPage() {
               </label>
             </div>
 
-            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
+            <div className="rounded-xl border border-stroke bg-surface p-3">
               <div className="text-xs text-muted">Posting Schedule</div>
               <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
                 <label className="block text-xs text-muted">
@@ -838,15 +1063,11 @@ export default function NewAgentPage() {
                     <option value="custom">Custom</option>
                   </select>
                 </label>
-                <label className="block text-xs text-muted">
-                  Timezone
-                  <input
-                    value={timezone}
-                    onChange={(e) => setTimezone(e.target.value)}
-                    placeholder="Use account timezone"
-                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
-                  />
-                </label>
+                <SearchableSelect label="Timezone" value={timezone}
+                  allowEmptyLabel="Use account timezone"
+                  placeholder="Type to search timezones…"
+                  options={timeZoneOptions()}
+                  onChange={setTimezone} />
               </div>
               {scheduleType === "custom" ? (
                 <label className="mt-3 block text-xs text-muted">
@@ -872,195 +1093,28 @@ export default function NewAgentPage() {
         ) : null}
 
         {step === 4 ? (
-          <div className="space-y-3 rounded-2xl border border-stroke bg-surface p-5">
-            <div className="text-sm text-muted">Safety &amp; topics</div>
-            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
-              <div className="text-xs text-muted">Safety + Approval</div>
-              <label className="mt-3 flex items-center gap-2 text-xs text-muted">
-                <input
-                  type="checkbox"
-                  checked={previewMode}
-                  onChange={(e) => setPreviewMode(e.target.checked)}
-                />
-                Preview mode (requires approval before posting)
-              </label>
-              <label className="mt-3 flex items-center gap-2 text-xs text-muted">
-                <input
-                  type="checkbox"
-                  checked={captionAutoApply}
-                  onChange={(e) => setCaptionAutoApply(e.target.checked)}
-                />
-                Caption A/B auto-apply: let the winning opening line replace captions automatically
-                (opt-in, off by default; every decision is audited)
-              </label>
-              <label className="mt-3 block text-xs text-muted">
-                Max replies per hour
-                <input
-                  type="number"
-                  value={maxRepliesPerHour}
-                  onChange={(e) => setMaxRepliesPerHour(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
-                />
-              </label>
-              <label className="mt-3 block text-xs text-muted">
-                Forbidden words (comma-separated)
-                <input
-                  value={forbiddenWords}
-                  onChange={(e) => setForbiddenWords(e.target.value)}
-                  placeholder="e.g. guaranteed, get-rich-quick"
-                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
-                />
-              </label>
-              <label className="mt-3 block text-xs text-muted">
-                Allowed link domains (comma-separated, optional)
-                <input
-                  value={allowDomains}
-                  onChange={(e) => setAllowDomains(e.target.value)}
-                  placeholder="example.com, mysite.com"
-                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
-                />
-              </label>
-            </div>
-
-            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
-              <div className="text-xs text-muted">Engagement Settings</div>
-              <label className="mt-3 flex items-center gap-2 text-xs text-muted">
-                <input
-                  type="checkbox"
-                  checked={autolikeEnabled}
-                  onChange={(e) => setAutolikeEnabled(e.target.checked)}
-                />
-                Autolike posts
-              </label>
-              <label className="mt-2 flex items-center gap-2 text-xs text-muted">
-                <input
-                  type="checkbox"
-                  checked={likeCommentsEnabled}
-                  onChange={(e) => setLikeCommentsEnabled(e.target.checked)}
-                />
-                Like comments
-              </label>
-              <label className="mt-3 block text-xs text-muted">
-                Max likes per hour
-                <input
-                  type="number"
-                  value={maxLikesPerHour}
-                  onChange={(e) => setMaxLikesPerHour(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
-                />
-              </label>
-              <label className="mt-3 flex items-center gap-2 text-xs text-muted">
-                <input
-                  type="checkbox"
-                  checked={pinEnabled}
-                  onChange={(e) => setPinEnabled(e.target.checked)}
-                />
-                Auto-pin top comment (internal)
-              </label>
-              <div className="mt-3 grid grid-cols-2 gap-3">
-                <label className="text-xs text-muted">
-                  Pin min likes
-                  <input
-                    type="number"
-                    value={pinMinLikeCount}
-                    onChange={(e) => setPinMinLikeCount(Number(e.target.value))}
-                    className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-1.5 text-sm text-foreground outline-none"
-                  />
-                </label>
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-stroke bg-white/[0.03] p-3">
-              <div className="text-xs text-muted">Topic Sources</div>
-              <label className="mt-3 block text-xs text-muted">
-                Seed topics (one per line)
-                <textarea
-                  value={seedTopicsText}
-                  onChange={(e) => setSeedTopicsText(e.target.value)}
-                  rows={4}
-                  placeholder="Write 5-20 topics your audience cares about..."
-                  className="mt-1 w-full resize-none rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
-                />
-              </label>
-              <label className="mt-3 block text-xs text-muted">
-                RSS feed URL (optional)
-                <input
-                  value={rssUrl}
-                  onChange={(e) => setRssUrl(e.target.value)}
-                  placeholder="https://example.com/rss"
-                  className="mt-1 w-full rounded-lg border border-stroke bg-inset-2 px-2 py-2 text-sm text-foreground outline-none"
-                />
-              </label>
-              <div className="mt-2 text-xs text-muted">
-                You can add/edit sources later in the Topics page.
-              </div>
-            </div>
-          </div>
+          <NewAgentSafetyStep previewMode={previewMode} setPreviewMode={setPreviewMode}
+            captionAutoApply={captionAutoApply} setCaptionAutoApply={setCaptionAutoApply}
+            maxRepliesPerHour={maxRepliesPerHour} setMaxRepliesPerHour={setMaxRepliesPerHour}
+            forbiddenWords={forbiddenWords} setForbiddenWords={setForbiddenWords}
+            allowDomains={allowDomains} setAllowDomains={setAllowDomains}
+            autolikeEnabled={autolikeEnabled} setAutolikeEnabled={setAutolikeEnabled}
+            likeCommentsEnabled={likeCommentsEnabled} setLikeCommentsEnabled={setLikeCommentsEnabled}
+            maxLikesPerHour={maxLikesPerHour} setMaxLikesPerHour={setMaxLikesPerHour}
+            pinEnabled={pinEnabled} setPinEnabled={setPinEnabled}
+            pinMinLikeCount={pinMinLikeCount} setPinMinLikeCount={setPinMinLikeCount}
+            seedTopicsText={seedTopicsText} setSeedTopicsText={setSeedTopicsText}
+            rssUrl={rssUrl} setRssUrl={setRssUrl} />
         ) : null}
 
         {step === 5 ? (
-          <div className="space-y-3 rounded-2xl border border-stroke bg-surface p-5">
-            <div className="text-sm text-muted">Review &amp; create</div>
-            <p className="text-sm text-muted">Check the key choices below. Go back to any step to change them — nothing is lost.</p>
-            <dl className="space-y-3 text-sm">
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Name</dt>
-                <dd>{name.trim() || "—"}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Pages</dt>
-                <dd>{selectedPagesSummary || "No pages selected"}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Personality</dt>
-                <dd>{personality || "—"}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Tone</dt>
-                <dd>{tone || "—"}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Posting frequency</dt>
-                <dd>{postingFrequency} per day</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Content mix</dt>
-                <dd>{mixSummary}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Templates</dt>
-                <dd>{preferredTemplates.length ? `${preferredTemplates.length} selected` : "Defaults"}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Schedule</dt>
-                <dd>{scheduleSummary}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Engagement style</dt>
-                <dd>{engagementStyle || "—"}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Auto-reply</dt>
-                <dd>{autoReplyEnabled ? "Allowed — enable auto-send rules in Comments" : "Off"}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Approval</dt>
-                <dd>{previewMode ? "Review before posting" : "Autonomous — posts without approval"}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Stories</dt>
-                <dd>{storyEnabled ? (storyShareAllPosts ? "Share every post" : "On") : "Off"}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Permanent hashtags</dt>
-                <dd>{permanentHashtags.trim() || "None"}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-3">
-                <dt className="w-36 shrink-0 text-muted">Hashtags strategy</dt>
-                <dd>{hashtagsStrategy || "—"}</dd>
-              </div>
-            </dl>
-          </div>
+          <NewAgentReviewStep name={name} selectedPagesSummary={selectedPagesSummary}
+            personality={personality} tone={tone} postingFrequency={postingFrequency}
+            mixSummary={mixSummary} preferredTemplateCount={preferredTemplates.length}
+            scheduleSummary={scheduleSummary} engagementStyle={engagementStyle}
+            autoReplyEnabled={autoReplyEnabled} previewMode={previewMode}
+            storyEnabled={storyEnabled} storyShareAllPosts={storyShareAllPosts}
+            permanentHashtags={permanentHashtags} hashtagsStrategy={hashtagsStrategy} />
         ) : null}
 
         {step === 0 && selectedPageIds.length === 0 && !loadingPages ? (
@@ -1076,6 +1130,9 @@ export default function NewAgentPage() {
           nextLabel={step === STEPS.length - 1 ? "Create Agent" : "Next"}
           nextDisabled={step === 0 && selectedPageIds.length === 0}
           backHidden={step === 0}
+          onSkip={step < STEPS.length - 1 ? skipToReview : undefined}
+          skipLabel="Skip to review — use defaults"
+          skipDisabled={selectedPageIds.length === 0}
           busy={submitting}
         />
       </div>

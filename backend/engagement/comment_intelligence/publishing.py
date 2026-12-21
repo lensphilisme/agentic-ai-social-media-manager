@@ -25,11 +25,26 @@ def publish_comment_reply(*, db: Session, agent: Agent, page: Page, post: Post, 
         return False
     if comment.reply_status in {"replying", "uncertain"} or (comment.reply_status == "replied" and not replace):
         return False
+    if replace and comment.reply_status == "replied" and not comment.platform_reply_id:
+        # Wave 18: replacing a reply whose platform id is lost would
+        # post a second reply without deleting the first (duplicate).
+        return False
     if not post.platform_post_id or page.platform != "facebook":
         return False
     from backend.content_engine.postprocess import strip_hashtags_from_text
     text = strip_hashtags_from_text(text).strip()
     if not text or validate_post(text=text, guardrails=agent.guardrails or {}):
+        return False
+    # Wave 93: comments.comment_id has no unique constraint, so a
+    # duplicate row for the same platform comment (concurrent polls)
+    # each passed the per-row CAS and both sent. A sibling row already
+    # replied/replying/uncertain means this platform comment is done.
+    sibling = db.query(Comment).filter(
+        Comment.comment_id == comment.comment_id,
+        Comment.id != comment.id,
+        Comment.reply_status.in_(("replied", "replying", "uncertain")),
+    ).first()
+    if sibling is not None:
         return False
     # Serialize quota reservations for this agent in Postgres. The comment CAS
     # independently prevents duplicate replies on SQLite and across task delivery.

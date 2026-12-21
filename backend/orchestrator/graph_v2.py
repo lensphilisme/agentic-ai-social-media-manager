@@ -223,12 +223,19 @@ def judge_node(state: OrchestratorState) -> OrchestratorState:
     from backend.models.agent import Agent
 
     guardrails: dict = {}
+    judge_language: str | None = None
     payoff_threshold_s = 5.0
     recent_posts: list[dict] = []
     db = SessionLocal()
     try:
         agent = db.get(Agent, state["agent_id"])
         guardrails = dict(agent.guardrails or {}) if agent else {}
+        # Wave 74: judge verifies the copy is in the agent's caption
+        # language (generation was directed; the result was unchecked).
+        if agent is not None:
+            from backend.content_engine.language import resolve_language
+
+            judge_language = resolve_language(agent)
         # Wave 5 duplicate gate: the agent's own recent posts (same
         # page/agent scope) so a near-repost is held by the judge.
         # Guarded: a lookup failure never fails the run, it only skips
@@ -317,7 +324,8 @@ def judge_node(state: OrchestratorState) -> OrchestratorState:
         from backend.orchestrator.judge import score_carousel
 
         result = score_carousel(
-            state["carousel_slides"], topic=state.get("topic"), guardrails=guardrails,
+            state["carousel_slides"], topic=state.get("topic"),
+            guardrails=guardrails, language=judge_language,
         )
     else:
         draft_text = state.get("draft_text") or ""
@@ -338,6 +346,7 @@ def judge_node(state: OrchestratorState) -> OrchestratorState:
             payoff_threshold_s=payoff_threshold_s,
             word_timings=state.get("word_timings"),
             recent_posts=recent_posts or None,
+            language=judge_language,
         )
     state["judge_score"] = float(result["score"])
     state["judge_reasons"] = list(result["reasons"])

@@ -233,7 +233,7 @@ class Wave7PerfTests(unittest.TestCase):
              "page_name", "content", "content_type", "post_status",
              "approved", "instagram_status", "scheduled_time",
              "published_time", "local_date", "local_time", "movable",
-             "conflicts_with", "hints"})
+             "conflicts_with", "hints", "content_truncated"})
 
         seen, offset = [], 0
         while True:

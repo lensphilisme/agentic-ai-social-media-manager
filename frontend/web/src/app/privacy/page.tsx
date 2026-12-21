@@ -75,7 +75,7 @@ export default function PrivacyPage() {
               those features):</strong> if comment-to-DM automation is ever enabled for an agent and
               Meta grants the messaging permissions it needs, the comment that triggered a message
               and the message sent are recorded so the same person is never messaged twice. If you
-              track another Page's public metrics for comparison, we store that Page's public name,
+              track another Page&apos;s public metrics for comparison, we store that Page&apos;s public name,
               follower/fan counts and public post engagement summaries. Instagram engagement
               (likes, comments, reach) is only collected if Meta grants the Instagram insights
               permission; until then it is not collected at all.
@@ -153,8 +153,8 @@ export default function PrivacyPage() {
         <p>
           Content created with the app may be drafted or generated with AI assistance, at your
           direction and under the settings of the agent or influencer you configure. You can review
-          content before it publishes and can require your approval for an agent's posts. Where the
-          law or Meta's policies require AI-generated content to be disclosed or labelled, that
+          content before it publishes and can require your approval for an agent&apos;s posts. Where the
+          law or Meta&apos;s policies require AI-generated content to be disclosed or labelled, that
           disclosure is your responsibility as the Page owner, and the app does not remove any
           disclosure you add. Prompts and content you submit for AI generation may be processed by the AI provider powering that feature, as described under “Third parties” above.
         </p>

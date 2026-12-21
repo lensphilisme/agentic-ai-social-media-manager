@@ -239,7 +239,10 @@ class WiringTests(unittest.TestCase):
         self.assertIn("collect_instagram_metrics(db=db, user_id=user_id)", collector)
 
     def test_ui_cards_honest_states(self):
+        # Wave 25: health cards moved into PagesClient; the honest
+        # states live across page (fetch) + client (render).
         pages = (REPO / "frontend/web/src/app/(panel)/pages/page.tsx").read_text()
+        pages += (REPO / "frontend/web/src/components/PagesClient.tsx").read_text()
         for text in ("Page health", "Insufficient data", "insufficient data",
                      "/pages/health?user_id="):
             self.assertIn(text, pages)

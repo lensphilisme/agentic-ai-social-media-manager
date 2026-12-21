@@ -24,6 +24,9 @@ class Notification(Base):
         UniqueConstraint("user_id", "source_key", name="uq_notification_user_source"),
         Index("idx_notifications_user_event", "user_id", "event_at"),
         Index("idx_notifications_user_read", "user_id", "read_at"),
+        # Wave 44: kind/severity facet counts group by these per user.
+        Index("idx_notifications_user_kind_severity",
+              "user_id", "kind", "severity"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)

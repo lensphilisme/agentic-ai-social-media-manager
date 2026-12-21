@@ -97,7 +97,7 @@ def _next_slot(agent: Agent, now: datetime) -> datetime:
     return slots[0] if slots else now + timedelta(days=1)
 
 
-def _varied_caption(agent: Agent, post: Post) -> str:
+def _varied_caption(agent: Agent, post: Post, page=None) -> str:
     """Optional AI caption variation; original text on any failure."""
     try:
         from backend.content_engine.engine import ContentGenerationEngine
@@ -118,7 +118,20 @@ def _varied_caption(agent: Agent, post: Post) -> str:
             from backend.security.guardrails import validate_post
 
             if not validate_post(text=caption, guardrails=agent.guardrails or {}):
-                return caption
+                # Wave 82: a confidently wrong-language rewrite is
+                # rejected like any other unusable rewrite — the
+                # caller falls back to the original / formula remix.
+                from backend.content_engine.language import (
+                    resolve_expected_language)
+                from backend.content_qa import check_language_match
+
+                lang = check_language_match(
+                    caption,
+                    resolve_expected_language(None, agent, page))
+                if lang["passed"]:
+                    return caption
+                logger.info(
+                    "evergreen rewrite rejected: %s", lang["reasons"])
     except Exception:
         logger.info("evergreen caption variation unavailable; reusing original",
                     exc_info=True)
@@ -185,7 +198,7 @@ def recycle_due_evergreen(
                 Post.evergreen_source_id == source.id).all()]
             from backend.wave5_features import remix_evergreen_content
 
-            candidate = _varied_caption(agent, source)
+            candidate = _varied_caption(agent, source, page=page)
             normalised = " ".join((candidate or "").split()).lower()
             banned = {" ".join((source.content or "").split()).lower()}
             banned |= {" ".join((p or "").split()).lower() for p in previous}

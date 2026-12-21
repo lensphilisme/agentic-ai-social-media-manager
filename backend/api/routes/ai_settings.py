@@ -7,7 +7,7 @@ settings. Keys are write-only: responses carry a masked hint at most.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from backend.errors import safe_error_message
 from sqlalchemy.orm import Session
 
@@ -44,6 +44,45 @@ def _typed_key(value) -> str | None:
         return user_ai.validate_api_key(value)
     except ValueError as exc:
         raise HTTPException(422, safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from None
+
+
+@router.get("/resilience")
+def ai_resilience(request: Request, db: Session = Depends(get_db)):
+    """Provider-resilience UI data for the signed-in user (Wave 36).
+
+    Own data for everyone: the fallback chain generation will use
+    (names/sources/timeouts, never keys), own daily quota state with
+    reset times, and the aggregate gateway queue health + limits.
+    Process-wide provider attempt metrics and cache hit rates describe
+    other accounts' activity volume, so -- like gateway health
+    detail -- they are admin-session only.
+    """
+    from backend import ai_cache, provider_resilience
+    from backend.gateway import service as gateway
+    from backend.models.user import User
+    from backend.security.quotas import quota_snapshot
+
+    user_id = _owner_id(db)
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(404, "Account not found.")
+    is_admin = (
+        getattr(user, "plan", None) == "admin"
+        and getattr(request.state, "auth_via", None) != "api_key"
+    )
+    result = {
+        "chain": user_ai.describe_chain(db, user_id),
+        "quota": quota_snapshot(db, user),
+        "gateway": {
+            "health": gateway.hook_health(db, include_detail=is_admin),
+            "limits": gateway.batch_limits(),
+        },
+        "detail_available": is_admin,
+    }
+    if is_admin:
+        result["providers"] = provider_resilience.metrics_snapshot()
+        result["ai_cache"] = ai_cache.metrics_snapshot(db)
+    return result
 
 
 @router.get("", response_model=AiSettingsOut)

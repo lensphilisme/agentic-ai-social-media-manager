@@ -10,7 +10,7 @@ tick, durable media, gateway, Facebook Login setup),
 [META_APP_REVIEW.md](META_APP_REVIEW.md) (App Review submission pack),
 [OPERATIONS.md](OPERATIONS.md) (activity/alerts/export API).
 
-**Verification note (2026-12-19):** claims below were checked against the
+**Verification note (2026-12-19; §12 added Wave 49 sync, extended Wave 65 sync for Waves 13–62, Wave 78 sync for Waves 13–76, Wave 102 sync 2026-12-21 for Waves 13–99, Wave 112 sync 2026-12-21 for Waves 100–112 and Wave 119 sync 2026-12-21 for Waves 106–116 (no Wave 117/118 log entry at that sync) — §12 items are live only after that push):** claims below were checked against the
 code and config in this repo (`config/settings.py`, `.env.example`,
 `backend/Dockerfile`, `.github/workflows/cron-tick.yml`, route code).
 Anything that lives only in a provider dashboard (Vercel/Render/Neon/GitHub
@@ -598,3 +598,228 @@ Confirm in dashboards and update this file (no secret values):
       manifest/push mechanism used for releases (§2.1).
 - [ ] External uptime monitoring, if any (§8).
 - [ ] Last real backup restore drill date (§9).
+
+## 12. Waves 13–116 operator notes (local stack, live after next push)
+
+Status/manifest: `docs/GODLEVEL_STATUS.md`; freeze procedure:
+`docs/PRE_PUSH_CHECKLIST.md`. New surfaces an operator will meet:
+
+- **Resilience dashboard** (Waves 36/38): provider fallback chains,
+  quota bars, cache hit rates, gateway queue metrics. Attempt/cooldown
+  metrics are process-local by design (labelled this-process; a Render
+  restart resets them, multi-worker would each show their own) — do
+  not treat a reset as data loss. Dashboard is manual-refresh.
+- **Jobs / notifications / webhook deliveries** (Wave 37): Activity
+  page job list (search, status chips, cancel queued single/bulk,
+  retry failed/canceled as a NEW job — original untouched, allowance
+  warning first); notification centre search/severity facets, bulk
+  mark read/unread, "Mark matching read" scopes to the active filter;
+  delivery log search/status/endpoint filters, Retry now gets a fresh
+  attempt budget and runs synchronously in-request (receiver timeout
+  bounds it). Polling is first-page merge; deeper pages refresh on
+  manual reload.
+- **PWA / offline** (Wave 41): a waiting service worker no longer
+  seizes tabs — users get a "new version ready / Reload now / Later"
+  banner, so a deploy cannot swap code under a half-filled form; if a
+  user reports stale UI after deploy, ask them to tap Reload now (or
+  Account → Clear offline shell). Install banner snoozes 14 days after
+  "Not now"; iOS shows Share-sheet steps. The SW never caches `/api/`
+  or page HTML. Perf budgets (`test:pwa`/`test:perf`) run in
+  `.github/workflows/checks.yml` — a red Release-checks job after push
+  may be a budget breach, not a code break; budgets never auto-raise,
+  raising one is a deliberate reviewed change (`docs/PERFORMANCE.md`).
+- **Design/a11y guards** (Waves 40/42/43/45): `test:a11y` bans
+  hardcoded palette classes app-wide and checks the full contrast
+  matrix both themes — CI red on a colour class means use a theme
+  token (`color-mix` precedent), not an exemption. Real screen-reader
+  and real-device passes are still owed (§11).
+- **Backend perf** (Wave 44): template catalog cached 300s (a skill
+  file edited on a live box appears within 5 min; deploys restart
+  anyway); posts/agents/calendar `summary=true` is wired (Wave 46;
+  default responses unchanged); new indexes are `IF NOT EXISTS`
+  best-effort — check boot logs per checklist §4, not live-PG verified.
+- **Payload trimming round 2** (Wave 50): agents/new lists summary rows
+  and lazily fetches one full agent config on pick; operations/activity
+  + alerts and agent-health send `summary=true` (names/detail sentences
+  deduplicated into feed-level maps, restored client-side); the
+  dashboard quota bar uses `quota_only=true`. All opt-in — default API
+  responses are unchanged, so an external consumer sees no break.
+- **Content quality** (Waves 13C/16/20/39, QA round 3 Wave 54,
+  neuron/raw Wave 57, What-If 106/115, template QA 111): judge
+  hard-fails title-only carousels and caption-only video (majority
+  of sampled frames must carry a visual; filler/repeated/lorem
+  slide bodies and empty story text hard-fail); the Sofia What-If
+  rendered skill-faithfully **locally** (all 8 beats, hard cuts,
+  scale trick) — the live skill-faithful render is still the
+  post-push proof, caption groups run ~1s mean and there is no BGM
+  until a licensed track is supplied; CJK cards need the Dockerfile `fonts-noto-cjk`
+  in this stack. Emoji are stripped in Pillow cards (no colour-emoji
+  font) — known, labelled; motion captions keep them. Neuronvisuals
+  now pages long beats instead of dropping the ending (over-length
+  scripts fail with a regeneration hint); raw_footage rotates multiple
+  clip pairs — still pool-conditional on real footage existing.
+- **UI language EN/ES/HT** (Waves 47/55/62/80/110/112): language
+  toggle in the panel header and Account → Appearance; per-device,
+  independent of caption language (read HT, post EN). Chrome plus
+  deep bodies for Studio Manual/AI, Comments, Scheduler calendar,
+  Agents, Notifications and Influencers (list, header/intro, editor,
+  detail, create wizard) are localized; help topic bodies, dashboard
+  widgets, most other page bodies, agent wizard chrome, shared
+  TemplatePicker/CaptionStylesPanel bodies and backend notification
+  text stay English. ES/HT is
+  **not native-speaker reviewed** — do not advertise full
+  localization. ES/HT dictionaries lazy-load as separate chunks;
+  a stored ES/HT choice holds first paint briefly (~50–60ms local,
+  capped 1.5s) rather than flashing English. Frontend gate snapshot
+  (Waves 90/96–98, moving tree — rerun frozen before push): eslint
+  0 errors / 0 warnings, `test:a11y` OK (175 tsx at Wave 113),
+  `test:perf` PASS
+  (Wave 113: 0 near-limit routes, topics 88.1% / agents/new 87.0% /
+  growth/team 84.4% of 52kB; total static JS 89.6% of 850kB is the
+  tightest check) — treat a budget breach as shared-chunk growth
+  to fix, not a budget to raise.
+- **Generated PWA icons** (Wave 51): there are no icon PNGs in the
+  repo/manifest (100% text). `/app-icon-{192,512,maskable-512,1024}.png`
+  are build-time generated routes from `src/lib/app-icon.ts`; URLs are
+  unchanged. For the Meta app icon, download `/app-icon-1024.png` from
+  the live site. `test:pwa` fails if a binary icon reappears in
+  `public/`. Real-device install prompt is still unproven.
+- **Cold start / waking UX** (Wave 58): a sleeping free-tier backend
+  now shows a root skeleton, then a "waking up" banner with elapsed
+  time (login included), instead of a false error/blank page; client
+  GETs wait 60s and session checks retry through a ~40s Render wake.
+  Worst case is ~80s of waking messaging before the root error
+  boundary — that trade is deliberate. Identical in-flight writes are
+  deduplicated client-side (double-click cannot duplicate a
+  key/webhook/post). If a user reports "stuck waking", check Render
+  service state before treating it as a frontend bug.
+- **Deep links / URL state** (Wave 60): tabs and filters are
+  deep-linkable across account/studio/engagement/templates/comments/
+  activity/series/pages (e.g. `/account?tab=security`); switching
+  pushes history so Back/Forward restore the view; invalid parameter
+  values fall back and are scrubbed from the URL. Support can ask for
+  the exact URL to reproduce a view. Wave 64 finished coverage:
+  agents filter/search/sort, calendar view+anchor date, topics
+  tabs/filters and editor `?tab=`/`?section=` are deep-linkable too,
+  and invalid analytics filter params are scrubbed. Topics
+  source-health/trend/page and calendar agenda sort/page/search are
+  not URL-synced.
+- **Data integrity** (Waves 59/61): webhook delivery claim is
+  lease-CAS (a stale second tick can no longer re-POST); deleting an
+  agent with history returns 409 instead of orphaning/FK-500, config
+  rows detach/delete in one transaction; DM hourly cap is serialized
+  per agent; quota refunds happen on any no-work failure and are
+  token-idempotent (`generation_reservations` — a double refund is a
+  no-op and cannot steal another reservation); gateway enqueue dedupe
+  is backed by the partial unique index `uq_gateway_active_dedupe`.
+  Migration safety: all additive; if legacy active gateway duplicates
+  exist the index is skipped with a boot warning (clean duplicates +
+  restart to gain it; advisory lock covers enqueue meanwhile), and a
+  pre-migration DB degrades to tokenless refunds rather than breaking
+  generation. Generation-concurrency count+reserve is serialized per
+  user+kind (Wave 63 slot; Postgres advisory lock cross-process), so
+  concurrent enqueues admit exactly the cap and 429s never charge;
+  caption burn-in counts as active work too (Wave 77).
+- **Tenant/input fuzz fixes** (Waves 67/68): webhook endpoints and
+  delivery logs are admin+ only, reads included — viewer/editor
+  members get 403 and an honest admin-only panel (endpoint URLs can
+  carry credentials; that was the leak). Signed media URLs are served
+  outside the session router: a valid signature for the exact key (or
+  the owning workspace's session) is the auth, so Instagram's
+  session-less fetch works and a tampered signature 401s — if IG
+  cross-post media fails after deploy, check `PUBLIC_BASE_URL` before
+  suspecting the signature. Validation errors no longer echo abusive
+  input; deep/poison JSON, control chars, non-finite floats and SSRF
+  spellings (alternate IP forms, `.internal`/`.local`) are rejected
+  4xx with no partial write.
+- **Malformed-API hardening** (Waves 66/69/70): every panel and the
+  session shape sanitise API answers at the fetch boundary. A whole
+  payload in the wrong shape shows an honest error + Try again (never
+  a white screen, never made-up zeros); bad rows inside a good
+  payload are dropped with a visible count while good rows render.
+  Created-post/key/secret/invite confirmations require real IDs — an
+  "unconfirmed, check before retrying" message means the action may
+  have landed; look before re-sending. A malformed `/auth/me` shows
+  the error boundary, not a login loop or a phantom user.
+- **Bundle/visual/mobile** (Waves 71–73): lazy panels, deferred
+  notification bell (badge/polling start on hover/focus/click or
+  ≤1.2s idle) and dynamic side nav keep every route ≥4kB under its
+  sync-JS budget; total static JS grew slightly from async-chunk
+  duplication. The unlayered-CSS cascade bug is fixed (utilities win
+  over component classes again — a `hidden` action button now really
+  hides). Phone header is one sticky 53px bar (content from ~60px,
+  was ~230px): Sign out + Help live in the More drawer, +Idea in the
+  Create sheet, language is a native select (codes), theme is a cycle
+  button (segmented controls return at md+ and in Account).
+- **New-user journey + session expiry** (Waves 75/76): connect →
+  create influencer → first post → schedule is 20 clicks with a next
+  step on every success/partial screen and a resume bar for
+  mid-setup returners. Signed-out deep links redirect through
+  `/login?next=` back to the exact view (internal paths only). If a
+  session expires mid-work, a banner says drafts on the device are
+  kept and Sign-in returns to the same view; the agent wizard
+  autosaves and offers draft restore after re-login. The banner chunk
+  loads async, so a 401 in the first moments shows only the form
+  error.
+- **Waves 77–99 operator-visible changes:** captions burn-in counts
+  as active work and failed-with-transcript re-burns (77/81);
+  wrong-language drafts held by the `language=` judge wiring (82);
+  backup export/import roundtrips the full workspace (second import
+  creates 0; secrets, analytics history and live idempotency fields
+  are never exported — a DB backup is still the complete copy) (88);
+  RSS/topics dedupe is exact across feeds, quiet feeds no longer get
+  their stored URL rewritten by discovery, `Retry-After` is honoured
+  (7d cap, never shortens backoff) (92/95); feed health is honest —
+  seed sources read "Seed list", a `last_success_at` >15min in the
+  future reads "Clock skew" / "Last fetched: in the future", in
+  EN/ES/HT in the Topics UI, and the topics table Title column is
+  readable at 1280 (Published column shows at 2xl+, mobile cards
+  always) (95/96/98); edited comments reclassify before any
+  auto-reply, hidden/own comments park skipped, DM unconfirmed
+  delivery lands `uncertain` and is **never auto-retried** — check
+  Meta manually before reconciling (93); comments carry the
+  `uq_comments_post_comment_id` unique index on
+  `(post_id, comment_id)` — if boot logs show it skipped, legacy
+  duplicate rows exist: clean them and restart (94); durable media
+  caps (32MiB/file, 350MiB total, 175MiB/owner) hold under
+  concurrent uploads, identical pool uploads dedupe by sha256,
+  corrupt blobs refuse full reads instead of serving bad bytes,
+  signed URLs with ttl≤0 mint nothing (99).
+- **Waves 100–116 operator-visible changes:** toasts/banners never
+  block the primary action underneath (pointer-events-none bodies,
+  controls only; help hint auto-hides 20s) (100); gateway claim
+  lease recovers dead workers' rows to pending, media quota refunds
+  exactly once on fail/expire/timeout (101); frozen gates ran clean
+  at Wave 105 (backend 2185 OK, frontend PASS) — rerun after
+  Waves 106–116 before push; influencer list search/filter/sort +
+  bulk pause/start via atomic `POST /influencers/bulk` (cap 50,
+  per-item results, PATCH fallback), Comments/Engagement live
+  search, 20/50/100 page sizes, Esc-clear on remaining panel
+  searches (107/110); media validation failures charge no quota and
+  return 400 not 500, media saves are atomic, ignoring a replied
+  comment is 409 (108); extreme date bounds return 400/422, single
+  comment pin enforced by `uq_comments_one_pinned_per_post` (check
+  boot logs for a skipped index like the Wave 94 one) (109);
+  influencer editor/detail/create localized EN/ES/HT (112);
+  What-If skill-faithful local render + caption/character/coast
+  polish, p4 rerun closed (106/115); motion 12 + video 5 + story 5
+  frame-inspected, judge escapes closed (111); banners/Growth/
+  Topics-RSS/wizard steps lazy-split, perf headroom restored (113);
+  `watermark_logo` is own-media only — a foreign/path logo value
+  is rejected at write, dropped on import, and never renders from
+  a legacy row (114); agent/influencer and 19-schema field bounds,
+  gateway-respond `media_url` SSRF/traversal/foreign-media
+  rejected, X/YouTube admin media paths confined to the media
+  root (116).
+- **Operator steps after the push** (checklist §2/§4): once the v2
+  frontend is live, set `GATEWAY_HMAC_REQUIRE_V2=true` on the backend
+  to close the v1 HMAC window (never before the v2 frontend deploys);
+  download the Meta app icon from the live `/app-icon-1024.png`; read
+  boot logs for skipped `uq_gateway_active_dedupe` /
+  `uq_comments_post_comment_id` / `uq_comments_one_pinned_per_post`.
+  Remaining pre-push gates: one clean whole-suite rerun on the final
+  frozen tree (Wave 105 ran 2185 OK before Waves 106–116) and a
+  frozen frontend gate rerun (eslint/tsc/build/a11y/pwa/perf). Live
+  Postgres, real screen reader, real-device check/install,
+  native-speaker ES/HT review and skill-faithful What-If visuals
+  remain unproven.

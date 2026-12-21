@@ -13,6 +13,7 @@ from backend.api.routes.health import router as health_router
 from backend.api.routes.cron import router as cron_router
 from backend.api.routes.data_deletion import router as data_deletion_router
 from backend.api.routes.gateway import internal_router as gateway_internal_router
+from backend.api.routes.private_media import router as private_media_router
 from config.settings import settings
 from backend.security.rate_limit import (
     FixedWindowRateLimiter, write_bucket_keys)
@@ -22,6 +23,8 @@ import asyncio
 
 @asynccontextmanager
 async def _lifespan(_: FastAPI):
+    from backend.security.log_redaction import install_log_redaction
+    install_log_redaction()
     from backend.security.production import validate_production
     validate_production()
     if settings.auto_migrate:
@@ -52,6 +55,8 @@ async def _lifespan(_: FastAPI):
 
 
 def create_app() -> FastAPI:
+    from backend.security.log_redaction import install_log_redaction
+    install_log_redaction()
     app = FastAPI(title="Agentic AI Social Media Manager", version="0.1.0", lifespan=_lifespan)
 
     # Wave 10 fuzz: out-of-range client values (ids beyond int64, dates
@@ -82,21 +87,76 @@ def create_app() -> FastAPI:
 
     from fastapi.exceptions import RequestValidationError
 
-    def _json_safe(value):
-        if isinstance(value, float) and not math.isfinite(value):
-            return str(value)
-        if isinstance(value, dict):
-            return {k: _json_safe(v) for k, v in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [_json_safe(v) for v in value]
-        if isinstance(value, BaseException):
-            return str(value)
-        return value
+    # Wave 68: the recursive sanitizer above RecursionError'd into a
+    # bare 500 on a 5000-deep body (the error detail embeds the whole
+    # input), and even when it survived, the 422 echoed the abusive
+    # input verbatim (10MB caption in -> 10MB error out; a submitted
+    # password reflected back). Error detail now carries type/loc/msg
+    # plus at most a short scalar input — never containers, never
+    # long strings, never non-finite floats.
+    def _safe_detail(errors):
+        safe = []
+        for err in errors[:20]:
+            if not isinstance(err, dict):
+                continue
+            item = {}
+            for key in ("type", "msg"):
+                if isinstance(err.get(key), str):
+                    item[key] = err[key][:300]
+            loc = err.get("loc")
+            if isinstance(loc, (list, tuple)):
+                item["loc"] = [part if isinstance(part, int)
+                               else str(part)[:100] for part in loc[:10]]
+            value = err.get("input")
+            if isinstance(value, bool) or value is None:
+                item["input"] = value
+            elif isinstance(value, (int, float)):
+                item["input"] = (value if isinstance(value, int)
+                                 or math.isfinite(value) else str(value))
+            elif isinstance(value, str) and len(value) <= 200:
+                item["input"] = value
+            ctx = err.get("ctx")
+            if isinstance(ctx, dict) and ctx:
+                item["ctx"] = {str(k)[:50]: str(v)[:200]
+                               for k, v in list(ctx.items())[:5]}
+            safe.append(item)
+        return safe
 
     @app.exception_handler(RequestValidationError)
     async def _validation_handler(_request: Request, exc: RequestValidationError):
         return JSONResponse(
-            {"detail": _json_safe(exc.errors())}, status_code=422)
+            {"detail": _safe_detail(exc.errors())}, status_code=422)
+
+    # Wave 68: a body nested past the JSON parser's / validator's
+    # recursion limit is an input error, not a server error.
+    @app.exception_handler(RecursionError)
+    async def _recursion_handler(_request: Request, _exc: RecursionError):
+        return JSONResponse(
+            {"detail": "That request is nested too deeply."},
+            status_code=422)
+
+    # Wave 14: unhandled errors used to fall through to Starlette's
+    # plain-text "Internal Server Error" — the one response shape the
+    # frontend's error parser cannot read, and without the security
+    # headers the middleware adds (it never sees the response).
+    # Answer the same {"detail": ...} JSON as every other error,
+    # with no exception text (paths/provider bodies/secrets), and
+    # log the traceback server-side only.
+    @app.exception_handler(Exception)
+    async def _unhandled_handler(request: Request, exc: Exception):
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "unhandled error on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            {"detail": "Something went wrong on the server. Try again in a moment."},
+            status_code=500,
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "same-origin",
+                "Cache-Control": "no-store",
+            })
     app.include_router(api_router)
     app.include_router(auth_router, prefix="/auth", tags=["auth"])
     app.include_router(health_router, tags=["health"])
@@ -109,6 +169,14 @@ def create_app() -> FastAPI:
     # session; the signed_request HMAC is its credential, and the status
     # URL is keyed by the unguessable confirmation code.
     app.include_router(data_deletion_router, tags=["facebook"])
+    # Outside api_router (Wave 67): a signed media URL is a bearer
+    # credential for Meta's fetcher, which has no user session — the
+    # router-level require_user rejected it before the handler's
+    # signed-URL check could run, breaking IG cross-post fetches.
+    # The handler does its own auth: valid signature for that exact
+    # key, or a session whose workspace owns the file.
+    app.include_router(private_media_router, prefix="/media-files",
+                       tags=["private media"])
 
     origins = [o.strip() for o in (settings.cors_allow_origins or "").split(",") if o.strip()]
     if origins:
@@ -151,11 +219,60 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def rate_limit_middleware(request: Request, call_next):
+        _early_headers = {
+            'X-Content-Type-Options': 'nosniff',
+            'X-Frame-Options': 'DENY',
+            'Referrer-Policy': 'same-origin',
+            'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+            'Cache-Control': 'no-store',
+        }
+
+        def _early(detail: str, status_code: int) -> JSONResponse:
+            return JSONResponse({'detail': detail}, status_code=status_code,
+                                headers=dict(_early_headers))
+
+        def _too_many(detail: str) -> JSONResponse:
+            # Fixed-window limiters reset on the minute boundary:
+            # tell well-behaved clients exactly when to retry
+            # instead of leaving them to guess/back off blindly.
+            import time as _time
+
+            retry_after = max(1, 60 - int(_time.time()) % 60)
+            return JSONResponse(
+                {"detail": detail}, status_code=429,
+                headers={**_early_headers, "Retry-After": str(retry_after)})
+
         client_host = request.client.host if request.client else "unknown"
         if request.url.path == "/health":
             return await call_next(request)
-        from backend.security.gateway import verified_client
-        identity = verified_client(request)
+        from backend.security.gateway import v2_precheck, verified_client, wants_v2
+        # Wave 22 HMAC v2: the signature binds sha256(body), so a v2
+        # write's body must be read (same 16 MiB / 30 s bound as the
+        # later payload guard, which then reuses request._body)
+        # before verification. The cheap precheck keeps stale/
+        # malformed v2 headers from forcing that read pre-auth;
+        # bodyless methods sign the empty hash and skip it.
+        _gateway_body: bytes | None = None
+        if settings.proxy_shared_secret and wants_v2(request):
+            if request.method in {"GET", "HEAD"}:
+                _gateway_body = b""
+            elif v2_precheck(request):
+                _declared = request.headers.get("content-length") or ""
+                if _declared.isdigit() and int(_declared) > 16 * 1024 * 1024:
+                    return _early("Request body exceeds 16 MiB", 413)
+                _chunks, _size = [], 0
+                try:
+                    async with asyncio.timeout(30):
+                        async for _chunk in request.stream():
+                            _size += len(_chunk)
+                            if _size > 16 * 1024 * 1024:
+                                return _early("Request body exceeds 16 MiB", 413)
+                            _chunks.append(_chunk)
+                except TimeoutError:
+                    return _early('Request upload timed out', 408)
+                _gateway_body = b"".join(_chunks)
+                request._body = _gateway_body
+        identity = verified_client(request, _gateway_body)
         # The cron tick authenticates with its own shared secret
         # (X-Cron-Secret); an external free cron cannot sign gateway HMAC.
         is_cron_tick = request.url.path == "/internal/cron/tick"
@@ -177,26 +294,31 @@ def create_app() -> FastAPI:
         # to the backend (no frontend gateway to sign for it). The key is
         # validated + rate-limited in require_user; a forged agk_ prefix
         # only earns a 401 there.
-        _auth_header = request.headers.get("authorization") or ""
-        is_api_key = (_auth_header.startswith("Bearer agk_")
-                      or (request.headers.get("x-api-key") or "").startswith("agk_"))
+        # Wave 19: match request_token's parsing (case-insensitive
+        # scheme, any whitespace) so a valid key presented as
+        # "bearer  agk_..." is not gateway-blocked, and a forged
+        # prefix still only earns a 401 in require_user.
+        from backend.security.auth import request_token as _request_token
+
+        _presented = _request_token(request) or ""
+        is_api_key = _presented.startswith("agk_")
         if settings.proxy_shared_secret and identity is None and not is_cron_tick and not is_gateway_internal and not is_signed_media and not is_data_deletion and not is_api_key:
-            return JSONResponse({'detail': 'Verified gateway required'}, status_code=403)
+            return _early('Verified gateway required', 403)
         client_host = identity or client_host
         try:
             if (is_cron_tick or request.url.path == "/internal/gateway/pending-count") and not await asyncio.to_thread(cron_limiter.allow, f"cron:{client_host}"):
-                return JSONResponse({"detail": "Too many cron tick attempts"}, status_code=429)
+                return _too_many("Too many cron tick attempts")
             if request.url.path == "/facebook/data-deletion-callback" and not await asyncio.to_thread(data_deletion_limiter.allow, f"data-deletion:{client_host}"):
-                return JSONResponse({"detail": "Too many data deletion attempts"}, status_code=429)
+                return _too_many("Too many data deletion attempts")
             if request.url.path.startswith("/facebook/data-deletion-status/") and not await asyncio.to_thread(data_deletion_status_limiter.allow, f"data-deletion-status:{client_host}"):
-                return JSONResponse({"detail": "Too many data deletion status attempts"}, status_code=429)
+                return _too_many("Too many data deletion status attempts")
             gateway_limiter = gateway_read_limiter if request.method in {"GET", "HEAD"} else gateway_write_limiter
             if not await asyncio.to_thread(gateway_limiter.allow, f"gateway:{client_host}"):
-                return JSONResponse({"detail": "Too many requests from this gateway client"}, status_code=429)
+                return _too_many("Too many requests from this gateway client")
             if request.url.path == "/auth/login" and not await asyncio.to_thread(login_limiter.allow, f"login:{client_host}"):
-                return JSONResponse({"detail": "Too many sign-in attempts"}, status_code=429)
+                return _too_many("Too many sign-in attempts")
         except Exception:
-            return JSONResponse({"detail": "Rate limit service unavailable"}, status_code=503)
+            return _early("Rate limit service unavailable", 503)
         from backend.security.auth import request_token, require_user
         actor_id = None
         workspace_owner_id = None
@@ -237,14 +359,17 @@ def create_app() -> FastAPI:
                         workspace_owner_id=workspace_owner_id,
                         client_key=client_host))
             if not allowed:
-                return JSONResponse({"detail": "Rate limit exceeded"}, status_code=429)
+                return _too_many("Rate limit exceeded")
             if request.method == 'POST' and (request.url.path == '/account/password' or request.url.path.startswith('/account/totp/')):
                 if not await asyncio.to_thread(verification_limiter.allow, f"verify:{client_host}"):
-                    return JSONResponse({'detail': 'Too many verification attempts. Try again shortly.'}, status_code=429)
+                    return _too_many('Too many verification attempts. Try again shortly.')
         except Exception:
-            return JSONResponse({"detail": "Rate limit service unavailable"}, status_code=503)
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
-            # Bound both declared and chunked payloads before JSON/base64 decoding.
+            return _early("Rate limit service unavailable", 503)
+        if request.method not in {"GET", "HEAD", "OPTIONS"} \
+                and not hasattr(request, "_body"):
+            # Bound both declared and chunked payloads before JSON/base64
+            # decoding. (A v2 gateway request already read+bound its
+            # body above; request._body is set and reused as-is.)
             max_bytes = 16 * 1024 * 1024
             chunks = []
             size = 0
@@ -253,10 +378,10 @@ def create_app() -> FastAPI:
                     async for chunk in request.stream():
                         size += len(chunk)
                         if size > max_bytes:
-                            return JSONResponse({"detail": "Request body exceeds 16 MiB"}, status_code=413)
+                            return _early("Request body exceeds 16 MiB", 413)
                         chunks.append(chunk)
             except TimeoutError:
-                return JSONResponse({'detail': 'Request upload timed out'}, status_code=408)
+                return _early('Request upload timed out', 408)
             request._body = b"".join(chunks)
         response = await call_next(request)
         response.headers['X-Content-Type-Options'] = 'nosniff'

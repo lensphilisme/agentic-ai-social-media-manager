@@ -18,13 +18,20 @@ export function WizardProgress({
   current,
   furthest,
   onStep,
+  stepLabel,
 }: {
   steps: WizardStepDef[];
   current: number;
   furthest: number;
   onStep: (index: number) => void;
+  /** Wave 80: pre-formatted localized labels from callers that
+   *  translate; English defaults keep this shared chunk
+   *  i18n-free for agents/new perf headroom. */
+  stepLabel?: string;
 }) {
-  const pct = steps.length > 1 ? Math.round((current / (steps.length - 1)) * 100) : 100;
+  const pct = steps.length > 1 ? Math.round(current / (steps.length - 1) * 100) : 100;
+  const stepOf = stepLabel ??
+    `Step ${current + 1} of ${steps.length} — ${steps[current]?.label ?? ""}`;
   const rootRef = useRef<HTMLDivElement>(null);
   const previousStep = useRef(current);
   useEffect(() => {
@@ -41,15 +48,15 @@ export function WizardProgress({
     rootRef.current?.focus({ preventScroll: true });
   }, [current]);
   return (
-    <div ref={rootRef} tabIndex={-1} role="group" className="scroll-mt-4 space-y-3 rounded-xl" aria-label={`Step ${current + 1} of ${steps.length}: ${steps[current]?.label ?? ""}`}>
+    <div ref={rootRef} tabIndex={-1} role="group" className="scroll-mt-4 space-y-3" aria-label={stepOf}>
       <div className="flex items-center justify-between gap-3 text-sm">
-        <span className="font-medium text-foreground/85">
-          Step {current + 1} of {steps.length} — {steps[current]?.label}
+        <span className="font-medium">
+          {stepOf}
         </span>
-        <span className="shrink-0 text-xs text-muted">{pct}% done</span>
+        <span className="text-sm text-muted">{pct + "% done"}</span>
       </div>
       <div className="h-1.5 overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
-        <div className="h-full rounded-full bg-emerald-400 transition-[width] duration-300" style={{ width: `${pct}%` }} />
+        <div className="h-full rounded-full bg-[var(--accent-2)] transition-[width] duration-300" style={{ width: `${pct}%` }} />
       </div>
       {/* Equal-width pills: flex-wrap used to orphan the last step
           (agent wizard step 6 alone on its own row). flex-1 with a
@@ -69,7 +76,7 @@ export function WizardProgress({
                 title={s.hint || s.label}
                 className={`flex min-h-11 w-full items-center justify-center gap-1.5 rounded-full border px-2.5 py-1 text-xs disabled:cursor-default ${
                   state === "current"
-                    ? "border-emerald-400/60 bg-emerald-400/15 font-semibold text-success"
+                    ? "border-[color-mix(in_srgb,var(--success)_55%,transparent)] bg-[color-mix(in_srgb,var(--success)_13%,transparent)] font-semibold text-success"
                     : state === "done"
                       ? "border-stroke-2 bg-surface text-foreground/70 hover:bg-surface-2"
                       : "border-stroke bg-transparent text-muted"
@@ -78,7 +85,7 @@ export function WizardProgress({
                 <span
                   aria-hidden="true"
                   className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
-                    state === "current" ? "bg-emerald-400 text-black" : state === "done" ? "bg-surface-3 text-foreground" : "bg-surface-2 text-muted"
+                    state === "current" ? "bg-[var(--accent-2)] text-[var(--background)]" : state === "done" ? "bg-surface-3 text-foreground" : "bg-surface-2 text-muted"
                   }`}
                 >
                   {state === "done" ? "✓" : i + 1}
@@ -104,6 +111,10 @@ export function WizardNav({
   backHidden = false,
   busy = false,
   nextPrimary = true,
+  onSkip,
+  skipLabel = "Skip — use defaults",
+  skipDisabled = false,
+  sticky = true,
 }: {
   onBack?: () => void;
   onNext?: () => void;
@@ -114,16 +125,37 @@ export function WizardNav({
   backHidden?: boolean;
   busy?: boolean;
   nextPrimary?: boolean;
+  /** Wave 13B: optional fast path past optional steps (defaults are
+   *  already filled in, so walking every step is pure friction). */
+  onSkip?: () => void;
+  skipLabel?: string;
+  skipDisabled?: boolean;
+  /** Wave 26: set false when the step already has its own sticky
+   *  action bar (Studio publish) — two sticky bars at the same bottom
+   *  offset overlap into an unreadable stack. */
+  sticky?: boolean;
 }) {
   return (
     /* Anchored to the form: a divider ties Back/Next to the step above
        instead of floating detached at the edges. */
-    <div className="flex flex-col-reverse gap-2 border-t border-stroke pt-4 sm:flex-row sm:justify-between">
+    /* Wave 26: Back/Next stick in thumb reach on mobile instead of
+       sitting below the fold at the end of a long step. */
+    <div className={`${sticky ? "sticky-action-bar" : ""} flex flex-col-reverse gap-2 sm:flex-row sm:justify-between sm:border-t sm:border-stroke sm:pt-4`}>
       {backHidden ? <span className="hidden sm:block" /> : (
         <button type="button" onClick={onBack} disabled={busy} className="action flex-1 sm:flex-none sm:px-6">
           ← {backLabel}
         </button>
       )}
+      {onSkip ? (
+        <button
+          type="button"
+          onClick={onSkip}
+          disabled={skipDisabled || busy}
+          className="action flex-1 sm:flex-none sm:px-6"
+        >
+          {skipLabel}
+        </button>
+      ) : null}
       {nextHidden ? null : (
         <button
           type="button"
@@ -150,7 +182,7 @@ export function WizardDone({
 }) {
   return (
     <div className="space-y-4 py-4 text-center">
-      <div aria-hidden="true" className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-emerald-400/50 bg-emerald-400/15 text-2xl text-success">
+      <div aria-hidden="true" className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-[color-mix(in_srgb,var(--success)_50%,transparent)] bg-[color-mix(in_srgb,var(--success)_13%,transparent)] text-2xl text-success">
         ✓
       </div>
       <h3 className="text-lg font-semibold">{title}</h3>

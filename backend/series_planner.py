@@ -353,14 +353,14 @@ def _part_content(series: ContentSeries, part: ContentSeriesPart) -> str:
     return f"{header}\n\n{part.body.strip()}"
 
 
-def schedule_series(db: Session, *, user_id: int, series: ContentSeries,
-                    start_at: datetime | None = None,
-                    cadence_hours: int | None = None) -> dict:
-    """Schedule every not-yet-scheduled part, staggered by the cadence.
+def _plan_schedule(db: Session, *, user_id: int, series: ContentSeries,
+                   start_at: datetime | None = None,
+                   cadence_hours: int | None = None) -> dict:
+    """The exact plan schedule_series will apply (wave 32).
 
-    Already scheduled/published parts keep their posts; new parts start
-    at ``start_at`` (or one cadence after the last scheduled part when
-    that is later), so re-scheduling after an edit never double-posts.
+    Shared by the preview endpoint so preview == apply by
+    construction: same agent/Page resolution, cadence, empty-part
+    and past-start guards, same cursor math.
     """
     if series.status == "canceled":
         raise ValueError("This series is canceled")
@@ -383,6 +383,22 @@ def schedule_series(db: Session, *, user_id: int, series: ContentSeries,
         raise ValueError(
             "Write the text for part(s) " + ", ".join(str(n) for n in empty)
             + " before scheduling — empty parts are never posted")
+    # Wave 82: confidently wrong-language parts never schedule (the
+    # preview shares this plan, so it surfaces before scheduling too).
+    # Inconclusive/short parts pass — detection is confident-only.
+    from backend.content_engine.language import resolve_expected_language
+    from backend.content_qa import check_language_match
+
+    expected = resolve_expected_language(None, agent, page)
+    wrong = [p.part_number for p in todo
+             if not check_language_match(
+                 _part_content(series, p), expected)["passed"]]
+    if wrong:
+        raise ValueError(
+            "Part(s) " + ", ".join(str(n) for n in wrong)
+            + f" read as a different language than this agent/Page "
+              f"({expected}) — fix the copy or the language setting "
+              "before scheduling")
     now = datetime.now(timezone.utc)
     cursor = _aware(start_at) or _aware(series.start_at) or (now + timedelta(hours=1))
     last_scheduled = max(
@@ -394,8 +410,82 @@ def schedule_series(db: Session, *, user_id: int, series: ContentSeries,
         cursor = max(cursor, last_scheduled + cadence)
     if todo and cursor < now - timedelta(minutes=5):
         raise ValueError("The first part would be in the past — pick a future start time")
-    created = []
+    planned = []
     for part in todo:
+        planned.append((part, cursor))
+        cursor += cadence
+    return {"agent": agent, "page": page, "cadence": cadence,
+            "planned": planned, "now": now}
+
+
+def _planned_conflicts(db: Session, *, user_id: int, page_id: int,
+                       planned: list) -> dict[int, list[int]]:
+    """Queue posts on the same Page within 30 minutes of a planned part."""
+    if not planned:
+        return {}
+    window = timedelta(minutes=30)
+    lo = min(when for _, when in planned) - window
+    hi = max(when for _, when in planned) + window
+    rows = (
+        db.query(Post.id, Post.scheduled_time)
+        .join(Page, Page.id == Post.page_id)
+        .filter(Page.user_id == user_id, Post.page_id == page_id,
+                Post.post_status.in_(
+                    ("scheduled", "queued", "publishing", "draft")),
+                Post.scheduled_time >= lo, Post.scheduled_time <= hi)
+        .all()
+    )
+    neighbours = [(int(r[0]), _aware(r[1])) for r in rows]
+    found: dict[int, list[int]] = {}
+    for part, when in planned:
+        hits = sorted(post_id for post_id, other in neighbours
+                      if abs(other - when) <= window)
+        if hits:
+            found[int(part.part_number)] = hits
+    return found
+
+
+def preview_schedule_series(db: Session, *, user_id: int,
+                            series: ContentSeries,
+                            start_at: datetime | None = None,
+                            cadence_hours: int | None = None) -> dict:
+    """Dry-run schedule_series: planned times + conflicts, no writes."""
+    plan = _plan_schedule(db, user_id=user_id, series=series,
+                          start_at=start_at, cadence_hours=cadence_hours)
+    conflicts = _planned_conflicts(
+        db, user_id=user_id, page_id=int(plan["page"].id),
+        planned=plan["planned"])
+    return {
+        "planned": [
+            {"part_number": part.part_number,
+             "scheduled_time": when.isoformat(),
+             "conflicts_with": conflicts.get(int(part.part_number), [])}
+            for part, when in plan["planned"]
+        ],
+        "conflict_count": len(conflicts),
+        "cadence_hours": int(plan["cadence"].total_seconds() // 3600),
+    }
+
+
+def schedule_series(db: Session, *, user_id: int, series: ContentSeries,
+                    start_at: datetime | None = None,
+                    cadence_hours: int | None = None) -> dict:
+    """Schedule every not-yet-scheduled part, staggered by the cadence.
+
+    Already scheduled/published parts keep their posts; new parts start
+    at ``start_at`` (or one cadence after the last scheduled part when
+    that is later), so re-scheduling after an edit never double-posts.
+    The response carries per-part ``conflicts_with`` (same computation
+    as the preview) so a conflict created since the preview is still
+    reported, never silent.
+    """
+    plan = _plan_schedule(db, user_id=user_id, series=series,
+                          start_at=start_at, cadence_hours=cadence_hours)
+    agent, page, cadence, now = plan["agent"], plan["page"], plan["cadence"], plan["now"]
+    conflicts = _planned_conflicts(
+        db, user_id=user_id, page_id=int(page.id), planned=plan["planned"])
+    created = []
+    for part, cursor in plan["planned"]:
         post = Post(agent_id=agent.id, page_id=page.id,
                     content=_part_content(series, part),
                     content_type="text", post_status="scheduled",
@@ -408,14 +498,16 @@ def schedule_series(db: Session, *, user_id: int, series: ContentSeries,
         part.post_id = post.id
         part.scheduled_time = cursor
         created.append({"part_number": part.part_number, "post_id": post.id,
-                        "scheduled_time": cursor.isoformat()})
-        cursor += cadence
+                        "scheduled_time": cursor.isoformat(),
+                        "conflicts_with": conflicts.get(int(part.part_number), [])})
     series.agent_id, series.page_id = agent.id, page.id
     series.cadence_hours = int(cadence.total_seconds() // 3600)
     if start_at is not None:
         series.start_at = _aware(start_at)
     db.commit()
-    return {"scheduled": created, "series": series_public(db, series)}
+    return {"scheduled": created,
+            "conflict_count": len(conflicts),
+            "series": series_public(db, series)}
 
 
 def update_part(db: Session, *, user_id: int, series: ContentSeries,

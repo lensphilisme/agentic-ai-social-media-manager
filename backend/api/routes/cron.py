@@ -119,9 +119,11 @@ def _active_agent_ids() -> list[int]:
 
     db = SessionLocal()
     try:
+        # Wave 44: ids only — full Agent rows (instructions, hashtag
+        # banks, schedules) were transferred to read one integer each.
         return [
-            a.id
-            for a in db.query(Agent)
+            int(row[0])
+            for row in db.query(Agent.id)
             .filter(Agent.status == "active")
             .order_by(Agent.id)
             .all()
@@ -130,23 +132,60 @@ def _active_agent_ids() -> list[int]:
         db.close()
 
 
-def _summarize(result: object) -> object:
-    """Keep tick results small/JSON-safe (agent cycles return big state)."""
+def _rotate_agent_ids(agent_ids: list[int]) -> list[int]:
+    """Rotate the per-tick agent order by 5-minute wall-clock bucket.
+
+    Wave 83: cycles/engagement always ran in agent-id order, so a
+    tick whose budget died inside the first agents deferred the SAME
+    later agents every tick -- permanent starvation for agent cycles
+    and engagement (the scheduler phase still fed their queues).
+    Stateless rotation (restart-safe, no DB row) moves the starting
+    agent each cadence bucket, so over an hour every agent leads
+    some ticks. Bucket drift may repeat/skip a lead occasionally;
+    it can never pin one forever.
+    """
+    if len(agent_ids) < 2:
+        return list(agent_ids)
+    offset = (int(time.time()) // 300) % len(agent_ids)
+    return list(agent_ids[offset:]) + list(agent_ids[:offset])
+
+
+def _summarize(result: object, _depth: int = 0) -> object:
+    """Keep tick results small/JSON-safe (agent cycles return big state).
+
+    Wave 14 bounds: depth/list/dict/string caps — a step returning a
+    huge nested structure (or a self-referential one) must not blow
+    up the tick response or recurse forever; truncation is marked.
+    """
+    if _depth > 6:
+        return "<truncated>"
     if isinstance(result, dict):
-        return {
-            k: _summarize(v)
-            for k, v in result.items()
-            if k not in {"state", "group_id"}
-        }
+        items = [(k, v) for k, v in result.items()
+                 if k not in {"state", "group_id"}]
+        out = {k: _summarize(v, _depth + 1) for k, v in items[:100]}
+        if len(items) > 100:
+            out["_truncated_keys"] = len(items) - 100
+        return out
     if isinstance(result, (list, tuple)):
-        return [_summarize(v) for v in result]
-    if isinstance(result, (str, int, float, bool)) or result is None:
+        out = [_summarize(v, _depth + 1) for v in result[:50]]
+        if len(result) > 50:
+            out.append(f"<{len(result) - 50} more truncated>")
+        return out
+    if isinstance(result, str):
+        return result if len(result) <= 500 else result[:500] + "<truncated>"
+    if isinstance(result, (int, float, bool)) or result is None:
         return result
-    return str(result)
+    return str(result)[:500]
 
 
-def _run_step(name: str, fn, results: dict):
-    """Run one step, record its summary, return the raw result."""
+def _run_step(name: str, fn, results: dict, timings: dict | None = None):
+    """Run one step, record its summary, return the raw result.
+
+    Wave 44: per-phase wall time lands in ``timings`` (when given) so
+    a tick that exhausts its budget says WHICH phase ate it, instead
+    of only reporting that later phases were skipped.
+    """
+    started = time.monotonic()
     try:
         raw = fn()
         results[name] = _summarize(raw)
@@ -155,14 +194,20 @@ def _run_step(name: str, fn, results: dict):
         logger.exception("cron tick step %s failed", name)
         results[name] = {"ok": False, "error": safe_error_message(exc, f"Cron step {name} failed.")}
         return None
+    finally:
+        if timings is not None:
+            timings[name] = round((time.monotonic() - started) * 1000, 1)
 
 
-def _run_optional(name: str, fn, results: dict, deadline: float):
+def _run_optional(name: str, fn, results: dict, deadline: float,
+                  timings: dict | None = None):
     """Optional work: never started once the tick budget is spent."""
     if time.monotonic() >= deadline:
         results[name] = {"skipped": "budget_exhausted"}
+        if timings is not None:
+            timings[name] = 0.0
         return None
-    return _run_step(name, fn, results)
+    return _run_step(name, fn, results, timings)
 
 
 def _publish_due_phase() -> dict:
@@ -218,16 +263,19 @@ def _generation_slots_used(raw: object) -> int:
     """Slots a scheduler/agent-cycle result reports having started."""
     if not isinstance(raw, dict):
         return 0
+    # Wave 22 soak: a buggy/negative/huge reported count must never
+    # widen the per-tick cap (remaining = cap - used) or go negative.
     ensured = raw.get("ensured")
-    if isinstance(ensured, dict) and isinstance(ensured.get("generation_slots_used"), int):
-        return ensured["generation_slots_used"]
+    if isinstance(ensured, dict) and isinstance(ensured.get("generation_slots_used"), int) \
+            and not isinstance(ensured.get("generation_slots_used"), bool):
+        return max(0, min(10_000, ensured["generation_slots_used"]))
     state = raw.get("state")
     if isinstance(state, dict):
         generation = state.get("generation")
         if isinstance(generation, dict) and isinstance(
             generation.get("generation_slots_used"), int
-        ):
-            return generation["generation_slots_used"]
+        ) and not isinstance(generation.get("generation_slots_used"), bool):
+            return max(0, min(10_000, generation["generation_slots_used"]))
     return 0
 
 
@@ -236,15 +284,16 @@ def _renders_used(raw: object) -> int:
     if not isinstance(raw, dict):
         return 0
     ensured = raw.get("ensured")
-    if isinstance(ensured, dict) and isinstance(ensured.get("renders_used"), int):
-        return ensured["renders_used"]
+    if isinstance(ensured, dict) and isinstance(ensured.get("renders_used"), int) \
+            and not isinstance(ensured.get("renders_used"), bool):
+        return max(0, min(10_000, ensured["renders_used"]))
     state = raw.get("state")
     if isinstance(state, dict):
         generation = state.get("generation")
         if isinstance(generation, dict) and isinstance(
             generation.get("renders_used"), int
-        ):
-            return generation["renders_used"]
+        ) and not isinstance(generation.get("renders_used"), bool):
+            return max(0, min(10_000, generation["renders_used"]))
     return 0
 
 
@@ -265,12 +314,34 @@ def _run_tick_work() -> dict:
     slot_cap = max(0, int(settings.cron_tick_max_generation_slots))
     deadline = time.monotonic() + budget_s
     results: dict = {"budget_s": budget_s, "generation_slots_cap": slot_cap}
+    timings: dict = {}
+    results["phase_ms"] = timings
+
+    publish_busy = {"value": False}
+
+    def publish_phase(name: str) -> None:
+        # A publish phase that just reported still-running holds the
+        # publish lock; immediately re-entering only reports the same
+        # skip. Record it directly once — the NEXT phase retries for
+        # real, since the background publish may have finished by then.
+        if publish_busy["value"]:
+            publish_busy["value"] = False
+            results[name] = {"skipped": "publish_already_running"}
+            timings[name] = 0.0
+            return
+        started = time.monotonic()
+        results[name] = _publish_due_phase()
+        timings[name] = round((time.monotonic() - started) * 1000, 1)
+        outcome = results[name] if isinstance(results[name], dict) else {}
+        publish_busy["value"] = bool(
+            outcome.get("still_running")
+            or outcome.get("skipped") == "publish_already_running")
 
     # 1) Due posts first -- never behind recovery/RSS/generation.
-    results["publish_due"] = _publish_due_phase()
+    publish_phase("publish_due")
 
     # 2) Bounded optional work.
-    _run_optional("jobs_recover", jobs_recover, results, deadline)
+    _run_optional("jobs_recover", jobs_recover, results, deadline, timings)
     # Item 4: bounded carousel orphan-draft cleanup (dry-run count logged).
     # Import inside the step: a broken optional module must not kill the tick.
     def _carousel_cleanup():
@@ -278,7 +349,7 @@ def _run_tick_work() -> dict:
 
         return cleanup_orphan_carousel_drafts_tick()
 
-    _run_optional("carousel_orphan_cleanup", _carousel_cleanup, results, deadline)
+    _run_optional("carousel_orphan_cleanup", _carousel_cleanup, results, deadline, timings)
     scheduler_raw = _run_optional(
         "scheduler",
         lambda: tasks.scheduler_tick(
@@ -292,17 +363,22 @@ def _run_tick_work() -> dict:
         ),
         results,
         deadline,
+        timings,
     )
-    slots_used = _generation_slots_used(scheduler_raw)
-    renders_used = _renders_used(scheduler_raw)
+    # Cumulative accounting is capped at the tick caps themselves:
+    # an over-reporting phase reads as "cap exhausted", never as
+    # negative remaining budget for later phases.
+    slots_used = min(slot_cap, _generation_slots_used(scheduler_raw))
+    renders_used = min(1, _renders_used(scheduler_raw))
 
     # 3) Posts that became due while the scheduler generated.
-    results["publish_due_after_scheduler"] = _publish_due_phase()
+    publish_phase("publish_due_after_scheduler")
 
     if settings.orchestrator_enabled:
         # Slow/deadlocked DB here must not kill the tick: publish already
         # ran, and analytics below is independent of the agent list.
-        agent_ids = _run_step("active_agents", _active_agent_ids, results) or []
+        agent_ids = _rotate_agent_ids(
+            _run_step("active_agents", _active_agent_ids, results, timings) or [])
         results["agent_count"] = len(agent_ids)
         cycles: dict = {}
         for agent_id in agent_ids:
@@ -316,12 +392,16 @@ def _run_tick_work() -> dict:
                 ),
                 cycles,
                 deadline,
+                timings.setdefault("agent_cycles", {}),
             )
-            slots_used += _generation_slots_used(raw)
-            renders_used += _renders_used(raw)
+            slots_used = min(slot_cap, slots_used + _generation_slots_used(raw))
+            renders_used = min(1, renders_used + _renders_used(raw))
         results["agent_cycles"] = cycles
+        results["agent_cycles_deferred"] = sum(
+            1 for v in cycles.values()
+            if isinstance(v, dict) and v.get("skipped") == "budget_exhausted")
         if agent_ids:
-            results["publish_due_after_agents"] = _publish_due_phase()
+            publish_phase("publish_due_after_agents")
         engagement: dict = {}
         for agent_id in agent_ids:
             _run_optional(
@@ -329,9 +409,13 @@ def _run_tick_work() -> dict:
                 lambda aid=agent_id: tasks.engagement_run_for_agent(aid),
                 engagement,
                 deadline,
+                timings.setdefault("engagement", {}),
             )
         results["engagement"] = engagement
-        _run_optional("analytics", tasks.analytics_tick, results, deadline)
+        results["engagement_deferred"] = sum(
+            1 for v in engagement.values()
+            if isinstance(v, dict) and v.get("skipped") == "budget_exhausted")
+        _run_optional("analytics", tasks.analytics_tick, results, deadline, timings)
     def _webhook_deliveries():
         from backend.db.session import SessionLocal
         from backend.external_access import process_due_deliveries
@@ -339,7 +423,8 @@ def _run_tick_work() -> dict:
         with SessionLocal() as db:
             return process_due_deliveries(db, limit=20)
 
-    _run_optional("webhook_deliveries", _webhook_deliveries, results, deadline)
+    _run_optional("webhook_deliveries", _webhook_deliveries, results, deadline, timings)
+    results["budget_remaining_s"] = round(max(0.0, deadline - time.monotonic()), 3)
     results["generation_slots_used"] = slots_used
     results["renders_used"] = renders_used
     return results

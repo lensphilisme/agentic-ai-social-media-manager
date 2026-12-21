@@ -18,6 +18,12 @@ class Post(Base):
         Index("idx_posts_status_published", "post_status", "published_time"),
         Index("idx_posts_page_status_scheduled", "page_id", "post_status", "scheduled_time"),
         Index("idx_posts_agent_status_scheduled", "agent_id", "post_status", "scheduled_time"),
+        # Wave 44: status-filtered list ordered by id desc (posts list),
+        # and the dashboard conditional counts (agent + status + both
+        # times + approved) as an index-only scan.
+        Index("idx_posts_status_id", "post_status", "id"),
+        Index("idx_posts_agent_status_times", "agent_id", "post_status",
+              "published_time", "scheduled_time", "approved"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)

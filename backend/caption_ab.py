@@ -55,7 +55,35 @@ def _join(body: str, tags: list[str]) -> str:
     return (body.strip() + (("\n\n" + " ".join(tags)) if tags else "")).strip()
 
 
-def generate_caption_variants(caption: str, *, topic: str | None = None) -> list[dict]:
+# Wave 82: the only words variants ADD (question hook / engagement
+# close) must be in the caption's language — injecting English framing
+# into a Spanish/Creole caption is itself wrong-language copy.
+_VARIANT_FRAMING = {
+    "en": {"question_topic": "What do you think about {topic}?",
+           "question": "What would you do here?",
+           "close": "Save this for later — and tell me your take below.",
+           "ask_markers": ("save this", "comment", "share", "follow")},
+    "es": {"question_topic": "¿Qué piensas de {topic}?",
+           "question": "¿Qué harías tú aquí?",
+           "close": "Guarda esto para después — y cuéntame tu opinión abajo.",
+           "ask_markers": ("guarda", "comenta", "comparte", "sigue")},
+    "ht": {"question_topic": "Kisa ou panse sou {topic}?",
+           "question": "Kisa ou ta fè la a?",
+           "close": "Sere sa pou pita — epi di m sa ou panse anba a.",
+           "ask_markers": ("sere sa", "kòmante", "pataje", "swiv")},
+    "fr": {"question_topic": "Que penses-tu de {topic} ?",
+           "question": "Que ferais-tu ici ?",
+           "close": "Garde ceci pour plus tard — et dis-moi ton avis ci-dessous.",
+           "ask_markers": ("garde ceci", "commente", "partage", "suis")},
+    "pt": {"question_topic": "O que você acha de {topic}?",
+           "question": "O que você faria aqui?",
+           "close": "Guarde isto para depois — e me conte sua opinião abaixo.",
+           "ask_markers": ("guarde", "comente", "compartilhe", "siga")},
+}
+
+
+def generate_caption_variants(caption: str, *, topic: str | None = None,
+                              language: str | None = None) -> list[dict]:
     """Structural variants of ``caption`` (author's words only).
 
     Returns ``[{id, label, strategy, change, text}]`` with ids
@@ -72,6 +100,18 @@ def generate_caption_variants(caption: str, *, topic: str | None = None) -> list
     body, tags = _split_hashtags(caption)
     sentences = _sentences(body)
     topic = (topic or "").strip()
+    framing_lang = str(language or "").strip().lower().split("-")[0]
+    if framing_lang not in _VARIANT_FRAMING:
+        # No explicit language: frame in the caption's own confidently
+        # detected language; inconclusive keeps the English default.
+        from backend.content_qa import detect_language
+
+        detected = detect_language(caption)
+        framing_lang = (detected["language"]
+                        if detected["confident"]
+                        and detected["language"] in _VARIANT_FRAMING
+                        else "en")
+    framing = _VARIANT_FRAMING[framing_lang]
 
     variants: list[dict] = []
 
@@ -91,8 +131,8 @@ def generate_caption_variants(caption: str, *, topic: str | None = None) -> list
     # B: question-led hook. The question is generic engagement framing
     # (topic when given), never a claim about the content.
     if sentences and not sentences[0].rstrip().endswith("?"):
-        question = (f"What do you think about {topic}?" if topic
-                    else "What would you do here?")
+        question = (framing["question_topic"].format(topic=topic)
+                    if topic else framing["question"])
         add("b", "B — Question hook", "question_hook",
             "Opens with a question before your first line; your words "
             "are unchanged after it.",
@@ -109,15 +149,13 @@ def generate_caption_variants(caption: str, *, topic: str | None = None) -> list
     # D: engagement close — append a save/comment ask when the
     # caption does not already end with one.
     lowered = body.lower()
-    has_ask = ("?" in body or "save this" in lowered
-               or "comment" in lowered or "share" in lowered
-               or "follow" in lowered)
+    has_ask = ("?" in body or any(
+        marker in lowered for marker in framing["ask_markers"]))
     if not has_ask:
         add("d", "D — Engagement close", "engagement_close",
             "Adds a save-and-comment ask at the end; your words are "
             "unchanged before it.",
-            _join(f"{body}\n\nSave this for later — and tell me your "
-                  "take below.", tags))
+            _join(f"{body}\n\n{framing['close']}", tags))
     return variants
 
 
@@ -134,7 +172,9 @@ def _token_jaccard(a: str, b: str) -> float:
 
 
 def compare_caption_variants(caption: str, *, topic: str | None = None,
-                             guardrails: dict | None = None) -> dict:
+                             guardrails: dict | None = None,
+                             language: str | None = None,
+                             agent=None, page=None) -> dict:
     """Generate variants, judge-score each, and rank them.
 
     Returns ``{variants: [{..., judge_score, judge_passed,
@@ -145,17 +185,41 @@ def compare_caption_variants(caption: str, *, topic: str | None = None,
     from backend.content_qa import hook_strength
     from backend.orchestrator.judge import score_draft
 
-    variants = generate_caption_variants(caption, topic=topic)
+    from backend.content_engine.language import resolve_expected_language
+
+    expected_language = resolve_expected_language(language, agent, page)
+    variants = generate_caption_variants(
+        caption, topic=topic, language=expected_language)
+    # A confidently wrong-language ORIGINAL taints every variant:
+    # structural truncation (tight) must not launder English copy
+    # into an inconclusive short text that escapes the gate.
+    original_language = None
+    if expected_language:
+        from backend.content_qa import check_language_match
+
+        original_language = check_language_match(
+            caption, expected_language)
     scored: list[dict] = []
     for variant in variants:
         judge = score_draft(variant["text"],
-                            guardrails=guardrails or {}, topic=topic)
+                            guardrails=guardrails or {}, topic=topic,
+                            language=expected_language)
         hook = hook_strength(variant["text"])
+        judge_passed = bool(judge["passed"])
+        judge_reasons = list(judge["reasons"])
+        if original_language is not None \
+                and not original_language["passed"]:
+            judge_passed = False
+            for reason in original_language["reasons"]:
+                if reason not in judge_reasons:
+                    judge_reasons.insert(0, reason)
         scored.append({
             **variant,
             "judge_score": judge["score"],
-            "judge_passed": bool(judge["passed"]),
-            "judge_reasons": judge["reasons"],
+            "judge_passed": judge_passed,
+            "judge_reasons": judge_reasons,
+            "language_match": (judge.get("checks") or {}).get(
+                "language_match"),
             "hook_score": hook["score"],
             "hook_grade": hook["grade"],
             "chars": len(variant["text"]),
@@ -290,8 +354,17 @@ def auto_apply_caption_ab(db, *, agent, caption: str | None = None,
 
     fingerprint = _fingerprint(agent.id, post.id if post is not None else "caption",
                                original)
+    page = None
+    if post is not None and getattr(post, "page_id", None):
+        try:
+            from backend.models.page import Page
+
+            page = db.get(Page, post.page_id)
+        except Exception:
+            page = None
     comparison = compare_caption_variants(
-        original, topic=topic, guardrails=guardrails)
+        original, topic=topic, guardrails=guardrails,
+        agent=agent, page=page)
     variants = comparison["variants"]
     original_variant = next((v for v in variants if v["strategy"] == "original"), None)
     if original_variant is not None:

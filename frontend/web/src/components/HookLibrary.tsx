@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { apiGetJson, apiPostJson } from "@/lib/api";
 
 export type HookItem = {
@@ -89,11 +89,12 @@ export function HookLibrary({
     }
   }, [q, pattern, category, format]);
 
-  useEffect(() => {
-    if (open && !result && !busy) void search();
-    // Load once when first opened; filter changes search on demand.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  // Load once when first opened (from the toggle handler below, not an
+  // effect); filter changes search on demand via the Search button.
+  function toggleOpen() {
+    if (!open && !result && !busy) void search();
+    setOpen((v) => !v);
+  }
 
   async function insert(hook: HookItem) {
     setInsertingId(hook.id);
@@ -129,21 +130,22 @@ export function HookLibrary({
         </div>
         <button
           type="button"
-          onClick={() => setOpen((v) => !v)}
+          onClick={toggleOpen}
           aria-expanded={open}
+          aria-controls={open ? "hook-library-panel" : undefined}
           className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-2 text-xs font-medium transition hover:bg-surface-2"
         >
           {open ? "Hide hooks" : "Browse hooks"}
         </button>
       </div>
       {open ? (
-        <div className="mt-3 space-y-3">
+        <div id="hook-library-panel" className="mt-3 space-y-3">
           <div className="flex flex-wrap gap-2">
             <input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") void search(); }}
-              placeholder="Search hooks, creators, topics…"
+              onKeyDown={(e) => { if (e.key === "Enter") void search(); if (e.key === "Escape") setQ(""); }}
+              placeholder="Search hooks, creators, topics… (Esc clears)"
               aria-label="Search hooks"
               className="min-h-11 min-w-44 flex-1 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
             />
@@ -174,11 +176,11 @@ export function HookLibrary({
               {busy ? "Searching…" : "Search"}
             </button>
           </div>
-          {error ? <div className="text-xs text-warning">{error}</div> : null}
-          {notice ? <div className="text-xs text-success">{notice}</div> : null}
+          {error ? <div role="alert" className="text-xs text-warning">{error}</div> : null}
+          {notice ? <div role="status" className="text-xs text-success">{notice}</div> : null}
           {result ? (
             <>
-              <p className="text-xs text-muted">
+              <p className="text-xs text-muted" aria-live="polite">
                 {result.total} hook(s) match · {result.note}
               </p>
               <div className="space-y-2">
@@ -195,7 +197,7 @@ export function HookLibrary({
                     <p className="mt-1 text-xs text-muted">
                       Credit: {hook.creator} on {hook.platform}
                       {hook.url ? (
-                        <> · <a href={hook.url} target="_blank" rel="noreferrer" className="underline">source</a></>
+                        <> · <a href={hook.url} target="_blank" rel="noreferrer" className="underline" aria-label={`Source post by ${hook.creator} (opens in a new tab)`}>source</a></>
                       ) : null}
                       {hook.why_it_worked ? <> — {hook.why_it_worked}</> : null}
                     </p>

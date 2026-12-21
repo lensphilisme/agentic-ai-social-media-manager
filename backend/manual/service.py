@@ -261,7 +261,8 @@ def compose_engine_text(output: dict, content_type: str) -> str:
     return str(output or "").strip()
 
 
-def judge_text(agent: Agent, text: str, *, topic: str | None = None) -> dict:
+def judge_text(agent: Agent, text: str, *, topic: str | None = None,
+               language: str | None = None, page=None) -> dict:
     """Score a draft with the same deterministic judge the orchestrator uses.
 
     P3: the result also carries ``subscores`` (hook/flow/value/trend +
@@ -271,7 +272,11 @@ def judge_text(agent: Agent, text: str, *, topic: str | None = None) -> dict:
     """
     from backend.orchestrator.subscores import compute_subscores
 
-    result = score_draft(text or "", guardrails=dict(agent.guardrails or {}), topic=topic)
+    from backend.content_engine.language import resolve_expected_language
+
+    result = score_draft(
+        text or "", guardrails=dict(agent.guardrails or {}), topic=topic,
+        language=resolve_expected_language(language, agent, page))
     result["subscores"] = compute_subscores(text or "", result, topic=topic)
     return result
 
@@ -285,6 +290,8 @@ def carousel_draft(
     keyword: str | None = None,
     hook_formula: str = "numbered",
     hook_text: str | None = None,
+    language: str | None = None,
+    page=None,
     typed: bool = False,
     slides: list | None = None,
     caption: str | None = None,
@@ -317,9 +324,12 @@ def carousel_draft(
         judge = None
         publishable = True
     else:
+        from backend.content_engine.language import resolve_expected_language
+
         judge = score_carousel(
             [s.to_dict() for s in carousel.slides],
             topic=topic, guardrails=dict(agent.guardrails or {}),
+            language=resolve_expected_language(language, agent, page),
         )
         publishable = bool(judge["passed"])
         # P3: rank-only sub-scores on the carousel judge result (same
@@ -370,7 +380,8 @@ def render_carousel_slides(agent: Agent, user_id: int, carousel) -> list[dict]:
 
 
 def draft_from_prompt(
-    *, agent: Agent, topic: str, content_type: str = "text_post"
+    *, agent: Agent, topic: str, content_type: str = "text_post",
+    language: str | None = None, page=None,
 ) -> dict:
     """Draft via ContentGenerationEngine, then judge-score it. No keys → the
     engine raises RuntimeError with a clear message (never a fake draft)."""
@@ -387,7 +398,8 @@ def draft_from_prompt(
     )
     res = engine.generate(agent=agent, req=req)
     draft = compose_engine_text(dict(res.output or {}), content_type)
-    result = judge_text(agent, draft, topic=topic)
+    result = judge_text(agent, draft, topic=topic, language=language,
+                        page=page)
     return {
         "draft": draft,
         "topic": topic,
@@ -468,10 +480,19 @@ def screenshot_repost(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     full_text = build_repost_text(clean_caption, credit)
+    from backend.content_engine.language import resolve_expected_language
+
     result = judge_repost_caption(
         full_text,
         guardrails=dict(agent.guardrails or {}),
         topic=getattr(agent, "niche", "") or "",
+        # Page override wins when every target Page agrees on one;
+        # mixed targets fall back to the agent language.
+        language=resolve_expected_language(
+            None, agent,
+            pages[0] if pages and len({
+                getattr(p, "caption_language", None) for p in pages}) == 1
+            else None),
     )
     if not result["passed"]:
         raise HTTPException(

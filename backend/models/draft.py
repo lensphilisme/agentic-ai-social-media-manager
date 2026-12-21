@@ -10,7 +10,11 @@ from backend.models.base import Base
 
 class Draft(Base):
     __tablename__ = "drafts"
-    __table_args__ = (Index("idx_drafts_agent_status", "agent_id", "status"),)
+    __table_args__ = (
+        Index("idx_drafts_agent_status", "agent_id", "status"),
+        # Wave 44: status-filtered draft list ordered by id desc.
+        Index("idx_drafts_status_id", "status", "id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     agent_id: Mapped[int] = mapped_column(ForeignKey("agents.id"), index=True, nullable=False)

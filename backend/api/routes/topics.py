@@ -7,6 +7,10 @@ from sqlalchemy.orm import Session
 
 from backend.api.schemas.topic import (
     BulkDeleteTopicsRequest,
+    BulkSourceActionRequest,
+    BulkTopicIdsRequest,
+    OpmlImportRequest,
+    TopicStatusRequest,
     BulkRssSourceResult,
     BulkRssSourcesRequest,
     BulkRssSourcesResponse,
@@ -171,8 +175,12 @@ def discover_rss(payload: DiscoverRssRequest) -> DiscoverRssResponse:
 
 
 @router.get("/sources", response_model=list[TopicSourceResponse])
-def list_sources(agent_id: int, db: Session = Depends(get_db)) -> list[TopicSourceResponse]:
-    rows = db.query(TopicSource).filter(TopicSource.agent_id == agent_id).order_by(TopicSource.id.desc()).all()
+def list_sources(agent_id: int,                 db: Session = Depends(get_db),
+ limit: int = Query(200, ge=1, le=500),
+ offset: int = Query(0, ge=0, le=100000)) -> list[TopicSourceResponse]:
+    limit, offset = unwrap_query_default(limit), unwrap_query_default(offset)
+    rows = (db.query(TopicSource).filter(TopicSource.agent_id == agent_id)
+            .order_by(TopicSource.id.desc()).offset(offset).limit(limit).all())
     return [_source_response(s) for s in rows]
 
 
@@ -220,7 +228,7 @@ def seed_topics(payload: SeedTopicsRequest, db: Session = Depends(get_db)) -> di
         raise HTTPException(status_code=404, detail="Agent not found")
     topics = [str(t).strip() for t in (payload.topics or []) if str(t).strip()]
     if not topics:
-        return {"ok": True, "inserted": 0}
+        return {"ok": True, "inserted": 0, "skipped_duplicates": 0}
 
     inserted = 0
     existing = {t.title for t in db.query(Topic).filter(Topic.agent_id == agent.id).all()}
@@ -231,7 +239,8 @@ def seed_topics(payload: SeedTopicsRequest, db: Session = Depends(get_db)) -> di
         inserted += 1
     if inserted:
         db.commit()
-    return {"ok": True, "inserted": inserted}
+    return {"ok": True, "inserted": inserted,
+            "skipped_duplicates": len(topics) - inserted}
 
 
 @router.get("", response_model=list[TopicResponse])
@@ -347,3 +356,325 @@ def bulk_delete_topics(payload: BulkDeleteTopicsRequest, db: Session = Depends(g
     )
     db.commit()
     return {"ok": True, "deleted": int(deleted or 0)}
+
+
+# ---------------------------------------------------------------------------
+# Wave 33: feed health actions, OPML import, topic -> post/idea one click
+# ---------------------------------------------------------------------------
+
+def _source_state(src: TopicSource, now) -> str:
+    if not src.enabled:
+        return "disabled"
+    # Wave 95: a seed source is a manual topic list, never fetched —
+    # reporting it never_fetched made every seeded agent look broken.
+    if str(getattr(src, "kind", "") or "") != "rss":
+        return "seed"
+    if int(src.consecutive_failures or 0) > 0 or src.last_error:
+        return "failing"
+    last = src.last_success_at
+    if last is None:
+        return "never_fetched"
+    if last.tzinfo is None:
+        from datetime import timezone as _tz
+        last = last.replace(tzinfo=_tz.utc)
+    # Wave 95: a last_success_at in the future is bad data (clock skew
+    # or a corrupt write), not health — flag it past a small tolerance
+    # instead of letting (now - last).days < 0 read healthy forever.
+    from datetime import timedelta as _td
+    if last > now + _td(minutes=15):
+        return "clock_skew"
+    return "stale" if (now - last).days >= 7 else "healthy"
+
+
+@router.get("/sources/health")
+def sources_health(agent_id: int, db: Session = Depends(get_db)) -> dict:
+    """Per-feed health + topic yield so dead feeds are fixable in place."""
+    from datetime import datetime, timezone
+
+    from sqlalchemy import func
+
+    if db.get(Agent, agent_id) is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    now = datetime.now(timezone.utc)
+    counts = dict(
+        db.query(Topic.source_id, func.count(Topic.id))
+        .filter(Topic.agent_id == agent_id, Topic.source_id.isnot(None))
+        .group_by(Topic.source_id).all())
+    new_counts = dict(
+        db.query(Topic.source_id, func.count(Topic.id))
+        .filter(Topic.agent_id == agent_id, Topic.source_id.isnot(None),
+                Topic.status == "new")
+        .group_by(Topic.source_id).all())
+    # Wave 92: the summary used to describe only the first 500 rows
+    # while claiming to be the total (506 feeds reported total=500).
+    # Summary now covers every source; the per-source list stays
+    # capped and says so via listed/truncated.
+    all_rows = (db.query(TopicSource).filter(TopicSource.agent_id == agent_id)
+                .order_by(TopicSource.id.desc()).all())
+    rows = all_rows[:500]
+    summary = {"total": len(all_rows), "healthy": 0, "failing": 0, "disabled": 0,
+               "never_fetched": 0, "stale": 0}
+    for src in all_rows:
+        # seed/clock_skew keys appear only when present, so existing
+        # consumers see the exact old summary shape otherwise.
+        state = _source_state(src, now)
+        summary[state] = summary.get(state, 0) + 1
+    sources = []
+    for src in rows:
+        state = _source_state(src, now)
+        sources.append({
+            "source_id": src.id, "kind": src.kind, "state": state,
+            "url": str((src.config or {}).get("url") or ""),
+            "enabled": bool(src.enabled),
+            "topic_count": int(counts.get(src.id, 0)),
+            "new_topic_count": int(new_counts.get(src.id, 0)),
+            "last_success_at": src.last_success_at.isoformat() if src.last_success_at else None,
+            "last_error": src.last_error,
+            "consecutive_failures": int(src.consecutive_failures or 0),
+            "next_retry_at": src.next_retry_at.isoformat() if src.next_retry_at else None,
+        })
+    return {"ok": True, "agent_id": agent_id, "summary": summary,
+            "listed": len(sources), "truncated": len(all_rows) > len(rows),
+            "sources": sources}
+
+
+@router.post("/sources/bulk-action")
+def bulk_source_action(payload: BulkSourceActionRequest,
+                       db: Session = Depends(get_db)) -> dict:
+    """Enable/disable/delete/retry many feeds; one result per feed.
+
+    Retry is the explicit user fix: it re-enables an auto-disabled feed,
+    clears backoff, and fetches now — a failing feed reports its own
+    error and never blocks the rest.
+    """
+    if payload.action not in ("enable", "disable", "delete", "retry"):
+        raise HTTPException(status_code=400,
+                            detail="action must be enable, disable, delete, or retry")
+    if db.get(Agent, payload.agent_id) is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    ids = list(dict.fromkeys(int(i) for i in payload.source_ids if int(i) > 0))[:100]
+    results = []
+    for source_id in ids:
+        src = (db.query(TopicSource)
+               .filter(TopicSource.id == source_id,
+                       TopicSource.agent_id == payload.agent_id).first())
+        if src is None:
+            results.append({"source_id": source_id, "ok": False,
+                            "error": "Source not found for this agent"})
+            continue
+        url = str((src.config or {}).get("url") or "")
+        if payload.action == "delete":
+            db.delete(src); db.commit()
+            results.append({"source_id": source_id, "ok": True, "url": url})
+        elif payload.action in ("enable", "disable"):
+            src.enabled = payload.action == "enable"
+            if src.enabled:
+                src.consecutive_failures = 0
+                src.next_retry_at = None
+                src.last_error = None
+            db.commit()
+            results.append({"source_id": source_id, "ok": True, "url": url,
+                            "enabled": bool(src.enabled)})
+        else:  # retry
+            if src.kind != "rss" or not url:
+                results.append({"source_id": source_id, "ok": False, "url": url,
+                                "error": "Only RSS feeds can be fetched"})
+                continue
+            src.enabled = True
+            src.consecutive_failures = 0
+            src.next_retry_at = None
+            src.last_error = None
+            db.commit()
+            try:
+                inserted = ingest_rss_for_source(db=db, source=src,
+                                                 max_items=40, force=True)
+                results.append({"source_id": source_id, "ok": True, "url": url,
+                                "inserted": inserted})
+            except Exception as exc:
+                db.rollback()
+                results.append({"source_id": source_id, "ok": False, "url": url,
+                                "inserted": 0, "error": _feed_error_message(exc)})
+    failed = sum(1 for r in results if not r["ok"])
+    return {"ok": failed == 0, "action": payload.action,
+            "succeeded": len(results) - failed, "failed": failed,
+            "results": results}
+
+
+@router.post("/sources/import-opml", response_model=BulkRssSourcesResponse)
+def import_opml(payload: OpmlImportRequest,
+                db: Session = Depends(get_db)) -> BulkRssSourcesResponse:
+    """Import feeds from an OPML export (Feedly/Inoreader/browser).
+
+    Only ``xmlUrl`` outlines are read; the URLs then go through the same
+    validation/dedupe/per-feed reporting as paste-many bulk add.
+    """
+    import xml.etree.ElementTree as ET
+
+    text = (payload.opml or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="That OPML file is empty")
+    # Wave 68: OPML never needs DTD entities; refuse them outright
+    # instead of relying on the XML parser's expansion limits
+    # (entity-expansion / billion-laughs class).
+    if "<!ENTITY" in text.upper():
+        raise HTTPException(
+            status_code=400,
+            detail="That OPML file uses XML entities, which are not "
+                   "accepted. Export a plain OPML file and try again.")
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="That file is not valid OPML/XML. Export OPML from your "
+                   "feed reader and try again.") from exc
+    urls = []
+    for el in root.iter():
+        xml_url = (el.attrib.get("xmlUrl") or el.attrib.get("xmlurl") or "").strip()
+        if xml_url:
+            urls.append(xml_url)
+    if not urls:
+        raise HTTPException(
+            status_code=400,
+            detail="No feed URLs (xmlUrl) found in that OPML file")
+    merged = BulkRssSourcesResponse()
+    # Wave 92: feeds past the 500 cap used to vanish silently with
+    # ok=True — the user believed the whole file imported. The excess
+    # is now counted as errors with an explicit result row.
+    excess = len(urls) - 500
+    for i in range(0, min(len(urls), 500), 100):
+        part = create_rss_sources_bulk(
+            BulkRssSourcesRequest(agent_id=payload.agent_id,
+                                  urls=urls[i:i + 100],
+                                  enabled=payload.enabled), db=db)
+        merged.created += part.created
+        merged.duplicates += part.duplicates
+        merged.errors += part.errors
+        merged.results.extend(part.results)
+    if excess > 0:
+        merged.errors += excess
+        merged.results.append(BulkRssSourceResult(
+            input_url=f"({excess} more feed{'s' if excess != 1 else ''})",
+            status="error",
+            error="OPML import is limited to 500 feeds at a time — "
+                  "split the file and import the rest"))
+    merged.ok = merged.errors == 0
+    return merged
+
+
+def _owned_topic(db: Session, topic_id: int, agent_id: int | None):
+    q = db.query(Topic).filter(Topic.id == topic_id)
+    if agent_id is not None:
+        q = q.filter(Topic.agent_id == agent_id)
+    topic = q.first()
+    if topic is None:
+        raise HTTPException(status_code=404, detail="Topic not found")
+    agent = db.get(Agent, topic.agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return topic, agent
+
+
+@router.post("/{topic_id}/draft-post")
+def topic_to_draft_post(topic_id: int, agent_id: int | None = None,
+                        db: Session = Depends(get_db)) -> dict:
+    """One click: topic -> draft post in Studio (never published).
+
+    Idempotency-keyed per topic, so a double click / retry returns the
+    same draft instead of piling up duplicates. The topic is marked
+    used so the autonomous picker does not reuse it.
+    """
+    from backend.models.page import Page
+
+    topic, agent = _owned_topic(db, topic_id, agent_id)
+    page = (db.query(Page)
+            .filter(Page.id == agent.page_id, Page.user_id == agent.user_id)
+            .first())
+    if page is None:
+        raise HTTPException(status_code=404, detail="Agent's page not found")
+    from backend.manual.service import create_posts_for_pages
+
+    content = topic.title.strip()
+    if topic.url:
+        content = f"{content}\n\n{topic.url}"
+    posts = create_posts_for_pages(
+        db, agent=agent, pages=[page], content=content[:10000],
+        content_type="text_post",
+        content_json={"kind": "topic_draft", "source_topic_id": topic.id,
+                      "source_url": topic.url},
+        idempotency_key=f"topic-{topic.id}-draft")
+    topic.status = "used"
+    topic.claimed_at = None
+    db.commit()
+    return {"ok": True, "post_id": posts[0].id, "href": "/studio",
+            "topic_id": topic.id, "topic_status": topic.status,
+            "note": "Draft post saved in Studio — review it before publishing."}
+
+
+def _save_topic_as_idea(db: Session, topic: Topic, agent: Agent) -> tuple[dict, bool]:
+    from backend import wave4
+    from backend.models.wave4 import ContentIdea
+
+    existing = (db.query(ContentIdea)
+                .filter(ContentIdea.user_id == agent.user_id,
+                        ContentIdea.agent_id == agent.id,
+                        ContentIdea.title == topic.title.strip()[:300],
+                        ContentIdea.status == "active").first())
+    if existing is not None:
+        return wave4.idea_public(existing), True
+    row = wave4.create_idea(
+        db, user_id=agent.user_id, title=topic.title.strip()[:300],
+        body="", source_type="rss" if topic.url else "text",
+        source_url=topic.url, tags=[], niche="", agent_id=agent.id)
+    return wave4.idea_public(row), False
+
+
+@router.post("/{topic_id}/save-idea")
+def topic_to_idea(topic_id: int, agent_id: int | None = None,
+                  db: Session = Depends(get_db)) -> dict:
+    topic, agent = _owned_topic(db, topic_id, agent_id)
+    idea, duplicate = _save_topic_as_idea(db, topic, agent)
+    return {"ok": True, "idea": idea, "duplicate": duplicate, "href": "/ideas"}
+
+
+@router.post("/bulk-save-ideas")
+def bulk_topics_to_ideas(payload: BulkTopicIdsRequest,
+                         db: Session = Depends(get_db)) -> dict:
+    agent = db.get(Agent, payload.agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    ids = list(dict.fromkeys(int(i) for i in payload.topic_ids if int(i) > 0))[:100]
+    results, saved, duplicates = [], 0, 0
+    for topic_id in ids:
+        topic = (db.query(Topic)
+                 .filter(Topic.id == topic_id,
+                         Topic.agent_id == payload.agent_id).first())
+        if topic is None:
+            results.append({"topic_id": topic_id, "ok": False,
+                            "error": "Topic not found for this agent"})
+            continue
+        idea, duplicate = _save_topic_as_idea(db, topic, agent)
+        duplicates += int(duplicate)
+        saved += int(not duplicate)
+        results.append({"topic_id": topic_id, "ok": True,
+                        "idea_id": idea["id"], "duplicate": duplicate})
+    failed = sum(1 for r in results if not r["ok"])
+    return {"ok": failed == 0, "saved": saved, "duplicates": duplicates,
+            "failed": failed, "results": results, "href": "/ideas"}
+
+
+@router.post("/{topic_id}/status")
+def set_topic_status(topic_id: int, payload: TopicStatusRequest,
+                     db: Session = Depends(get_db)) -> dict:
+    """Skip a topic (picker ignores it) or restore it to new."""
+    if payload.status not in ("new", "skipped"):
+        raise HTTPException(status_code=400,
+                            detail="status must be new or skipped")
+    topic, _agent = _owned_topic(db, topic_id, payload.agent_id)
+    if topic.status == "claimed":
+        raise HTTPException(status_code=409,
+                            detail="That topic is being used right now — try again shortly")
+    topic.status = payload.status
+    topic.claimed_at = None
+    db.commit()
+    return {"ok": True, "topic_id": topic.id, "status": topic.status}

@@ -3,11 +3,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { apiGetJson, apiPatchJson, apiPostJson, friendlyApiError, friendlyNetworkError, mediaPreviewUrl } from "@/lib/api";
+import { LazyPreviewImage } from "@/components/LazyPreviewImage";
 import { WizardDone, WizardNav, WizardProgress, type WizardStepDef } from "@/components/Wizard";
+import { td } from "@/lib/i18n-deep";
+import { useLocale } from "@/components/useLocale";
 import { HashtagSuggestions } from "@/components/HashtagSuggestions";
 import { BatchLimitsNote } from "@/components/GatewayHealth";
 import { localInputToUtc } from "@/lib/display-time";
 import type { WorkspaceAgent, WorkspacePage } from "@/lib/workspace";
+import { DraftBanner, SearchableSelect, useAutosaveDraft } from "@/components/FormKit";
+import { useConfirm } from "@/components/FormKitConfirm";
+import { bool, cleanRows, droppedNote, idNum, isRec, num, numOrNull, str } from "@/lib/api-shape";
 
 type Mode = "type" | "prompt" | "link" | "video" | "shorts" | "carousel" | "screenshot" | "keywords";
 
@@ -85,6 +91,163 @@ function readableError(e: unknown, fallback: string): string {
   return raw;
 }
 
+/**
+ * Wave 69: generation POST responses sanitised at the boundary.
+ * Whole payload wrong = honest error (the caller's fail() shows it,
+ * typed work untouched); bad rows inside a good payload drop and
+ * are counted in the dropped banner. Never invent a post id, a
+ * judge score, or a video path.
+ */
+function cleanJudge(raw: unknown): Judge {
+  const rec = isRec(raw) ? raw : {};
+  const sub = isRec(rec.subscores) ? rec.subscores : null;
+  return {
+    score: num(rec.score), passed: bool(rec.passed),
+    reasons: Array.isArray(rec.reasons)
+      ? rec.reasons.filter((r): r is string => typeof r === "string")
+        .map((r) => r.slice(0, 500))
+      : [],
+    subscores: sub ? {
+      hook: numOrNull(sub.hook), flow: numOrNull(sub.flow),
+      value: numOrNull(sub.value), trend: numOrNull(sub.trend),
+      composite: numOrNull(sub.composite),
+    } : null,
+  };
+}
+
+function cleanCreatedPosts(raw: unknown): { posts: CreatedPost[]; dropped: number } {
+  if (!isRec(raw) || !Array.isArray(raw.posts)) {
+    throw new Error("That may have been saved but its confirmation did not come back — check Saved content before saving again, so nothing is duplicated.");
+  }
+  const cleaned = cleanRows(raw.posts, (row) => {
+    const id = idNum(row.id);
+    return id === null ? null : {
+      id, page_id: num(row.page_id),
+      post_status: str(row.post_status, "draft", 50),
+    } satisfies CreatedPost;
+  }, (row) => row.id);
+  if (!cleaned.rows.length) {
+    throw new Error("That may have been saved but no post confirmation came back — check Saved content before saving again.");
+  }
+  return { posts: cleaned.rows, dropped: cleaned.dropped };
+}
+
+function cleanDraftResult(raw: unknown): DraftResult {
+  if (!isRec(raw) || typeof raw.draft !== "string" || !raw.draft) {
+    throw new Error("Generation finished without usable text — nothing was posted. Try again.");
+  }
+  return {
+    draft: raw.draft.slice(0, 20000),
+    topic: str(raw.topic, "", 1000), provider: str(raw.provider, "", 100),
+    judge: cleanJudge(raw.judge), publishable: bool(raw.publishable),
+    source_url: str(raw.source_url, "", 2000),
+    source_title: typeof raw.source_title === "string"
+      ? raw.source_title.slice(0, 500) : null,
+    source_excerpt: str(raw.source_excerpt, "", 5000),
+  };
+}
+
+function cleanCarouselResult(
+  raw: unknown,
+): { result: CarouselResult & { posts?: CreatedPost[] }; dropped: number } {
+  if (!isRec(raw) || !Array.isArray(raw.slides)) {
+    throw new Error("The carousel came back incomplete — nothing was posted. Draft again.");
+  }
+  let slideIndex = 0;
+  const slides = cleanRows(raw.slides, (row) => {
+    const index = slideIndex++;
+    const heading = str(row.heading, "", 1000);
+    if (!heading) return null;
+    return {
+      index: num(row.index, index), role: str(row.role, "body", 50),
+      template_id: str(row.template_id, "", 200), heading,
+      body: str(row.body, "", 10000), text: str(row.text, "", 10000),
+      word_count: num(row.word_count), char_count: num(row.char_count),
+      media_url: typeof row.media_url === "string" ? row.media_url : null,
+    } satisfies CarouselSlide;
+  }, (row, index) => `${row.role}-${index}`);
+  if (slides.rows.length < 2) {
+    throw new Error("The carousel came back with too few usable slides — nothing was posted. Draft again.");
+  }
+  let posts: CreatedPost[] | undefined;
+  let dropped = slides.dropped;
+  if (Array.isArray(raw.posts)) {
+    const cleaned = cleanRows(raw.posts, (row) => {
+      const id = idNum(row.id);
+      return id === null ? null : {
+        id, page_id: num(row.page_id),
+        post_status: str(row.post_status, "draft", 50),
+      } satisfies CreatedPost;
+    }, (row) => row.id);
+    posts = cleaned.rows;
+    dropped += cleaned.dropped;
+  }
+  return {
+    dropped,
+    result: {
+      slides: slides.rows,
+      judge: raw.judge === null || raw.judge === undefined
+        ? null : cleanJudge(raw.judge),
+      publishable: bool(raw.publishable),
+      caption: str(raw.caption, "", 10000),
+      topic: str(raw.topic, "", 1000), style: str(raw.style, "", 100),
+      keyword: str(raw.keyword, "", 100),
+      hook_formula: str(raw.hook_formula, "", 100),
+      posts,
+    },
+  };
+}
+
+function cleanVideoResult(raw: unknown): VideoResult {
+  if (!isRec(raw) || typeof raw.video_path !== "string" || !raw.video_path) {
+    throw new Error("The video finished without a usable file — nothing was posted. Try again.");
+  }
+  const script = isRec(raw.script) ? raw.script : null;
+  return {
+    video_path: raw.video_path.slice(0, 2000),
+    duration_seconds: num(raw.duration_seconds),
+    video_template: typeof raw.video_template === "string" ? raw.video_template : null,
+    template_key: typeof raw.template_key === "string" ? raw.template_key : null,
+    estimated_cost_usd: numOrNull(raw.estimated_cost_usd) ?? undefined,
+    clip_count: numOrNull(raw.clip_count) ?? undefined,
+    provider: str(raw.provider, "", 100),
+    post_id: idNum(raw.post_id),
+    script: script ? {
+      hook: str(script.hook, "", 2000),
+      beats: Array.isArray(script.beats)
+        ? script.beats.filter((b): b is string => typeof b === "string")
+          .map((b) => b.slice(0, 2000))
+        : [],
+      call_to_action: str(script.call_to_action, "", 2000),
+    } : undefined,
+  };
+}
+
+function cleanAiVideoJob(raw: unknown): AiVideoJobStatus | null {
+  if (!isRec(raw)) return null;
+  const jobId = idNum(raw.job_id);
+  if (jobId === null) return null;
+  let result: VideoResult | null = null;
+  if (isRec(raw.result)) {
+    try { result = cleanVideoResult(raw.result); } catch { result = null; }
+  }
+  return {
+    job_id: jobId, status: str(raw.status, "unknown", 50),
+    state: str(raw.state, "", 50),
+    progress: Math.min(100, Math.max(0, num(raw.progress))),
+    provider: str(raw.provider, "", 100),
+    video_template: typeof raw.video_template === "string" ? raw.video_template : null,
+    video_path: typeof raw.video_path === "string" ? raw.video_path : null,
+    post_id: idNum(raw.post_id),
+    estimated_cost_usd: numOrNull(raw.estimated_cost_usd),
+    error: typeof raw.error === "string" ? raw.error.slice(0, 1000) : null,
+    result,
+    interrupted: bool(raw.interrupted), can_resume: bool(raw.can_resume),
+    can_preview: bool(raw.can_preview),
+    created_at: typeof raw.created_at === "string" ? raw.created_at : null,
+  };
+}
+
 type Props = { agents: WorkspaceAgent[]; pages: WorkspacePage[]; accountZone: string; onCreated?: () => void };
 
 const MODES: { id: Mode; label: string; hint: string }[] = [
@@ -98,7 +261,8 @@ const MODES: { id: Mode; label: string; hint: string }[] = [
   { id: "keywords", label: "Comment keywords", hint: "Keyword → reply + DM. Replies are not sending yet." },
 ];
 
-export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
+export function ManualStudio({ agents, accountZone, onCreated }: Props) {
+  const [locale] = useLocale();
   const [agentId, setAgentId] = useState(agents[0] ? String(agents[0].id) : "");
   const [mode, setMode] = useState<Mode>("type");
   const [selectedPages, setSelectedPages] = useState<PageRef[]>([]);
@@ -106,6 +270,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   const [templates, setTemplates] = useState<TemplateRef[]>([]);
   const [scheduledLocal, setScheduledLocal] = useState("");
   const [busy, setBusy] = useState(false);
+  const [dropped, setDropped] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [step, setStep] = useState(0);
@@ -158,6 +323,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   const [editSlides, setEditSlides] = useState<EditSlide[]>([]);
   const [editCaption, setEditCaption] = useState("");
   const [carouselDirty, setCarouselDirty] = useState(false);
+  const [pasteIdeas, setPasteIdeas] = useState("");
   const [draftPostIds, setDraftPostIds] = useState<number[]>([]);
   const [storyShare, setStoryShare] = useState<boolean | null>(null);
 
@@ -180,6 +346,47 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   const [editDm, setEditDm] = useState("");
   const [editAction, setEditAction] = useState("dm_guide");
   const [editActive, setEditActive] = useState(true);
+  const { ask, confirmElement } = useConfirm();
+  const askPublish = (title: string, proceed: () => void) =>
+    ask({ title, confirmLabel: "Publish now", onConfirm: proceed });
+  // Wave 17 autosave: every mode's typed work survives refresh/crash.
+  const autosaveFields = {
+    mode, agentId, scheduledLocal, typedText, templateId, topic, linkUrl,
+    draftText, videoPrompt, carouselTopic, carouselIdeas, carouselKeyword,
+    shotUrl, shotCaption, shotHandle,
+  };
+  const autosaveMeaningful = [typedText, topic, linkUrl, draftText, videoPrompt,
+    carouselTopic, shotUrl, shotCaption].some((v) => v.trim())
+    || carouselIdeas.some((i) => i.heading.trim() || i.body.trim());
+  const { restored, savedAt, clearDraft, dismissRestored } = useAutosaveDraft(
+    "agentic:studio:manual-draft",
+    autosaveMeaningful ? JSON.stringify(autosaveFields) : "",
+    !completed,
+  );
+  useEffect(() => { if (completed) clearDraft(); }, [completed, clearDraft]);
+  const restoreAutosave = () => {
+    if (!restored) return;
+    try {
+      const d = JSON.parse(restored) as Partial<typeof autosaveFields>;
+      if (d.mode) setMode(d.mode);
+      if (d.agentId && agents.some((a) => String(a.id) === d.agentId)) setAgentId(d.agentId);
+      if (typeof d.scheduledLocal === "string") setScheduledLocal(d.scheduledLocal);
+      if (typeof d.typedText === "string") setTypedText(d.typedText);
+      if (typeof d.templateId === "string") setTemplateId(d.templateId);
+      if (typeof d.topic === "string") setTopic(d.topic);
+      if (typeof d.linkUrl === "string") setLinkUrl(d.linkUrl);
+      if (typeof d.draftText === "string") setDraftText(d.draftText);
+      if (typeof d.videoPrompt === "string") setVideoPrompt(d.videoPrompt);
+      if (typeof d.carouselTopic === "string") setCarouselTopic(d.carouselTopic);
+      if (Array.isArray(d.carouselIdeas) && d.carouselIdeas.length) setCarouselIdeas(d.carouselIdeas);
+      if (typeof d.carouselKeyword === "string") setCarouselKeyword(d.carouselKeyword);
+      if (typeof d.shotUrl === "string") setShotUrl(d.shotUrl);
+      if (typeof d.shotCaption === "string") setShotCaption(d.shotCaption);
+      if (typeof d.shotHandle === "string") setShotHandle(d.shotHandle);
+      setStep(2); setFurthest(2);
+    } catch { /* corrupted draft: ignore */ }
+    dismissRestored();
+  };
 
   // Idempotency (Wave 7): one key per submit intent, keyed by the exact
   // payload. A retry after a failure / lost response re-sends the SAME
@@ -211,9 +418,19 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   const loadPages = useCallback(async (id: string) => {
     if (!id) { setSelectedPages([]); setCheckedPageIds([]); return; }
     try {
-      const res = await apiGetJson<{ pages: PageRef[] }>(`/manual/pages?agent_id=${id}`);
-      setSelectedPages(res.pages);
-      setCheckedPageIds(res.pages.map((p) => p.id));
+      const res: unknown = await apiGetJson(`/manual/pages?agent_id=${id}`);
+      const cleaned = cleanRows(isRec(res) ? res.pages : res, (row) => {
+        const pageId = idNum(row.id);
+        return pageId === null ? null : {
+          id: pageId, platform: str(row.platform, "facebook", 50),
+          page_id: str(row.page_id, "", 200),
+          page_name: typeof row.page_name === "string"
+            ? row.page_name.slice(0, 200) : null,
+        } satisfies PageRef;
+      }, (row) => row.id);
+      setSelectedPages(cleaned.rows);
+      setCheckedPageIds(cleaned.rows.map((pg) => pg.id));
+      if (cleaned.dropped > 0) setDropped((cur) => cur + cleaned.dropped);
     } catch {
       setSelectedPages([]);
       setCheckedPageIds([]);
@@ -262,7 +479,10 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   async function draftCarousel() {
     setBusy(true); setErr(null); setDone(null); setCarousel(null); setDraftPostIds([]);
     try {
-      const res = await postIdempotent<CarouselResult>("/manual/carousel", carouselBody(false));
+      const cleaned = cleanCarouselResult(
+        await postIdempotent<unknown>("/manual/carousel", carouselBody(false)));
+      const res = cleaned.result;
+      setDropped(cleaned.dropped);
       applyCarouselResult(res);
       if (!res.publishable && res.judge) {
         setErr(`Carousel did not pass the quality check (${res.judge.score}/100): ${res.judge.reasons.join(" ")} — held, nothing posted. Edit the slides below or draft again.`);
@@ -279,7 +499,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     if (!checkedPageIds.length) throw new Error("Pick at least one page (Setup step).");
     if (editSlides.length < 2) throw new Error("A carousel needs at least 2 slides.");
     if (editSlides.some((sl) => !sl.heading.trim())) throw new Error("Every slide needs a heading.");
-    const res = await postIdempotent<CarouselResult & { posts: CreatedPost[] }>("/manual/carousel", {
+    const cleaned = cleanCarouselResult(await postIdempotent<unknown>("/manual/carousel", {
       agent_id: Number(agentId),
       topic: carouselTopic.trim() || "Carousel",
       style: carouselStyle,
@@ -291,8 +511,13 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
       story_share: effectiveStoryShare,
       save_draft: true,
       page_ids: checkedPageIds,
-    });
+    }));
+    const res = cleaned.result;
+    setDropped(cleaned.dropped);
     applyCarouselResult(res);
+    if (!res.posts?.length) {
+      throw new Error("The carousel draft may have been saved but no post confirmation came back — check Saved content before saving again.");
+    }
     return { publishable: res.publishable, ids: res.posts.map((x) => x.id) };
   }
 
@@ -309,10 +534,25 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     try {
       if (!carouselTopic.trim()) throw new Error("Give the carousel a topic first (previous step).");
       const count = carouselStyle === "general" ? 7 : carouselStyle === "tutorial" ? 10 : 9;
-      const res = await apiPostJson<{ slides: EditSlide[] }>("/manual/carousel/ai-write", {
+      const raw: unknown = await apiPostJson("/manual/carousel/ai-write", {
         agent_id: Number(agentId), topic: carouselTopic.trim(), count,
       });
-      setEditSlides(res.slides);
+      if (!isRec(raw) || !Array.isArray(raw.slides)) {
+        throw new Error("AI slide writing came back incomplete — your text is unchanged. Try again.");
+      }
+      const cleaned = cleanRows(raw.slides, (row) => {
+        const heading = str(row.heading, "", 1000);
+        return heading ? {
+          role: str(row.role, "body", 50), heading,
+          body: str(row.body, "", 10000),
+          media_url: typeof row.media_url === "string" ? row.media_url : null,
+        } satisfies EditSlide : null;
+      }, (row, index) => `${row.role}-${index}`);
+      if (cleaned.rows.length < 2) {
+        throw new Error("AI slide writing came back with too few usable slides — your text is unchanged. Try again.");
+      }
+      setDropped(cleaned.dropped);
+      setEditSlides(cleaned.rows);
       setCarousel((cur) => cur ?? {
         slides: [], judge: null, publishable: true, caption: editCaption,
         topic: carouselTopic.trim(), style: carouselStyle,
@@ -328,11 +568,16 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     setBusy(true); setErr(null);
     try {
       const sl = editSlides[i];
-      const res = await apiPostJson<{ heading: string; body: string }>("/manual/carousel/ai-rewrite", {
+      const raw: unknown = await apiPostJson("/manual/carousel/ai-rewrite", {
         agent_id: Number(agentId), topic: carouselTopic.trim(), kind: "slide",
         heading: sl.heading, body: sl.body,
       });
-      setEditSlides((cur) => cur.map((row, k) => k === i ? { ...row, heading: res.heading, body: res.body } : row));
+      if (!isRec(raw) || typeof raw.heading !== "string" || !raw.heading) {
+        throw new Error("AI rewrite came back incomplete — slide unchanged. Try again.");
+      }
+      const heading = raw.heading.slice(0, 1000);
+      const body = str(raw.body, sl.body, 10000);
+      setEditSlides((cur) => cur.map((row, k) => k === i ? { ...row, heading, body } : row));
       setCarouselDirty(true);
     } catch (e: unknown) { fail(e, "AI rewrite failed — slide unchanged"); } finally { setBusy(false); }
   }
@@ -340,10 +585,13 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   async function aiRewriteIntro() {
     setBusy(true); setErr(null);
     try {
-      const res = await apiPostJson<{ caption: string }>("/manual/carousel/ai-rewrite", {
+      const raw: unknown = await apiPostJson("/manual/carousel/ai-rewrite", {
         agent_id: Number(agentId), topic: carouselTopic.trim(), kind: "intro", caption: editCaption,
       });
-      setEditCaption(res.caption);
+      if (!isRec(raw) || typeof raw.caption !== "string" || !raw.caption) {
+        throw new Error("AI rewrite came back incomplete — caption unchanged. Try again.");
+      }
+      setEditCaption(raw.caption.slice(0, 10000));
       setCarouselDirty(true);
     } catch (e: unknown) { fail(e, "AI rewrite failed — caption unchanged"); } finally { setBusy(false); }
   }
@@ -364,10 +612,11 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
       }
       if (!publishable) throw new Error("This carousel did not pass the quality check — it cannot be posted. Edit the slides and save again.");
       const { scheduled_time } = scheduleArg();
-      const res = await apiPostJson<{ posts: CreatedPost[] }>("/manual/carousel/publish-draft", {
+      const res = cleanCreatedPosts(await apiPostJson<unknown>("/manual/carousel/publish-draft", {
         agent_id: Number(agentId), post_ids: ids,
         publish_now: publishNow, scheduled_time: publishNow ? null : scheduled_time,
-      });
+      }));
+      setDropped(res.dropped);
       complete(publishNow
         ? `Carousel published to ${res.posts.length} post(s): ${res.posts.map((x) => `#${x.id} (${x.post_status})`).join(", ")}.`
         : `Carousel scheduled for ${scheduledLocal}: ${res.posts.length} post(s): ${res.posts.map((x) => `#${x.id}`).join(", ")}.`);
@@ -395,7 +644,29 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     try {
       // Preview: capture once and save draft posts carrying that exact
       // capture; nothing is published or scheduled yet.
-      const res = await apiPostJson<RepostResult>("/manual/screenshot-repost", { ...repostBody(false), scheduled_time: null });
+      const raw: unknown = await apiPostJson("/manual/screenshot-repost", { ...repostBody(false), scheduled_time: null });
+      if (!isRec(raw) || typeof raw.preview_url !== "string" || !raw.preview_url) {
+        throw new Error("The screenshot capture came back incomplete — nothing was posted. Try again.");
+      }
+      const posts = Array.isArray(raw.posts)
+        ? cleanRows(raw.posts, (row) => {
+            const postId = idNum(row.id);
+            return postId === null ? null : {
+              id: postId, page_id: num(row.page_id),
+              post_status: str(row.post_status, "draft", 50),
+            } satisfies CreatedPost;
+          }, (row) => row.id)
+        : { rows: [], dropped: 1 };
+      setDropped(posts.dropped);
+      const res: RepostResult = {
+        preview_url: raw.preview_url.slice(0, 2000),
+        caption: str(raw.caption, "", 10000),
+        credit_line: str(raw.credit_line, "", 1000),
+        source_url: str(raw.source_url, "", 2000),
+        judge: cleanJudge(raw.judge),
+        capture: isRec(raw.capture) ? raw.capture : undefined,
+        posts: posts.rows,
+      };
       setRepost(res);
       setDone("Screenshot captured — check the handle and timestamp are visible, then post or schedule below.");
     } catch (e: unknown) { fail(e, "Screenshot repost failed"); } finally { setBusy(false); }
@@ -409,10 +680,11 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
       // Publish the exact previewed capture: the saved draft rows are
       // published as-is — no re-capture, no duplicate draft.
       const { scheduled_time } = scheduleArg();
-      const res = await apiPostJson<{ posts: CreatedPost[] }>("/manual/screenshot-repost/publish-draft", {
+      const res = cleanCreatedPosts(await apiPostJson<unknown>("/manual/screenshot-repost/publish-draft", {
         agent_id: Number(agentId), post_ids: repost.posts.map((p) => p.id),
         publish_now: publishNow, scheduled_time: publishNow ? null : scheduled_time,
-      });
+      }));
+      setDropped(res.dropped);
       complete(publishNow
         ? `Repost published to ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id} (${p.post_status})`).join(", ")}.`
         : `Repost scheduled for ${scheduledLocal}: ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id}`).join(", ")}.`);
@@ -423,11 +695,31 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     if (!id) { setKeywords([]); setKeywordLive(null); return; }
     try {
       const [list, live] = await Promise.all([
-        apiGetJson<{ keywords: KeywordRow[] }>(`/manual/keywords?agent_id=${id}`),
-        apiGetJson<KeywordLive>(`/manual/keywords/live?agent_id=${id}`),
+        apiGetJson<unknown>(`/manual/keywords?agent_id=${id}`),
+        apiGetJson<unknown>(`/manual/keywords/live?agent_id=${id}`),
       ]);
-      setKeywords(list.keywords);
-      setKeywordLive(live);
+      const cleaned = cleanRows(isRec(list) ? list.keywords : list, (row) => {
+        const kwId = idNum(row.id);
+        const keyword = str(row.keyword, "", 100);
+        return kwId === null || !keyword ? null : {
+          id: kwId, agent_id: num(row.agent_id), keyword,
+          action: str(row.action, "dm_guide", 50),
+          reply_text: str(row.reply_text, "", 5000),
+          dm_text: str(row.dm_text, "", 5000),
+          post_id: idNum(row.post_id), active: bool(row.active),
+          created_at: typeof row.created_at === "string" ? row.created_at : null,
+        } satisfies KeywordRow;
+      }, (row) => row.id);
+      setKeywords(cleaned.rows);
+      if (cleaned.dropped > 0) setDropped((cur) => cur + cleaned.dropped);
+      setKeywordLive(isRec(live) ? {
+        live_keywords: Array.isArray(live.live_keywords)
+          ? live.live_keywords.filter((k): k is string => typeof k === "string")
+            .map((k) => k.slice(0, 100))
+          : [],
+        ready_to_reply: bool(live.ready_to_reply),
+        reason: str(live.reason, "", 1000),
+      } : null);
     } catch {
       setKeywords([]);
       setKeywordLive(null);
@@ -435,7 +727,9 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   }, []);
 
   useEffect(() => {
-    if (mode === "keywords") void loadKeywords(agentId);
+    if (mode !== "keywords") return;
+    const kickoff = window.setTimeout(() => void loadKeywords(agentId), 0);
+    return () => window.clearTimeout(kickoff);
   }, [mode, agentId, loadKeywords]);
 
   async function addKeyword() {
@@ -480,15 +774,50 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     } catch (e: unknown) { fail(e, "Failed to update keyword"); } finally { setBusy(false); }
   }
 
-  useEffect(() => { void loadPages(agentId); }, [agentId, loadPages]);
   useEffect(() => {
-    apiGetJson<{ templates: TemplateRef[] }>("/templates")
-      .then((res) => setTemplates(res.templates))
-      .catch(() => setTemplates([]));
-    apiGetJson<{ templates: VideoTemplateRef[] }>("/templates/video")
+    const kickoff = window.setTimeout(() => void loadPages(agentId), 0);
+    return () => window.clearTimeout(kickoff);
+  }, [agentId, loadPages]);
+  useEffect(() => {
+    apiGetJson<unknown>("/templates")
       .then((res) => {
-        setVideoTemplates(res.templates);
-        const dflt = res.templates.find((t) => t.default);
+        const cleaned = cleanRows(isRec(res) ? res.templates : res, (row) => {
+          const tplId = str(row.id, "", 200);
+          return tplId ? {
+            id: tplId, name: str(row.name, tplId, 200),
+            form: str(row.form, "", 50),
+            description: str(row.description, "", 1000),
+          } satisfies TemplateRef : null;
+        }, (row) => row.id);
+        setTemplates(cleaned.rows);
+        if (cleaned.dropped > 0) setDropped((cur) => cur + cleaned.dropped);
+      })
+      .catch(() => setTemplates([]));
+    apiGetJson<unknown>("/templates/video")
+      .then((res) => {
+        const cleaned = cleanRows(isRec(res) ? res.templates : res, (row) => {
+          const key = str(row.key, "", 200);
+          if (!key) return null;
+          const pipeline = isRec(row.pipeline) ? row.pipeline : {};
+          return {
+            key, name: str(row.name, key, 200),
+            system: str(row.system, "", 50),
+            description: str(row.description, "", 1000),
+            default: bool(row.default),
+            thumbnail_url: str(row.thumbnail_url, "", 2000),
+            thumbnail_exists: bool(row.thumbnail_exists),
+            pipeline: {
+              caption_template: str(pipeline.caption_template, "", 200),
+              pacing_niche: str(pipeline.pacing_niche, "", 200),
+              bpm_category: str(pipeline.bpm_category, "", 100),
+              hold_kind: str(pipeline.hold_kind, "", 100),
+              render_style: str(pipeline.render_style, "", 100),
+            },
+          } satisfies VideoTemplateRef;
+        }, (row) => row.key);
+        setVideoTemplates(cleaned.rows);
+        if (cleaned.dropped > 0) setDropped((cur) => cur + cleaned.dropped);
+        const dflt = cleaned.rows.find((t) => t.default);
         if (dflt) setVideoTemplate(dflt.key);
       })
       .catch(() => setVideoTemplates([]));
@@ -508,6 +837,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   function scheduleArg(): { scheduled_time: string | null } {
     if (!scheduledLocal) return { scheduled_time: null };
     const utc = localInputToUtc(scheduledLocal, timezone);
+    // eslint-disable-next-line react-hooks/purity -- submit handler, not render
     if (new Date(utc).getTime() <= Date.now()) throw new Error("Choose a future date and time before scheduling.");
     return { scheduled_time: utc };
   }
@@ -530,7 +860,8 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
       publish_now: opts.publishNow,
       story_share: effectiveStoryShare,
     };
-    const res = await postIdempotent<{ posts: CreatedPost[] }>("/manual/typed", body);
+    const res = cleanCreatedPosts(await postIdempotent<unknown>("/manual/typed", body));
+    setDropped(res.dropped);
     return res;
   }
 
@@ -552,7 +883,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
       if (!draft) throw new Error("Generate a draft first.");
       if (!checkedPageIds.length) throw new Error("Pick at least one page.");
       const { scheduled_time } = scheduleArg();
-      const res = await postIdempotent<{ posts: CreatedPost[]; judge: Judge }>("/manual/draft/approve", {
+      const raw: unknown = await postIdempotent("/manual/draft/approve", {
         agent_id: Number(agentId),
         page_ids: checkedPageIds,
         text: draftText.trim(),
@@ -562,14 +893,18 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
         publish_now: publishNow,
         story_share: effectiveStoryShare,
       });
-      complete(`Approved (quality score ${res.judge.score}/100) — ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id} (${p.post_status})`).join(", ")}.`);
+      const res = cleanCreatedPosts(raw);
+      setDropped(res.dropped);
+      const judge = cleanJudge(isRec(raw) ? raw.judge : null);
+      complete(`Approved (quality score ${judge.score}/100) — ${res.posts.length} post(s): ${res.posts.map((p) => `#${p.id} (${p.post_status})`).join(", ")}.`);
     } catch (e: unknown) { fail(e, "Failed to approve draft"); } finally { setBusy(false); }
   }
 
   async function generatePromptDraft() {
     setBusy(true); setErr(null); setDone(null); setDraft(null);
     try {
-      const res = await apiPostJson<DraftResult>("/manual/draft", { agent_id: Number(agentId), topic });
+      const res = cleanDraftResult(
+        await apiPostJson<unknown>("/manual/draft", { agent_id: Number(agentId), topic }));
       setDraft(res);
       setDraftText(res.draft);
       if (!res.publishable) setErr(`Draft did not pass the quality check (${res.judge.score}/100): ${res.judge.reasons.join(" ")} — edit it and approve to re-check, or regenerate.`);
@@ -579,7 +914,8 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   async function generateLinkDraft() {
     setBusy(true); setErr(null); setDone(null); setDraft(null);
     try {
-      const res = await apiPostJson<DraftResult>("/manual/link", { agent_id: Number(agentId), url: linkUrl });
+      const res = cleanDraftResult(
+        await apiPostJson<unknown>("/manual/link", { agent_id: Number(agentId), url: linkUrl }));
       setDraft(res);
       setDraftText(res.draft);
       if (!res.publishable) setErr(`Draft did not pass the quality check (${res.judge.score}/100): ${res.judge.reasons.join(" ")} — edit it and approve to re-check, or try another link.`);
@@ -590,14 +926,14 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     setBusy(true); setErr(null); setDone(null); setVideoResult(null);
     try {
       if (!checkedPageIds.length) throw new Error("Pick a Page first — the finished video becomes a draft post for that Page.");
-      const res = await apiPostJson<VideoResult>("/manual/ai-video", {
+      const res = cleanVideoResult(await apiPostJson<unknown>("/manual/ai-video", {
         agent_id: Number(agentId),
         page_id: checkedPageIds[0],
         prompt: videoPrompt.trim() || undefined,
         url: mode === "video" && linkUrl.trim() ? linkUrl.trim() : undefined,
         video_template: videoTemplate,
         render_style: videoRenderStyle === "ai" ? "ai" : undefined,
-      });
+      }));
       setVideoResult(res);
       complete(`Video ready: ${res.video_path} (${res.duration_seconds}s).${res.estimated_cost_usd != null ? ` Estimated cost: $${res.estimated_cost_usd} (${res.clip_count} clips, ${res.provider ?? "fal.ai"}).` : ""}`);
     } catch (e: unknown) { fail(e, "AI video failed"); } finally { setBusy(false); }
@@ -612,31 +948,44 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     setAiVideoJobId(null); setAiVideoJob(null);
     try {
       if (!checkedPageIds.length) throw new Error("Pick a Page first — the finished video becomes a draft post for that Page.");
-      const res = await apiPostJson<{ job_id: number; status: string }>(`/manual/ai-video/jobs`, {
+      const raw: unknown = await apiPostJson(`/manual/ai-video/jobs`, {
         agent_id: Number(agentId),
         page_id: checkedPageIds[0],
         prompt: videoPrompt.trim() || undefined,
         url: mode === "video" && linkUrl.trim() ? linkUrl.trim() : undefined,
         video_template: videoTemplate,
       });
-      setAiVideoJobId(res.job_id);
-      setDone(`Working on it — job #${res.job_id} started — polling for the finished video…`);
+      const jobId = isRec(raw) ? idNum(raw.job_id) : null;
+      if (jobId === null) {
+        throw new Error("The background video job could not be confirmed — check Activity before starting another.");
+      }
+      setAiVideoJobId(jobId);
+      setDone(`Working on it — job #${jobId} started — polling for the finished video…`);
     } catch (e: unknown) { fail(e, "Failed to start the background video job"); } finally { setBusy(false); }
   }
 
   const loadRecentAiVideoJobs = useCallback(async () => {
     try {
-      const res = await apiGetJson<{ jobs: AiVideoJobStatus[] }>(`/manual/ai-video/jobs?limit=10`);
-      setRecentAiVideoJobs(res.jobs || []);
+      const res: unknown = await apiGetJson(`/manual/ai-video/jobs?limit=10`);
+      const cleaned = cleanRows(isRec(res) ? res.jobs : res,
+        (row) => cleanAiVideoJob(row), (row) => row.job_id);
+      setRecentAiVideoJobs(cleaned.rows);
+      if (cleaned.dropped > 0) setDropped((cur) => cur + cleaned.dropped);
     } catch { /* list is a convenience; the job box still works */ }
   }, []);
 
-  useEffect(() => { if (mode === "video") void loadRecentAiVideoJobs(); }, [mode, loadRecentAiVideoJobs]);
+  useEffect(() => {
+    if (mode !== "video") return;
+    const kickoff = window.setTimeout(() => void loadRecentAiVideoJobs(), 0);
+    return () => window.clearTimeout(kickoff);
+  }, [mode, loadRecentAiVideoJobs]);
 
   async function resumeAiVideoJob(job: AiVideoJobStatus) {
     setBusy(true); setErr(null); setDone(null);
     try {
-      const res = await apiPostJson<AiVideoJobStatus>(`/manual/ai-video/jobs/${job.job_id}/resume`, {});
+      const res = cleanAiVideoJob(
+        await apiPostJson<unknown>(`/manual/ai-video/jobs/${job.job_id}/resume`, {}));
+      if (!res) throw new Error("Resuming could not be confirmed — check Activity before resuming again.");
       setAiVideoJob(res); setAiVideoJobId(res.job_id);
       setDone(`Resumed job #${res.job_id} — polling for the finished video…`);
       void loadRecentAiVideoJobs();
@@ -654,8 +1003,9 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     let timer: ReturnType<typeof setInterval> | null = null;
     const poll = async () => {
       try {
-        const res = await apiGetJson<AiVideoJobStatus>(`/manual/ai-video/jobs/${aiVideoJobId}`);
-        if (cancelled) return;
+        const res = cleanAiVideoJob(
+          await apiGetJson<unknown>(`/manual/ai-video/jobs/${aiVideoJobId}`));
+        if (cancelled || !res) return;
         setAiVideoJob(res);
         if (res.status === "done") {
           if (timer) clearInterval(timer);
@@ -677,19 +1027,27 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     void poll();
     timer = setInterval(() => void poll(), 5000);
     return () => { cancelled = true; if (timer) clearInterval(timer); };
+    // complete() only sets state + the optional onCreated callback.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [aiVideoJobId, loadRecentAiVideoJobs]);
 
   async function runShorts() {
     setBusy(true); setErr(null); setDone(null); setShortsStatus(null);
     try {
-      const res = await apiPostJson<{ task_id: string }>("/manual/long-to-shorts", {
+      const raw: unknown = await apiPostJson("/manual/long-to-shorts", {
         agent_id: Number(agentId),
         ...(shortsIsUrl ? { source_url: shortsSource.trim() } : { source_path: shortsSource.trim() }),
         own_or_licensed: shortsOwn,
         top_n: 3,
       });
-      setShortsTaskId(res.task_id);
-      setDone(`Started (task ${res.task_id}). Looking for your clips…`);
+      const taskId = isRec(raw)
+        && (typeof raw.task_id === "string" || typeof raw.task_id === "number")
+        ? String(raw.task_id) : "";
+      if (!taskId) {
+        throw new Error("Making clips could not be confirmed — check Activity before starting again.");
+      }
+      setShortsTaskId(taskId);
+      setDone(`Started (task ${taskId}). Looking for your clips…`);
     } catch (e: unknown) { fail(e, "Could not start making clips"); } finally { setBusy(false); }
   }
 
@@ -699,8 +1057,28 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     let timer: ReturnType<typeof setInterval> | null = null;
     const poll = async () => {
       try {
-        const res = await apiGetJson<{ state: string; result?: { ok?: boolean; clips?: { index: number; path?: string; error?: string }[]; note?: string; error?: string } }>(`/manual/long-to-shorts/${shortsTaskId}`);
-        if (cancelled) return;
+        const raw: unknown = await apiGetJson(`/manual/long-to-shorts/${shortsTaskId}`);
+        if (cancelled || !isRec(raw)) return;
+        const rawResult = isRec(raw.result) ? raw.result : undefined;
+        const res = {
+          state: str(raw.state, "PENDING", 50),
+          result: rawResult ? {
+            ok: bool(rawResult.ok),
+            clips: Array.isArray(rawResult.clips)
+              ? rawResult.clips.flatMap((clip) => {
+                  if (!isRec(clip)) return [];
+                  const index = idNum(clip.index);
+                  return index === null ? [] : [{
+                    index,
+                    path: typeof clip.path === "string" ? clip.path : undefined,
+                    error: typeof clip.error === "string" ? clip.error : undefined,
+                  }];
+                })
+              : [],
+            note: str(rawResult.note, "", 1000),
+            error: str(rawResult.error, "", 1000),
+          } : undefined,
+        };
         setShortsStatus(res);
         if (res.state === "SUCCESS") {
           if (timer) clearInterval(timer);
@@ -718,11 +1096,15 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     try {
       if (!shortsTaskId) throw new Error("Make clips first.");
       if (!checkedPageIds.length) throw new Error("Pick a Page first — the clip becomes a draft post for that Page.");
-      const res = await apiPostJson<{ post: CreatedPost }>(`/manual/long-to-shorts/${shortsTaskId}/draft`, {
+      const raw: unknown = await apiPostJson(`/manual/long-to-shorts/${shortsTaskId}/draft`, {
         agent_id: Number(agentId), page_id: checkedPageIds[0], clip_index: clipIndex,
       });
-      setShortsDrafts((cur) => ({ ...cur, [clipIndex]: res.post.id }));
-      setDone(`Clip ${clipIndex} saved as draft post #${res.post.id} — nothing published.`);
+      const postId = isRec(raw) && isRec(raw.post) ? idNum(raw.post.id) : null;
+      if (postId === null) {
+        throw new Error("The clip draft may have been saved but its confirmation did not come back — check Saved content before saving again.");
+      }
+      setShortsDrafts((cur) => ({ ...cur, [clipIndex]: postId }));
+      setDone(`Clip ${clipIndex} saved as draft post #${postId} — nothing published.`);
     } catch (e: unknown) { fail(e, "Could not save the clip as a draft"); } finally { setBusy(false); }
   }
 
@@ -738,17 +1120,26 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
       form.append("file", file);
       const res = await fetch("/api/backend/manual/upload", { method: "POST", credentials: "same-origin", body: form, signal: AbortSignal.timeout(120000) }).catch((cause: unknown) => { throw friendlyNetworkError(cause, "POST"); });
       if (!res.ok) throw new Error(friendlyApiError(res.status, await res.text()));
-      const body = (await res.json()) as { url: string };
-      setUploadedUrl(body.url);
+      const body: unknown = await res.json().catch(() => null);
+      if (!isRec(body) || typeof body.url !== "string" || !body.url) {
+        throw new Error("Upload finished without a usable file link — try uploading again.");
+      }
+      setUploadedUrl(body.url.slice(0, 2000));
       setDone("Upload ready — it will be attached to your post.");
     } catch (e: unknown) { fail(e, "Upload failed"); } finally { setBusy(false); }
   }
 
   const pageCheckboxes = (
     <fieldset className="space-y-1">
-      <legend className="text-xs text-muted">Pages (this agent&apos;s selected pages)</legend>
+      <legend className="text-xs text-muted">{td(locale, "pagesAgentSelected", "Pages (this agent's selected pages)")}</legend>
+      {selectedPages.length > 1 ? (
+        <span className="flex flex-wrap gap-2 pb-1">
+          <button type="button" className="action min-h-11" onClick={() => setCheckedPageIds(selectedPages.map((pg) => pg.id))}>{td(locale, "selectAllPages", "Select all pages")}</button>
+          <button type="button" className="action min-h-11" onClick={() => setCheckedPageIds(selectedPages[0] ? [selectedPages[0].id] : [])}>{td(locale, "primaryOnly", "Primary only")}</button>
+        </span>
+      ) : null}
       {selectedPages.length === 0 ? (
-        <p className="text-xs text-muted-2">No pages selected for this agent — pick pages in the agent or influencer editor first.</p>
+        <p className="text-xs text-muted-2">{td(locale, "noPagesForAgent", "No pages selected for this agent — pick pages in the agent or influencer editor first.")}</p>
       ) : selectedPages.map((p) => (
         <label key={p.id} className="flex items-center gap-2 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-xs text-foreground/70">
           <input
@@ -762,32 +1153,70 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
     </fieldset>
   );
 
+
+  /** Wave 13B schedule quick-picks: wall-clock in the account/agent
+   *  timezone (the same zone the datetime field is interpreted in),
+   *  so "tomorrow 9am" means 9am there, not in the browser's zone. */
+  function quickSchedule(kind: "hour" | "evening" | "tomorrow" | "monday") {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short",
+    }).formatToParts(new Date());
+    const get = (t: string) => parts.find((x) => x.type === t)?.value || "";
+    const wall = new Date(Date.UTC(
+      Number(get("year")), Number(get("month")) - 1, Number(get("day")),
+      Number(get("hour")), Number(get("minute"))));
+    if (kind === "hour") wall.setUTCHours(wall.getUTCHours() + 1);
+    else if (kind === "evening") {
+      wall.setUTCHours(18, 0, 0, 0);
+      if (wall.getTime() <= Date.UTC(Number(get("year")), Number(get("month")) - 1,
+          Number(get("day")), Number(get("hour")), Number(get("minute")))) {
+        wall.setUTCDate(wall.getUTCDate() + 1);
+      }
+    } else if (kind === "tomorrow") {
+      wall.setUTCDate(wall.getUTCDate() + 1); wall.setUTCHours(9, 0, 0, 0);
+    } else {
+      const dow = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(get("weekday"));
+      wall.setUTCDate(wall.getUTCDate() + ((8 - dow) % 7 || 7));
+      wall.setUTCHours(9, 0, 0, 0);
+    }
+    const pad = (n: number) => String(n).padStart(2, "0");
+    setScheduledLocal(
+      `${wall.getUTCFullYear()}-${pad(wall.getUTCMonth() + 1)}-${pad(wall.getUTCDate())}` +
+      `T${pad(wall.getUTCHours())}:${pad(wall.getUTCMinutes())}`);
+  }
+
   const scheduleField = (
     <label className="block text-xs text-muted">
-      Schedule time (optional — applies to every manual flow)
+      {td(locale, "scheduleTimeEveryFlow", "Schedule time (optional — applies to every manual flow)")}
       <input
         type="datetime-local"
         value={scheduledLocal}
         onChange={(e) => setScheduledLocal(e.target.value)}
         className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
       />
+      <span className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label={td(locale, "scheduleQuickPicks", "Schedule quick picks")}>
+        {([["inOneHour", "hour"], ["today6pm", "evening"], ["tomorrow9am", "tomorrow"], ["nextMon9am", "monday"]] as const).map(([key, kind]) => (
+          <button key={kind} type="button" onClick={() => quickSchedule(kind)}
+            className="min-h-11 rounded-full border border-stroke bg-inset px-3 text-xs hover:bg-surface-2">
+            {key === "inOneHour" ? td(locale, "inOneHour", "In 1 hour") : key === "today6pm" ? td(locale, "today6pm", "Today 6pm") : key === "tomorrow9am" ? td(locale, "tomorrow9am", "Tomorrow 9am") : td(locale, "nextMon9am", "Next Mon 9am")}
+          </button>
+        ))}
+        {scheduledLocal ? (
+          <button type="button" onClick={() => setScheduledLocal("")}
+            className="min-h-11 rounded-full border border-stroke bg-inset px-3 text-xs hover:bg-surface-2">
+            {td(locale, "clearWord", "Clear")}
+          </button>
+        ) : null}
+      </span>
     </label>
   );
 
   const templateField = (
-    <label className="block text-xs text-muted">
-      Quote template (optional — renders the text as an image)
-      <select
-        value={templateId}
-        onChange={(e) => setTemplateId(e.target.value)}
-        className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
-      >
-        <option value="">No template (text only)</option>
-        {templates.map((t) => (
-          <option key={t.id} value={t.id}>{t.name} — {t.description}</option>
-        ))}
-      </select>
-    </label>
+    <SearchableSelect label={td(locale, "quoteTemplateOptional", "Quote template (optional — renders the text as an image)")}
+      value={templateId} allowEmptyLabel={td(locale, "noTemplateTextOnly", "No template (text only)")}
+      options={templates.map((t) => ({ value: t.id, label: `${t.name} — ${t.description}` }))}
+      onChange={setTemplateId} />
   );
 
   const subscoreLine = (judge: Judge | null | undefined) => {
@@ -803,7 +1232,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
   const carouselJudgeBox = carousel ? (
     carousel.judge ? (
-      <div className={`mt-3 rounded-xl border p-3 text-sm ${carousel.judge.passed ? "border-emerald-300/20 bg-emerald-300/10 text-success" : "border-amber-300/20 bg-amber-300/10 text-warning"}`}>
+      <div className={`mt-3 rounded-xl border p-3 text-sm ${carousel.judge.passed ? "border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] text-success" : "border-[color-mix(in_srgb,var(--warning)_40%,transparent)] bg-[color-mix(in_srgb,var(--warning)_8%,transparent)] text-warning"}`}>
         <div className="font-medium">Quality score: {carousel.judge.score}/100 — {carousel.judge.passed ? "passed" : "failed"}</div>
         <ul className="mt-1 list-disc pl-5 text-xs">
           {carousel.judge.reasons.map((r, i) => <li key={i}>{r}</li>)}
@@ -818,7 +1247,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   ) : null;
 
   const repostJudgeBox = repost ? (
-    <div className={`mt-3 rounded-xl border p-3 text-sm ${repost.judge.passed ? "border-emerald-300/20 bg-emerald-300/10 text-success" : "border-amber-300/20 bg-amber-300/10 text-warning"}`}>
+    <div className={`mt-3 rounded-xl border p-3 text-sm ${repost.judge.passed ? "border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] text-success" : "border-[color-mix(in_srgb,var(--warning)_40%,transparent)] bg-[color-mix(in_srgb,var(--warning)_8%,transparent)] text-warning"}`}>
       <div className="font-medium">Quality score: {repost.judge.score}/100 — {repost.judge.passed ? "passed" : "failed"}</div>
       <ul className="mt-1 list-disc pl-5 text-xs">
         {repost.judge.reasons.map((r, i) => <li key={i}>{r}</li>)}
@@ -828,7 +1257,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   ) : null;
 
   const judgeBox = draft ? (
-    <div className={`mt-3 rounded-xl border p-3 text-sm ${draft.judge.passed ? "border-emerald-300/20 bg-emerald-300/10 text-success" : "border-amber-300/20 bg-amber-300/10 text-warning"}`}>
+    <div className={`mt-3 rounded-xl border p-3 text-sm ${draft.judge.passed ? "border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] text-success" : "border-[color-mix(in_srgb,var(--warning)_40%,transparent)] bg-[color-mix(in_srgb,var(--warning)_8%,transparent)] text-warning"}`}>
       <div className="font-medium">Quality score: {draft.judge.score}/100 — {draft.judge.passed ? "passed" : "failed"}</div>
       <ul className="mt-1 list-disc pl-5 text-xs">
         {draft.judge.reasons.map((r, i) => <li key={i}>{r}</li>)}
@@ -845,53 +1274,61 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
   // every typed input.
   const MODE_STEPS: Record<Mode, WizardStepDef[]> = {
     type: [
-      { id: "write", label: "Write", hint: "Your own words — no quality check." },
-      { id: "style", label: "Style", hint: "Quote template and media (optional)." },
-      { id: "review", label: "Review & publish", hint: "Check the text, pages and schedule, then save, schedule or publish." },
+      { id: "write", label: td(locale, "stepWrite", "Write"), hint: td(locale, "modeTypeHint", "Your own words — no quality check.") },
+      { id: "style", label: td(locale, "stepStyle", "Style"), hint: td(locale, "stepStyleHint", "Quote template and media (optional).") },
+      { id: "review", label: td(locale, "stepReviewPublish", "Review & publish"), hint: td(locale, "stepReviewPublishHint", "Check the text, pages and schedule, then save, schedule or publish.") },
     ],
     prompt: [
-      { id: "input", label: "Input", hint: "Give the AI a topic to draft from." },
-      { id: "review", label: "Review draft", hint: "Quality score, edit the draft, pick a template." },
-      { id: "decide", label: "Decide", hint: "Approve as a draft, schedule it, or publish now." },
+      { id: "input", label: td(locale, "stepInput", "Input"), hint: td(locale, "stepPromptInputHint", "Give the AI a topic to draft from.") },
+      { id: "review", label: td(locale, "reviewDraft", "Review draft"), hint: td(locale, "stepReviewDraftHint", "Quality score, edit the draft, pick a template.") },
+      { id: "decide", label: td(locale, "stepDecide", "Decide"), hint: td(locale, "stepDecideHint", "Approve as a draft, schedule it, or publish now.") },
     ],
     link: [
-      { id: "input", label: "Input", hint: "Paste an article URL to fetch and summarise." },
-      { id: "review", label: "Review draft", hint: "Quality score, edit the draft, pick a template." },
-      { id: "decide", label: "Decide", hint: "Approve as a draft, schedule it, or publish now." },
+      { id: "input", label: td(locale, "stepInput", "Input"), hint: td(locale, "stepLinkInputHint", "Paste an article URL to fetch and summarise.") },
+      { id: "review", label: td(locale, "reviewDraft", "Review draft"), hint: td(locale, "stepReviewDraftHint", "Quality score, edit the draft, pick a template.") },
+      { id: "decide", label: td(locale, "stepDecide", "Decide"), hint: td(locale, "stepDecideHint", "Approve as a draft, schedule it, or publish now.") },
     ],
     video: [
-      { id: "prompt", label: "Prompt / link", hint: "A topic, or an article URL to turn into a video." },
-      { id: "template", label: "Template", hint: "Pick a visual system by looking at the frames." },
-      { id: "generate", label: "Generate & result", hint: "Render the video, then check the result." },
+      { id: "prompt", label: td(locale, "stepPromptLink", "Prompt / link"), hint: td(locale, "stepVideoPromptHint", "A topic, or an article URL to turn into a video.") },
+      { id: "template", label: td(locale, "templateWord", "Template"), hint: td(locale, "stepTemplateHint", "Pick a visual system by looking at the frames.") },
+      { id: "generate", label: td(locale, "stepGenerateResult", "Generate & result"), hint: td(locale, "stepGenerateResultHint", "Render the video, then check the result.") },
     ],
     shorts: [
-      { id: "source", label: "Source", hint: "A URL, or a path to a video on the server." },
-      { id: "run", label: "Run & clips", hint: "Start it and watch the clips appear." },
+      { id: "source", label: td(locale, "stepSource", "Source"), hint: td(locale, "stepSourceHint", "A URL, or a path to a video on the server.") },
+      { id: "run", label: td(locale, "stepRunClips", "Run & clips"), hint: td(locale, "stepRunClipsHint", "Start it and watch the clips appear.") },
     ],
     carousel: [
-      { id: "topic", label: "Topic & style", hint: "Topic, style, keyword and cover-hook formula." },
-      { id: "ideas", label: "Ideas", hint: "One idea per body slide." },
-      { id: "draft", label: "Draft & review", hint: "Draft the slides, check the quality score." },
-      { id: "publish", label: "Publish", hint: "Schedule the carousel or publish it now." },
+      { id: "topic", label: td(locale, "stepTopicStyle", "Topic & style"), hint: td(locale, "stepTopicStyleHint", "Topic, style, keyword and cover-hook formula.") },
+      { id: "ideas", label: td(locale, "stepIdeas", "Ideas"), hint: td(locale, "stepIdeasHint", "One idea per body slide.") },
+      { id: "draft", label: td(locale, "stepDraftReview", "Draft & review"), hint: td(locale, "stepDraftReviewHint", "Draft the slides, check the quality score.") },
+      { id: "publish", label: td(locale, "stepPublish", "Publish"), hint: td(locale, "stepCarouselPublishHint", "Schedule the carousel or publish it now.") },
     ],
     screenshot: [
-      { id: "url", label: "URL & caption", hint: "A public post URL and your own caption." },
-      { id: "capture", label: "Capture & review", hint: "Capture the screenshot and check it before posting." },
-      { id: "publish", label: "Publish", hint: "Schedule the repost or publish it now." },
+      { id: "url", label: td(locale, "stepUrlCaption", "URL & caption"), hint: td(locale, "stepUrlCaptionHint", "A public post URL and your own caption.") },
+      { id: "capture", label: td(locale, "stepCaptureReview", "Capture & review"), hint: td(locale, "stepCaptureHint", "Capture the screenshot and check it before posting.") },
+      { id: "publish", label: td(locale, "stepPublish", "Publish"), hint: td(locale, "stepRepostPublishHint", "Schedule the repost or publish it now.") },
     ],
     keywords: [
-      { id: "keywords", label: "Keywords", hint: "Keyword → reply + DM. Replies are not sending yet." },
+      { id: "keywords", label: td(locale, "stepKeywords", "Keywords"), hint: td(locale, "modeKeywordsHint", "Keyword → reply + DM. Replies are not sending yet.") },
     ],
   };
   const steps: WizardStepDef[] = [
-    { id: "setup", label: "Setup", hint: "Pick the agent / influencer, its pages, and an optional schedule time." },
-    { id: "choose", label: "What to make", hint: "Pick one — you can make something else when you finish." },
+    { id: "setup", label: td(locale, "stepSetup", "Setup"), hint: td(locale, "stepSetupHint", "Pick the agent / influencer, its pages, and an optional schedule time.") },
+    { id: "choose", label: td(locale, "stepChoose", "What to make"), hint: td(locale, "stepChooseHint", "Pick one — you can make something else when you finish.") },
     ...MODE_STEPS[mode],
   ];
   const lastStep = steps.length - 1;
   const modeStep = Math.max(0, step - 2);
   const isLastStep = step === lastStep;
   const showCompletion = completed !== null && isLastStep;
+  /** Wave 13B: run a finishing action from an earlier step (quick
+   *  publish) — jump to the last step first so the completion state
+   *  shows there instead of leaving the user mid-wizard. */
+  const finishHere = (run: () => void) => {
+    setFurthest(lastStep);
+    setStep(lastStep);
+    run();
+  };
 
   function goTo(index: number) {
     if (index < 0 || index >= steps.length || index > furthest) return;
@@ -959,73 +1396,67 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
   const summaryPages = checkedPageIds.length
     ? selectedPages.filter((p) => checkedPageIds.includes(p.id)).map((p) => p.page_name || p.page_id).join(", ")
-    : "No pages selected";
-  const summarySchedule = scheduledLocal || "Not set";
+    : td(locale, "noPagesSelected", "No pages selected");
+  const summarySchedule = scheduledLocal || td(locale, "notSet", "Not set");
 
   const reviewSummary = (text: string) => (
     <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
-      <div className="font-medium text-foreground/85">Summary</div>
-      <p className="mt-1 whitespace-pre-wrap break-words">{text || "(empty)"}</p>
-      <p className="mt-2">Pages: {summaryPages}</p>
-      <p>Schedule: {summarySchedule}</p>
-      <p>Story: {effectiveStoryShare ? "also share to Story" : "feed only"}</p>
+      <div className="font-medium text-foreground/85">{td(locale, "summaryWord", "Summary")}</div>
+      <p className="mt-1 whitespace-pre-wrap break-words">{text || td(locale, "emptyWord", "(empty)")}</p>
+      <p className="mt-2">{td(locale, "summaryPages", "Pages: {pages}", { pages: summaryPages })}</p>
+      <p>{td(locale, "summarySchedule", "Schedule: {when}", { when: summarySchedule })}</p>
+      <p>{td(locale, "summaryStory", "Story: {story}", { story: effectiveStoryShare ? td(locale, "alsoShareStoryLower", "also share to Story") : td(locale, "feedOnly", "feed only") })}</p>
     </div>
   );
 
   return (
     <section id="manual" className="scroll-mt-12 space-y-4">
-      <h2 className="text-lg font-semibold">Manual Studio — do it by hand</h2>
-      <p className="text-sm text-muted">
-        Whatever the AI can do, you can do by hand here. Typed posts are your own words (no quality check);
-        AI-assisted drafts are quality-checked and held until you approve them. Scheduled posts appear on the Scheduler page.
-      </p>
+      <h2 className="text-lg font-semibold">{td(locale, "manualTitle", "Manual Studio — do it by hand")}</h2>
+      <p className="text-sm text-muted">{td(locale, "manualIntro", "Whatever the AI can do, you can do by hand here. Typed posts are your own words (no quality check); AI-assisted drafts are quality-checked and held until you approve them. Scheduled posts appear on the Scheduler page.")}</p>
 
       <div className="mx-auto w-full max-w-3xl rounded-2xl border border-stroke bg-surface p-5">
-        <WizardProgress steps={steps} current={step} furthest={furthest} onStep={goTo} />
-        {err ? <div className="mt-3 rounded-xl border border-rose-300/20 bg-rose-300/10 p-3 text-xs text-danger">{err}</div> : null}
-        {done ? <div className="mt-3 rounded-xl border border-emerald-300/20 bg-emerald-300/10 p-3 text-xs text-success">{done}</div> : null}
+        {confirmElement}
+        {restored ? (
+          <div className="mb-3"><DraftBanner onRestore={restoreAutosave} onDiscard={clearDraft} /></div>
+        ) : savedAt && !completed ? (
+          <p role="status" className="mb-2 text-xs text-muted">{td(locale, "draftAutosavedAt", "Draft autosaved on this device at {time}.", { time: savedAt.toLocaleTimeString(locale) })}</p>
+        ) : null}
+        <WizardProgress steps={steps} current={step} furthest={furthest} onStep={goTo} stepLabel={td(locale, "wizStepOf", "Step {current} of {total} — {label}", { current: String(step + 1), total: String(steps.length), label: steps[step]?.label ?? "" })} />
+        {err ? <div className="mt-3 rounded-xl border border-[color-mix(in_srgb,var(--danger)_38%,transparent)] bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] p-3 text-xs text-danger">{err}</div> : null}
+        {done ? <div className="mt-3 rounded-xl border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] p-3 text-xs text-success">{done}</div> : null}
+        {dropped > 0 ? <div role="alert" className="mt-3 rounded-xl border border-[color-mix(in_srgb,var(--warning)_40%,transparent)] bg-[color-mix(in_srgb,var(--warning)_8%,transparent)] p-3 text-xs text-warning">{droppedNote(dropped, "record")}</div> : null}
 
         <div className="mt-4 space-y-3">
           {step === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Setup — agent / influencer, pages &amp; schedule</div>
-              <label className="block text-xs text-muted">
-                Agent / Influencer
-                <select
-                  value={agentId}
-                  onChange={(e) => setAgentId(e.target.value)}
-                  disabled={busy}
-                  className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
-                >
-                  {agents.map((a) => (
-                    <option key={a.id} value={String(a.id)}>{a.name} (#{a.id})</option>
-                  ))}
-                  {agents.length === 0 ? <option value="">No agents yet</option> : null}
-                </select>
-              </label>
+              <div className="text-sm text-muted">{td(locale, "setupHeading", "Setup — agent / influencer, pages & schedule")}</div>
+              <SearchableSelect label={td(locale, "agentInfluencer", "Agent / Influencer")} value={agentId}
+                options={agents.map((a) => ({ value: String(a.id), label: `${a.name} (#${a.id})` }))}
+                placeholder={agents.length ? td(locale, "searchAgentsTypePh", "Type to search agents…") : td(locale, "noAgentsYet", "No agents yet")}
+                onChange={setAgentId} />
               {pageCheckboxes}
               {scheduleField}
               <label className="flex min-h-11 items-center gap-2 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-xs text-foreground/70">
                 <input type="checkbox" checked={effectiveStoryShare} onChange={(e) => setStoryShare(e.target.checked)} />
-                Also share to Story (feed post still carries the caption)
+                {td(locale, "alsoShareStoryFeed", "Also share to Story (feed post still carries the caption)")}
               </label>
             </div>
           ) : null}
 
           {step === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">What to make</div>
-              <p className="text-xs text-muted-2">Pick one to start. The setup above (agent / influencer, pages, schedule) is shared across all of them.</p>
+              <div className="text-sm text-muted">{td(locale, "stepChoose", "What to make")}</div>
+              <p className="text-xs text-muted-2">{td(locale, "whatToMakeIntro", "Pick one to start. The setup above (agent / influencer, pages, schedule) is shared across all of them.")}</p>
               <div className="grid gap-2 sm:grid-cols-2">
                 {MODES.map((m) => (
                   <button
                     key={m.id}
                     type="button"
                     onClick={() => chooseMode(m.id)}
-                    className="min-h-11 rounded-xl border border-stroke bg-inset px-4 py-3 text-left hover:bg-inset-2"
+                    className="ds-lift min-h-11 rounded-xl border border-stroke bg-inset px-4 py-3 text-left hover:bg-inset-2"
                   >
-                    <span className="block text-sm font-medium">{m.label}</span>
-                    <span className="block text-xs text-muted-2">{m.hint}</span>
+                    <span className="block text-sm font-medium">{m.id === "type" ? td(locale, "modeType", "Type a post") : m.id === "prompt" ? td(locale, "modePrompt", "Prompt → draft") : m.id === "link" ? td(locale, "modeLink", "Link → post") : m.id === "video" ? td(locale, "modeVideo", "Prompt / link → AI video") : m.id === "shorts" ? td(locale, "modeShorts", "Long video → shorts") : m.id === "carousel" ? td(locale, "modeCarousel", "Create carousel") : m.id === "screenshot" ? td(locale, "modeScreenshot", "Screenshot repost") : td(locale, "modeKeywords", "Comment keywords")}</span>
+                    <span className="block text-xs text-muted-2">{m.id === "type" ? td(locale, "modeTypeHint", "Your own words — no quality check.") : m.id === "prompt" ? td(locale, "modePromptHint", "AI draft, quality-checked, you approve.") : m.id === "link" ? td(locale, "modeLinkHint", "Fetch + summarise a link, quality-checked.") : m.id === "video" ? td(locale, "modeVideoHint", "Script → voice → edit. Needs AI writing and voice set up.") : m.id === "shorts" ? td(locale, "modeShortsHint", "Transcribe, pick the best moments, and clip.") : m.id === "carousel" ? td(locale, "modeCarouselHint", "Topic + ideas → 7-role slide set, quality-checked.") : m.id === "screenshot" ? td(locale, "modeScreenshotHint", "Snapshot a public post, add your caption, quality-checked.") : td(locale, "modeKeywordsHint", "Keyword → reply + DM. Replies are not sending yet.")}</span>
                   </button>
                 ))}
               </div>
@@ -1033,25 +1464,47 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
           ) : null}
 
           {step >= 2 && showCompletion ? (
-            <WizardDone title="Done" message={completed ?? undefined}>
-              <button type="button" onClick={makeSomethingElse} className="action action-primary">Make something else</button>
-              <button type="button" onClick={() => setCompleted(null)} className="action">Back to review</button>
+            <WizardDone title={td(locale, "doneWord", "Done")} message={completed ?? undefined}>
+              <button type="button" onClick={makeSomethingElse} className="action action-primary">{td(locale, "makeSomethingElse", "Make something else")}</button>
+              <button type="button" onClick={() => setCompleted(null)} className="action">{td(locale, "backToReview", "Back to review")}</button>
             </WizardDone>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "type" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Type a post</div>
+              <div className="text-sm text-muted">{td(locale, "modeType", "Type a post")}</div>
               <textarea
-                aria-label="Type a post"
+                aria-label={td(locale, "modeType", "Type a post")}
                 value={typedText}
                 onChange={(e) => setTypedText(e.target.value)}
                 rows={8}
-                placeholder="Type your post by hand…"
+                placeholder={td(locale, "typePostPh", "Type your post by hand… (Ctrl/⌘+Enter publishes now)")}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && typedText.trim() && !busy) {
+                    e.preventDefault();
+askPublish("Publish this post to Facebook now?", () => finishHere(() => void createTyped("publish")));
+                  }
+                }}
                 className="w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
               />
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted">{td(locale, "charactersCount", "{count} characters", { count: String(typedText.trim().length) })}</span>
+                <span className="ml-auto flex flex-wrap gap-2">
+                  <button type="button" disabled={busy || !typedText.trim()}
+                    onClick={() => finishHere(() => void createTyped("draft"))}
+                    className="min-h-11 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">{td(locale, "saveDraft", "Save draft")}</button>
+                  <button type="button" disabled={busy || !typedText.trim() || !scheduledLocal}
+                    title={scheduledLocal ? td(locale, "scheduleForTitle", "Schedule for {when}", { when: scheduledLocal }) : td(locale, "setScheduleFirst", "Set a schedule time in Setup first")}
+                    onClick={() => finishHere(() => void createTyped("schedule"))}
+                    className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{td(locale, "scheduleWord", "Schedule")}</button>
+                  <button type="button" disabled={busy || !typedText.trim()}
+                    onClick={() => askPublish("Publish this post to Facebook now?", () => finishHere(() => void createTyped("publish")))}
+                    className="min-h-11 rounded-xl border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-4 py-2 text-sm text-success hover:bg-[color-mix(in_srgb,var(--success)_15%,transparent)] disabled:opacity-50">{td(locale, "publishNow", "Publish now")}</button>
+                </span>
+              </div>
+              <p className="text-xs text-muted-2">{td(locale, "inHurryNote", "In a hurry? Publish straight from here — Next only adds an optional quote-template style.")}</p>
               <label className="block text-xs text-muted">
-                Attach media (image / video, up to 16 MB)
+                {td(locale, "attachMedia", "Attach media (image / video, up to 16 MB)")}
                 <input
                   type="file"
                   accept="image/*,video/*"
@@ -1062,29 +1515,29 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
               </label>
               {uploadedUrl ? (
                 <div className="text-xs text-foreground/70">
-                  Attached: <span className="break-all">{uploadedUrl}</span>
+                  {td(locale, "attachedWord", "Attached:")} <span className="break-all">{uploadedUrl}</span>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  {uploadedUrl.match(/\.(png|jpe?g|gif|webp)$/i) ? <img src={mediaPreviewUrl(uploadedUrl)} alt="Uploaded media" className="mt-2 max-h-48 rounded-xl border border-stroke" /> : null}
-                  <button type="button" onClick={() => setUploadedUrl(null)} className="ml-2 underline">Remove</button>
+                  {uploadedUrl.match(/\.(png|jpe?g|gif|webp)$/i) ? <img loading="lazy" decoding="async" src={mediaPreviewUrl(uploadedUrl)} alt={td(locale, "uploadedMedia", "Uploaded media")} className="mt-2 max-h-48 rounded-xl border border-stroke" /> : null}
+                  <button type="button" onClick={() => setUploadedUrl(null)} className="ml-2 underline">{td(locale, "removeWord", "Remove")}</button>
                 </div>
               ) : null}
               <HashtagSuggestions caption={typedText} onChange={setTypedText} agentId={agentId ? Number(agentId) : null} />
-              <p className="text-xs text-muted">Typed posts skip the quality check — they are your words. Safety checks (banned phrases, hashtag spam) still apply.</p>
+              <p className="text-xs text-muted">{td(locale, "typedSkipQuality", "Typed posts skip the quality check — they are your words. Safety checks (banned phrases, hashtag spam) still apply.")}</p>
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "type" && modeStep === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Style — quote template</div>
+              <div className="text-sm text-muted">{td(locale, "styleQuoteTemplate", "Style — quote template")}</div>
               {templateField}
               <p className="text-xs text-muted-2">
                 {scheduledLocal
-                  ? `Schedule time set: ${scheduledLocal} (${timezone}).`
-                  : "No schedule time set — saving creates an unscheduled draft. Add one in Setup if you want to schedule."}
+                  ? td(locale, "scheduleTimeSet", "Schedule time set: {when} ({zone}).", { when: scheduledLocal, zone: timezone })
+                  : td(locale, "noScheduleDraftNote", "No schedule time set — saving creates an unscheduled draft. Add one in Setup if you want to schedule.")}
               </p>
               {typedText ? (
                 <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
-                  <div className="font-medium text-foreground/85">Your text</div>
+                  <div className="font-medium text-foreground/85">{td(locale, "yourText", "Your text")}</div>
                   <p className="mt-1 whitespace-pre-wrap break-words">{typedText}</p>
                 </div>
               ) : null}
@@ -1093,66 +1546,71 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "type" && modeStep === 2 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Review &amp; publish</div>
+              <div className="text-sm text-muted">{td(locale, "stepReviewPublish", "Review & publish")}</div>
               {reviewSummary(typedText)}
               <div className="flex flex-col gap-2 sm:flex-row">
-                <button type="button" onClick={() => void createTyped("draft")} disabled={busy || !typedText.trim()} className="min-h-11 flex-1 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">Save draft</button>
-                <button type="button" onClick={() => void createTyped("schedule")} disabled={busy || !typedText.trim() || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Schedule</button>
-                <button type="button" onClick={() => { if (window.confirm("Publish this post to Facebook now?")) void createTyped("publish"); }} disabled={busy || !typedText.trim()} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
+                <button type="button" onClick={() => void createTyped("draft")} disabled={busy || !typedText.trim()} className="min-h-11 flex-1 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">{td(locale, "saveDraft", "Save draft")}</button>
+                <button type="button" onClick={() => void createTyped("schedule")} disabled={busy || !typedText.trim() || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{td(locale, "scheduleWord", "Schedule")}</button>
+                <button type="button" onClick={() => askPublish("Publish this post to Facebook now?", () => void createTyped("publish"))} disabled={busy || !typedText.trim()} className="min-h-11 flex-1 rounded-xl border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-4 py-2 text-sm text-success hover:bg-[color-mix(in_srgb,var(--success)_15%,transparent)] disabled:opacity-50">{td(locale, "publishNow", "Publish now")}</button>
               </div>
-              <p className="text-xs text-muted">Typed posts skip the quality check — they are your words. Safety checks (banned phrases, hashtag spam) still apply.</p>
+              <p className="text-xs text-muted">{td(locale, "typedSkipQuality", "Typed posts skip the quality check — they are your words. Safety checks (banned phrases, hashtag spam) still apply.")}</p>
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "prompt" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Prompt → draft</div>
+              <div className="text-sm text-muted">{td(locale, "modePrompt", "Prompt → draft")}</div>
               <label className="block text-xs text-muted">
                 Topic / prompt
                 <textarea value={topic} onChange={(e) => setTopic(e.target.value)} rows={4} placeholder="e.g. Why the Moon is drifting away from Earth" className="mt-1 w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
-              <button type="button" onClick={() => void generatePromptDraft()} disabled={busy || !topic.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Generating…" : "Generate draft"}</button>
-              {draft ? <p className="text-xs text-success">Draft ready — continue to review it.</p> : null}
+              <button type="button" onClick={() => void generatePromptDraft()} disabled={busy || !topic.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? td(locale, "generating", "Generating...") : td(locale, "generateDraft", "Generate draft")}</button>
+              {draft ? <p className="text-xs text-success">{td(locale, "draftReadyReview", "Draft ready — continue to review it.")}</p> : null}
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "link" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Link → post</div>
+              <div className="text-sm text-muted">{td(locale, "modeLink", "Link → post")}</div>
               <label className="block text-xs text-muted">
-                Article URL
+                {td(locale, "articleUrl", "Article URL")}
                 <input value={linkUrl} onChange={(e) => setLinkUrl(e.target.value)} placeholder="https://example.com/article" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
-              <button type="button" onClick={() => void generateLinkDraft()} disabled={busy || !linkUrl.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Fetching…" : "Fetch & draft"}</button>
-              {draft ? <p className="text-xs text-success">Draft ready — continue to review it.</p> : null}
+              <button type="button" onClick={() => void generateLinkDraft()} disabled={busy || !linkUrl.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? td(locale, "working", "Working…") : td(locale, "fetchDraft", "Fetch & draft")}</button>
+              {draft ? <p className="text-xs text-success">{td(locale, "draftReadyReview", "Draft ready — continue to review it.")}</p> : null}
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && (mode === "prompt" || mode === "link") && modeStep === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Review draft</div>
+              <div className="text-sm text-muted">{td(locale, "reviewDraft", "Review draft")}</div>
               {judgeBox}
-              <textarea aria-label="Review draft" value={draftText} onChange={(e) => setDraftText(e.target.value)} rows={8} className="w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
+              <textarea aria-label={td(locale, "reviewDraft", "Review draft")} value={draftText} onChange={(e) => setDraftText(e.target.value)} rows={8} className="w-full resize-none rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               <HashtagSuggestions caption={draftText} onChange={setDraftText} agentId={agentId ? Number(agentId) : null} />
               {templateField}
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <button type="button" onClick={() => finishHere(() => void approveDraft(false))} disabled={busy || !draftText.trim()} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{td(locale, "approveSaveDraft", "Approve — save draft")}</button>
+                <button type="button" onClick={() => askPublish("Publish this approved draft now?", () => finishHere(() => void approveDraft(true)))} disabled={busy || !draftText.trim()} className="min-h-11 flex-1 rounded-xl border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-4 py-2 text-sm text-success hover:bg-[color-mix(in_srgb,var(--success)_15%,transparent)] disabled:opacity-50">{td(locale, "approvePublishNow", "Approve — publish now")}</button>
+              </div>
+              <p className="text-xs text-muted-2">Or press Next for the full decide step{scheduledLocal ? ` (schedule time ${scheduledLocal} applies)` : ""}.</p>
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && (mode === "prompt" || mode === "link") && modeStep === 2 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Decide — approve this draft</div>
+              <div className="text-sm text-muted">{td(locale, "decideApproveDraft", "Decide — approve this draft")}</div>
               {reviewSummary(draftText)}
               <div className="flex flex-col gap-2 sm:flex-row">
-                <button type="button" onClick={() => void approveDraft(false)} disabled={busy || !draftText.trim()} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Approve — save draft</button>
-                <button type="button" onClick={() => void approveDraft(false)} disabled={busy || !draftText.trim() || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Approve — schedule</button>
-                <button type="button" onClick={() => { if (window.confirm("Publish this approved draft now?")) void approveDraft(true); }} disabled={busy || !draftText.trim()} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Approve — publish now</button>
+                <button type="button" onClick={() => void approveDraft(false)} disabled={busy || !draftText.trim()} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{td(locale, "approveSaveDraft", "Approve — save draft")}</button>
+                <button type="button" onClick={() => void approveDraft(false)} disabled={busy || !draftText.trim() || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{td(locale, "approveSchedule", "Approve — schedule")}</button>
+                <button type="button" onClick={() => askPublish("Publish this approved draft now?", () => void approveDraft(true))} disabled={busy || !draftText.trim()} className="min-h-11 flex-1 rounded-xl border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-4 py-2 text-sm text-success hover:bg-[color-mix(in_srgb,var(--success)_15%,transparent)] disabled:opacity-50">{td(locale, "approvePublishNow", "Approve — publish now")}</button>
               </div>
             </div>
           ) : null}
 
           {step >= 2 && !showCompletion && mode === "video" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Prompt / link → AI video</div>
+              <div className="text-sm text-muted">{td(locale, "modeVideo", "Prompt / link → AI video")}</div>
               <p className="text-xs text-muted-2">Script → voice → edit (9:16, captions burned in). Needs an LLM key for the script and a running Kokoro TTS service for the voice — without them you get a clear error, never a fake video.</p>
               <label className="block text-xs text-muted">
                 Prompt / topic
@@ -1167,14 +1625,13 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "video" && modeStep === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Video template — pick by looking, not by name</div>
+              <div className="text-sm text-muted">{td(locale, "videoTemplateHeading", "Video template — pick by looking, not by name")}</div>
               <p className="text-xs text-muted">Each template is a visual system — framing, captions, cut rhythm, colour. Pick by looking.</p>
               {videoTemplates.length ? (
-                <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+                <div className="cv-grid mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
                   {videoTemplates.map((t) => (
-                    <button key={t.key} type="button" onClick={() => setVideoTemplate(t.key)} className={`overflow-hidden rounded-xl border text-left ${videoTemplate === t.key ? "border-foreground/60 ring-1 ring-foreground/40" : "border-stroke hover:border-stroke-2"}`}>
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={`/api/backend${t.thumbnail_url}`} alt={`${t.name} — real frame from a test render`} className="aspect-[9/16] w-full object-cover" />
+                    <button key={t.key} type="button" onClick={() => setVideoTemplate(t.key)} className={`ds-lift overflow-hidden rounded-xl border text-left ${videoTemplate === t.key ? "border-foreground/60 ring-1 ring-foreground/40" : "border-stroke hover:border-stroke-2"}`}>
+                      <LazyPreviewImage path={t.thumbnail_url} alt={`${t.name} — real frame from a test render`} className="aspect-[9/16] w-full object-cover" placeholderClassName="aspect-[9/16] w-full" unavailableText="Thumbnail unavailable" />
                       <span className="block px-2 py-1.5 text-xs font-semibold text-foreground/90">{t.name}{t.default ? " · default" : ""}</span>
                       <span className="block px-2 pb-2 text-xs leading-tight text-muted-2">{t.description}</span>
                     </button>
@@ -1204,13 +1661,13 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "video" && modeStep === 2 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Generate &amp; result</div>
+              <div className="text-sm text-muted">{td(locale, "stepGenerateResult", "Generate & result")}</div>
               <BatchLimitsNote kind="video" />
               <p className="text-xs text-muted-2">Prompt: {videoPrompt.trim() || "(from link)"} · Template: {videoTemplate} · Render: {videoRenderStyle === "ai" ? "AI video (hosted engine)" : "Local render"}{videoRenderStyle === "ai" && videoBackground ? " · Background job" : ""}</p>
               {videoRenderStyle === "ai" && videoBackground ? (
                 <button type="button" onClick={() => void enqueueAiVideo()} disabled={busy || (!videoPrompt.trim() && !linkUrl.trim())} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Starting background job…" : "Generate video in background"}</button>
               ) : (
-                <button type="button" onClick={() => void generateVideo()} disabled={busy || (!videoPrompt.trim() && !linkUrl.trim())} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Rendering video… (this takes a while)" : "Generate video"}</button>
+                <button type="button" onClick={() => void generateVideo()} disabled={busy || (!videoPrompt.trim() && !linkUrl.trim())} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? td(locale, "renderingVideo", "Rendering video… (this takes a while)") : td(locale, "generateVideo", "Generate video")}</button>
               )}
               {aiVideoJob ? (
                 <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
@@ -1256,7 +1713,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                     const path = previewJob.video_path || previewJob.result?.video_path || "";
                     const playable = path.startsWith("/media-files/") || path.startsWith("http");
                     return playable ? (
-                      <video src={mediaPreviewUrl(path)} controls className="mt-2 w-full max-w-md rounded-xl border border-stroke" />
+                      <video src={mediaPreviewUrl(path)} controls aria-label="Generated video preview" className="mt-2 w-full max-w-md rounded-xl border border-stroke" />
                     ) : (
                       <div className="mt-1 break-all">Video file: {path || "(path unavailable)"}</div>
                     );
@@ -1278,7 +1735,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "shorts" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Long video → shorts</div>
+              <div className="text-sm text-muted">{td(locale, "modeShorts", "Long video → shorts")}</div>
               <p className="text-xs text-muted-2">Transcribes the video, picks the best moments, and cuts vertical captioned clips for your review — nothing here publishes.</p>
               <label className="flex items-center gap-2 text-xs text-foreground/70">
                 <input type="checkbox" checked={shortsIsUrl} onChange={(e) => setShortsIsUrl(e.target.checked)} />
@@ -1297,9 +1754,9 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "shorts" && modeStep === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Run &amp; clips</div>
+              <div className="text-sm text-muted">{td(locale, "stepRunClips", "Run & clips")}</div>
               <p className="text-xs text-muted-2">Source: <span className="break-all">{shortsSource}</span> ({shortsIsUrl ? "URL" : "server path"})</p>
-              <button type="button" onClick={() => void runShorts()} disabled={busy || !shortsSource.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Starting…" : "Make clips"}</button>
+              <button type="button" onClick={() => void runShorts()} disabled={busy || !shortsSource.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? td(locale, "startingWord", "Starting…") : td(locale, "makeClips", "Make clips")}</button>
               {shortsStatus ? (
                 <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
                   <div>Task state: {shortsStatus.state}</div>
@@ -1309,7 +1766,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                     <div key={c.index} className="mt-2 flex flex-wrap items-center gap-2">
                       <span>Clip {c.index}: {c.path ? <span className="break-all">{c.path}</span> : <span className="text-danger">{c.error || "failed"}</span>}</span>
                       {c.path && !shortsDrafts[c.index] ? (
-                        <button type="button" onClick={() => void shortsClipToDraft(c.index)} disabled={busy} className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-1 text-xs hover:bg-surface-2 disabled:opacity-50">Save as draft post</button>
+                        <button type="button" onClick={() => void shortsClipToDraft(c.index)} disabled={busy} className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-1 text-xs hover:bg-surface-2 disabled:opacity-50">{td(locale, "saveAsDraftPost", "Save as draft post")}</button>
                       ) : null}
                       {shortsDrafts[c.index] ? <span>Draft post #{shortsDrafts[c.index]}</span> : null}
                     </div>
@@ -1321,7 +1778,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "carousel" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Create carousel</div>
+              <div className="text-sm text-muted">{td(locale, "modeCarousel", "Create carousel")}</div>
               <p className="text-xs text-muted-2">
                 Topic + one idea per body slide → a 7-role set (cover, second hook, stake, body per
                 idea, proof, summary, keyword-CTA end). The cover hook is built from the formula
@@ -1329,23 +1786,23 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                 held on failure; tick “my own words” to skip the quality check, like a typed post.
               </p>
               <label className="block text-xs text-muted">
-                Topic
+                {td(locale, "topicWord", "Topic")}
                 <input value={carouselTopic} onChange={(e) => setCarouselTopic(e.target.value)} placeholder="e.g. Weekly meal prep" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="block text-xs text-muted">
-                  Style
+                  {td(locale, "styleWord", "Style")}
                   <select value={carouselStyle} onChange={(e) => { setCarouselStyle(e.target.value); }} className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2">
                     {CAROUSEL_STYLES.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
                   </select>
                 </label>
                 <label className="block text-xs text-muted">
-                  Comment keyword (one word, 2–12 letters/digits)
+                  {td(locale, "commentKeywordLabel", "Comment keyword (one word, 2–12 letters/digits)")}
                   <input value={carouselKeyword} onChange={(e) => setCarouselKeyword(e.target.value.toUpperCase())} placeholder="GUIDE" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 font-mono text-sm text-foreground outline-none focus:border-stroke-2" />
                 </label>
               </div>
               <label className="block text-xs text-muted">
-                Cover-hook formula
+                {td(locale, "coverHookFormula", "Cover-hook formula")}
                 <select value={carouselHook} onChange={(e) => setCarouselHook(e.target.value)} className="mt-1 w-full rounded-xl border border-stroke bg-inset px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2">
                   {HOOK_FORMULAS.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
                 </select>
@@ -1359,7 +1816,36 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "carousel" && modeStep === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Ideas — one per body slide (heading ≤ 8 words, body ≤ 140 chars)</div>
+              <div className="text-sm text-muted">{td(locale, "ideasHeading", "Ideas — one per body slide (heading ≤ 8 words, body ≤ 140 chars)")}</div>
+              <details className="rounded-xl border border-stroke bg-inset p-3">
+                <summary className="min-h-11 cursor-pointer text-sm">{td(locale, "pasteManyIdeas", "Paste many ideas at once")}</summary>
+                <label className="mt-2 block text-xs text-muted">
+                  One idea per line — “Heading | body” (body optional)
+                  <textarea value={pasteIdeas} onChange={(e) => setPasteIdeas(e.target.value)} rows={5}
+                    placeholder={"Start small | One tiny habit beats a big plan\nTrack it | What gets measured gets done"}
+                    className="mt-1 w-full resize-y rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
+                </label>
+                <button type="button" disabled={!pasteIdeas.trim()}
+                  onClick={() => {
+                    const max = CAROUSEL_STYLES.find((st) => st.key === carouselStyle)?.maxIdeas ?? 4;
+                    const parsed = pasteIdeas.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+                      .map((line) => {
+                        const [heading, ...rest] = line.split("|");
+                        return { heading: heading.trim(), body: rest.join("|").trim() };
+                      }).filter((row) => row.heading);
+                    const kept = parsed.slice(0, max);
+                    if (kept.length) {
+                      setCarouselIdeas(kept);
+                      setPasteIdeas("");
+                      setDone(parsed.length > max
+                        ? `Imported the first ${max} ideas (this style's limit) — ${parsed.length - max} extra line(s) were left out.`
+                        : `Imported ${kept.length} idea(s).`);
+                    }
+                  }}
+                  className="mt-2 min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">
+                  {td(locale, "importIdeas", "Import ideas")}
+                </button>
+              </details>
               {carouselIdeas.map((idea, i) => (
                 <div key={i} className="flex gap-2">
                   <input
@@ -1373,10 +1859,18 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                     aria-label={`Idea ${i + 1} body (optional)`}
                     value={idea.body}
                     onChange={(e) => setCarouselIdeas((cur) => cur.map((row, k) => k === i ? { ...row, body: e.target.value } : row))}
-                    placeholder="Body (optional)"
+                    placeholder="Body (optional) — Enter adds another idea"
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter") return;
+                      e.preventDefault();
+                      const max = CAROUSEL_STYLES.find((st) => st.key === carouselStyle)?.maxIdeas ?? 4;
+                      if (carouselIdeas.length < max) {
+                        setCarouselIdeas((cur) => [...cur, { heading: "", body: "" }]);
+                      }
+                    }}
                     className="min-w-0 flex-1 rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2"
                   />
-                  <button type="button" onClick={() => setCarouselIdeas((cur) => cur.filter((_, k) => k !== i))} disabled={carouselIdeas.length <= 1} className="min-h-11 rounded-xl border border-stroke bg-inset px-3 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">Remove</button>
+                  <button type="button" onClick={() => setCarouselIdeas((cur) => cur.filter((_, k) => k !== i))} disabled={carouselIdeas.length <= 1} className="min-h-11 rounded-xl border border-stroke bg-inset px-3 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">{td(locale, "removeWord", "Remove")}</button>
                 </div>
               ))}
               <div className="flex flex-wrap gap-2">
@@ -1386,7 +1880,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                 disabled={busy || !carouselTopic.trim()}
                 className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50"
               >
-                {busy ? "AI writing…" : "AI write all slides"}
+                {busy ? td(locale, "working", "Working…") : td(locale, "aiWriteAllSlides", "AI write all slides")}
               </button>
               <button
                 type="button"
@@ -1394,7 +1888,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                 disabled={carouselIdeas.length >= (CAROUSEL_STYLES.find((s) => s.key === carouselStyle)?.maxIdeas ?? 4)}
                 className="min-h-11 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50"
               >
-                Add idea
+                {td(locale, "addIdea", "Add idea")}
               </button>
               </div>
               {editSlides.length >= 2 ? <p className="text-xs text-success">AI slides ready ({editSlides.length}) — continue to Draft &amp; review to edit them.</p> : null}
@@ -1403,14 +1897,29 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "carousel" && modeStep === 2 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Draft, edit &amp; review</div>
+              <div className="text-sm text-muted">{td(locale, "stepDraftReview", "Draft & review")}</div>
               <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={() => void draftCarousel()} disabled={busy || !carouselTopic.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Working…" : "Draft slides from ideas"}</button>
-                <button type="button" onClick={() => void aiWriteAllSlides()} disabled={busy || !carouselTopic.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">AI write all slides</button>
+                <button type="button" onClick={() => void draftCarousel()} disabled={busy || !carouselTopic.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? td(locale, "working", "Working…") : td(locale, "draftSlidesIdeas", "Draft slides from ideas")}</button>
+                <button type="button" onClick={() => void aiWriteAllSlides()} disabled={busy || !carouselTopic.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{td(locale, "aiWriteAllSlides", "AI write all slides")}</button>
                 {editSlides.length >= 2 ? (
-                  <button type="button" onClick={() => void onSaveCarouselDraft()} disabled={busy} className="min-h-11 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">
+                  <button type="button" onClick={() => void onSaveCarouselDraft()} disabled={busy} className="min-h-11 rounded-xl border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-4 py-2 text-sm text-success hover:bg-[color-mix(in_srgb,var(--success)_15%,transparent)] disabled:opacity-50">
                     {carouselDirty ? "Save draft (unsaved edits)" : draftPostIds.length ? "Draft saved ✓ — save again" : "Save draft"}
                   </button>
+                ) : null}
+                {editSlides.length >= 2 ? (
+                  <>
+                    <button type="button" disabled={busy || !scheduledLocal}
+                      title={scheduledLocal ? td(locale, "scheduleForTitle", "Schedule for {when}", { when: scheduledLocal }) : td(locale, "setScheduleFirst", "Set a schedule time in Setup first")}
+                      onClick={() => finishHere(() => void publishCarousel(false))}
+                      className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">
+                      {td(locale, "scheduleCarousel", "Schedule carousel")}
+                    </button>
+                    <button type="button" disabled={busy}
+                      onClick={() => askPublish("Publish this carousel now?", () => finishHere(() => void publishCarousel(true)))}
+                      className="min-h-11 rounded-xl border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-4 py-2 text-sm text-success hover:bg-[color-mix(in_srgb,var(--success)_15%,transparent)] disabled:opacity-50">
+                      Publish now
+                    </button>
+                  </>
                 ) : null}
               </div>
               {carouselJudgeBox}
@@ -1425,13 +1934,16 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                           <span className="ml-auto flex flex-wrap gap-1">
                             <button type="button" aria-label={`Move slide ${i + 1} up`} disabled={busy || i === 0} onClick={() => { setEditSlides((cur) => { const n = [...cur]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; return n; }); setCarouselDirty(true); }} className="min-h-11 min-w-11 rounded-lg border border-stroke bg-inset-2 px-2 text-sm disabled:opacity-50">↑</button>
                             <button type="button" aria-label={`Move slide ${i + 1} down`} disabled={busy || i === editSlides.length - 1} onClick={() => { setEditSlides((cur) => { const n = [...cur]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; return n; }); setCarouselDirty(true); }} className="min-h-11 min-w-11 rounded-lg border border-stroke bg-inset-2 px-2 text-sm disabled:opacity-50">↓</button>
-                            <button type="button" disabled={busy} onClick={() => void aiRewriteSlide(i)} className="min-h-11 rounded-lg border border-stroke bg-inset-2 px-3 text-xs disabled:opacity-50">AI rewrite</button>
-                            <button type="button" disabled={busy || editSlides.length <= 2} onClick={() => { setEditSlides((cur) => cur.filter((_, k) => k !== i)); setCarouselDirty(true); }} className="min-h-11 rounded-lg border border-stroke bg-inset-2 px-3 text-xs disabled:opacity-50">Remove</button>
+                            <button type="button" disabled={busy} onClick={() => void aiRewriteSlide(i)} className="min-h-11 rounded-lg border border-stroke bg-inset-2 px-3 text-xs disabled:opacity-50">{td(locale, "aiRewrite", "AI rewrite")}</button>
+                            <button type="button" disabled={busy || editSlides.length >= 10} aria-label={`Duplicate slide ${i + 1}`}
+                              onClick={() => { setEditSlides((cur) => [...cur.slice(0, i + 1), { ...cur[i] }, ...cur.slice(i + 1)]); setCarouselDirty(true); }}
+                              className="min-h-11 rounded-lg border border-stroke bg-inset-2 px-3 text-xs disabled:opacity-50">{td(locale, "duplicateWord", "Duplicate")}</button>
+                            <button type="button" disabled={busy || editSlides.length <= 2} onClick={() => { setEditSlides((cur) => cur.filter((_, k) => k !== i)); setCarouselDirty(true); }} className="min-h-11 rounded-lg border border-stroke bg-inset-2 px-3 text-xs disabled:opacity-50">{td(locale, "removeWord", "Remove")}</button>
                           </span>
                         </div>
                         {sl.media_url && !carouselDirty ? (
                           // eslint-disable-next-line @next/next/no-img-element
-                          <img src={mediaPreviewUrl(sl.media_url)} alt={`${sl.role} slide preview`} className="mt-2 w-full max-w-xs rounded-xl border border-stroke" />
+                          <img loading="lazy" decoding="async" src={mediaPreviewUrl(sl.media_url)} alt={`${sl.role} slide preview`} className="mt-2 w-full max-w-xs rounded-xl border border-stroke" />
                         ) : null}
                         <label className="mt-2 block text-xs text-muted">
                           Heading
@@ -1444,12 +1956,12 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                       </div>
                     ))}
                   </div>
-                  <button type="button" disabled={busy || editSlides.length >= 10} onClick={() => { setEditSlides((cur) => [...cur, { role: "body", heading: "", body: "" }]); setCarouselDirty(true); }} className="min-h-11 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">Add slide</button>
+                  <button type="button" disabled={busy || editSlides.length >= 10} onClick={() => { setEditSlides((cur) => [...cur, { role: "body", heading: "", body: "" }]); setCarouselDirty(true); }} className="min-h-11 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">{td(locale, "addSlide", "Add slide")}</button>
                   <label className="block text-xs text-muted">
                     Caption / intro (posted with the carousel)
                     <textarea value={editCaption} rows={4} onChange={(e) => { setEditCaption(e.target.value); setCarouselDirty(true); }} className="mt-1 w-full resize-y rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
                   </label>
-                  <button type="button" disabled={busy} onClick={() => void aiRewriteIntro()} className="min-h-11 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">AI rewrite intro</button>
+                  <button type="button" disabled={busy} onClick={() => void aiRewriteIntro()} className="min-h-11 rounded-xl border border-stroke bg-inset px-4 py-2 text-sm hover:bg-inset-2 disabled:opacity-50">{td(locale, "aiRewriteIntro", "AI rewrite intro")}</button>
                   <HashtagSuggestions
                     caption={editCaption}
                     onChange={(next) => { setEditCaption(next); setCarouselDirty(true); }}
@@ -1468,7 +1980,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "carousel" && modeStep === 3 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Publish</div>
+              <div className="text-sm text-muted">{td(locale, "stepPublish", "Publish")}</div>
               <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
                 <div className="font-medium text-foreground/85">Summary</div>
                 <p className="mt-1">Topic: {carouselTopic}</p>
@@ -1480,8 +1992,8 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
       <p>Story: {effectiveStoryShare ? "also share to Story" : "feed only"}</p>
               </div>
               <div className="flex flex-col gap-2 sm:flex-row">
-                <button type="button" onClick={() => void publishCarousel(false)} disabled={busy || editSlides.length < 2 || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Schedule carousel</button>
-                <button type="button" onClick={() => { if (window.confirm("Publish this carousel now?")) void publishCarousel(true); }} disabled={busy || editSlides.length < 2} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
+                <button type="button" onClick={() => void publishCarousel(false)} disabled={busy || editSlides.length < 2 || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{td(locale, "scheduleCarousel", "Schedule carousel")}</button>
+                <button type="button" onClick={() => askPublish("Publish this carousel now?", () => void publishCarousel(true))} disabled={busy || editSlides.length < 2} className="min-h-11 flex-1 rounded-xl border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-4 py-2 text-sm text-success hover:bg-[color-mix(in_srgb,var(--success)_15%,transparent)] disabled:opacity-50">{td(locale, "publishNow", "Publish now")}</button>
               </div>
               {carousel && !carousel.publishable ? <p className="text-xs text-warning">Held by the quality check — fix the topic or ideas and draft again. Nothing was posted.</p> : null}
             </div>
@@ -1489,7 +2001,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "screenshot" && modeStep === 0 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Screenshot repost</div>
+              <div className="text-sm text-muted">{td(locale, "modeScreenshot", "Screenshot repost")}</div>
               <p className="text-xs text-muted-2">
                 Snapshot a public post, add your own caption (1–2 sentences — the caption is
                 quality-checked with the credit line), and post it as an image/story. Max about 1
@@ -1498,7 +2010,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                 are rejected with a clear error, and nothing is captured.
               </p>
               <label className="block text-xs text-muted">
-                Public post URL
+                {td(locale, "publicPostUrl", "Public post URL")}
                 <input value={shotUrl} onChange={(e) => setShotUrl(e.target.value)} placeholder="https://www.instagram.com/p/…" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
               </label>
               <label className="block text-xs text-muted">
@@ -1514,8 +2026,8 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "screenshot" && modeStep === 1 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Capture &amp; review</div>
-              <button type="button" onClick={() => void captureRepost()} disabled={busy || !shotUrl.trim() || !shotCaption.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? "Capturing…" : "Capture draft"}</button>
+              <div className="text-sm text-muted">{td(locale, "stepCaptureReview", "Capture & review")}</div>
+              <button type="button" onClick={() => void captureRepost()} disabled={busy || !shotUrl.trim() || !shotCaption.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{busy ? td(locale, "capturingWord", "Capturing…") : td(locale, "captureDraft", "Capture draft")}</button>
               {repost ? (
                 <>
                   <div className="space-y-2">
@@ -1524,7 +2036,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                       post timestamp must be visible in the image.
                     </p>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={mediaPreviewUrl(repost.preview_url)} alt="Captured post screenshot" className="w-full max-w-md rounded-xl border border-stroke" />
+                    <img loading="lazy" decoding="async" src={mediaPreviewUrl(repost.preview_url)} alt="Captured post screenshot" className="w-full max-w-md rounded-xl border border-stroke" />
                     <p className="break-all text-xs text-muted-2">Source: {repost.source_url}</p>
                     <p className="text-xs text-foreground/70">Caption: {repost.caption}</p>
                     <p className="text-xs text-foreground/70">Credit line: {repost.credit_line}</p>
@@ -1537,7 +2049,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "screenshot" && modeStep === 2 ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Publish</div>
+              <div className="text-sm text-muted">{td(locale, "stepPublish", "Publish")}</div>
               {repost ? (
                 <div className="rounded-xl border border-stroke bg-inset p-3 text-xs text-foreground/70">
                   <div className="font-medium text-foreground/85">Summary</div>
@@ -1550,8 +2062,8 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                 </div>
               ) : null}
               <div className="flex flex-col gap-2 sm:flex-row">
-                <button type="button" onClick={() => void publishRepost(false)} disabled={busy || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Schedule repost</button>
-                <button type="button" onClick={() => { if (window.confirm("Publish this screenshot repost now?")) void publishRepost(true); }} disabled={busy} className="min-h-11 flex-1 rounded-xl border border-emerald-300/20 bg-emerald-300/10 px-4 py-2 text-sm text-success hover:bg-emerald-300/15 disabled:opacity-50">Publish now</button>
+                <button type="button" onClick={() => void publishRepost(false)} disabled={busy || !scheduledLocal} className="min-h-11 flex-1 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{td(locale, "scheduleRepost", "Schedule repost")}</button>
+                <button type="button" onClick={() => askPublish("Publish this screenshot repost now?", () => void publishRepost(true))} disabled={busy} className="min-h-11 flex-1 rounded-xl border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-4 py-2 text-sm text-success hover:bg-[color-mix(in_srgb,var(--success)_15%,transparent)] disabled:opacity-50">{td(locale, "publishNow", "Publish now")}</button>
               </div>
               <p className="text-xs text-muted">Publishing uses the exact screenshot you previewed — it is not captured again.</p>
             </div>
@@ -1559,13 +2071,13 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
 
           {step >= 2 && !showCompletion && mode === "keywords" ? (
             <div className="space-y-3">
-              <div className="text-sm text-muted">Comment keywords — {selectedAgent?.name || "no agent selected"}</div>
+              <div className="text-sm text-muted">{td(locale, "keywordsHeading", "Comment keywords — {agent}", { agent: selectedAgent?.name || td(locale, "noAgentSelected", "no agent selected") })}</div>
               <p className="text-xs text-muted-2">
                 When someone comments a keyword on a post, the agent replies in public and
                 DMs the guide. Keywords are live for every post unless scoped to one post id.
               </p>
               {keywordLive ? (
-                <div className={`rounded-xl border p-3 text-sm ${keywordLive.ready_to_reply ? "border-amber-300/20 bg-amber-300/10 text-warning" : "border-stroke bg-inset text-foreground/70"}`}>
+                <div className={`rounded-xl border p-3 text-sm ${keywordLive.ready_to_reply ? "border-[color-mix(in_srgb,var(--warning)_40%,transparent)] bg-[color-mix(in_srgb,var(--warning)_8%,transparent)] text-warning" : "border-stroke bg-inset text-foreground/70"}`}>
                   <div className="font-medium">
                     {keywordLive.ready_to_reply
                       ? "Not yet sending — no live DM sender is wired in this build, so no reply goes out automatically."
@@ -1589,7 +2101,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                           onClick={() => { setEditingKw(k); setEditReply(k.reply_text); setEditDm(k.dm_text); setEditAction(k.action); setEditActive(k.active); }}
                           className="underline"
                         >
-                          Edit
+                          {td(locale, "editWord", "Edit")}
                         </button>
                         <button type="button" onClick={() => void toggleKeyword(k)} disabled={busy} className="underline disabled:opacity-50">
                           {k.active ? "Pause" : "Activate"}
@@ -1615,12 +2127,12 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                           </label>
                           <label className="flex items-end gap-2 pb-2">
                             <input type="checkbox" checked={editActive} onChange={(e) => setEditActive(e.target.checked)} />
-                            Active
+                            {td(locale, "activeWord", "Active")}
                           </label>
                         </div>
                         <div className="flex gap-2">
-                          <button type="button" onClick={() => void saveKeywordEdit()} disabled={busy} className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-1.5 text-sm hover:bg-surface-2 disabled:opacity-50">Save</button>
-                          <button type="button" onClick={() => setEditingKw(null)} className="min-h-11 rounded-xl border border-stroke bg-inset px-3 py-1.5 text-sm hover:bg-inset-2">Cancel</button>
+                          <button type="button" onClick={() => void saveKeywordEdit()} disabled={busy} className="min-h-11 rounded-xl border border-stroke bg-surface px-3 py-1.5 text-sm hover:bg-surface-2 disabled:opacity-50">{td(locale, "saveWord", "Save")}</button>
+                          <button type="button" onClick={() => setEditingKw(null)} className="min-h-11 rounded-xl border border-stroke bg-inset px-3 py-1.5 text-sm hover:bg-inset-2">{td(locale, "cancelWord", "Cancel")}</button>
                         </div>
                       </div>
                     ) : null}
@@ -1651,7 +2163,7 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
                   Scope to one post (optional post id — blank means every post)
                   <input value={kwPostId} onChange={(e) => setKwPostId(e.target.value)} placeholder="e.g. 42" inputMode="numeric" className="mt-1 w-full rounded-xl border border-stroke bg-inset-2 px-3 py-2 text-sm text-foreground outline-none focus:border-stroke-2" />
                 </label>
-                <button type="button" onClick={() => void addKeyword()} disabled={busy || !kwKeyword.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">Add keyword</button>
+                <button type="button" onClick={() => void addKeyword()} disabled={busy || !kwKeyword.trim()} className="min-h-11 rounded-xl border border-stroke bg-surface px-4 py-2 text-sm hover:bg-surface-2 disabled:opacity-50">{td(locale, "addKeyword", "Add keyword")}</button>
               </div>
             </div>
           ) : null}
@@ -1662,10 +2174,11 @@ export function ManualStudio({ agents, pages, accountZone, onCreated }: Props) {
             <WizardNav
               onBack={prevStep}
               onNext={nextStep}
-              nextLabel={step === 0 ? "Choose what to make" : "Next"}
+              nextLabel={step === 0 ? td(locale, "chooseWhatToMake", "Choose what to make") : td(locale, "wizNext", "Next")}
               nextDisabled={nextDisabled}
               nextHidden={nextHidden}
               backHidden={step === 0}
+              backLabel={td(locale, "wizBack", "Back")}
               busy={busy}
             />
           </div>

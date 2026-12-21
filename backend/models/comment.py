@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    DateTime, Float, ForeignKey, Index, Integer, String, Text, text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.models.base import Base
@@ -14,6 +16,28 @@ class Comment(Base):
         Index("idx_comments_reply_status_replied", "reply_status", "replied_at"),
         Index("idx_comments_post_reply_status", "post_id", "reply_status"),
         Index("idx_comments_like_count", "like_count"),
+        # Wave 44: top-comments orders by (like_count desc, id desc).
+        Index("idx_comments_like_id", "like_count", "id"),
+        # Wave 94: one row per platform comment per post. post_id is
+        # the scope: it transitively pins page + account + tenant, so
+        # two tenants who connected the same Page (each with their
+        # own Post row for the same platform post) keep separate
+        # comment rows, while concurrent polls of the same post can
+        # no longer insert duplicates. Mirrored best-effort in
+        # backend/db/migrate.py UNIQUE_INDEXES (legacy duplicates
+        # skip the index with a warning instead of bricking boot).
+        Index("uq_comments_post_comment_id", "post_id", "comment_id",
+              unique=True),
+        # Wave 109: single-pin is the stated contract (pin route
+        # unpins the rest, pin_top_n is pinned to 1) but nothing
+        # enforced it — two concurrent pins could both land. One
+        # pinned comment per post, enforced by the DB. Mirrored
+        # best-effort in backend/db/migrate.py UNIQUE_INDEXES
+        # (legacy multi-pin rows skip the index with a warning
+        # instead of bricking boot).
+        Index("uq_comments_one_pinned_per_post", "post_id", unique=True,
+              postgresql_where=text("pinned"),
+              sqlite_where=text("pinned")),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)

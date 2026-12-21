@@ -7,7 +7,7 @@ export const CONTACT_EMAIL = "workwithlensepic@gmail.com";
 export const EFFECTIVE_DATE = "December 19, 2026";
 
 const linkClass =
-  "text-success underline decoration-emerald-300/40 underline-offset-4 hover:text-success";
+  "text-success underline decoration-[color-mix(in_srgb,var(--success)_40%,transparent)] underline-offset-4 hover:text-success";
 
 export function LegalLink({ href, children }: { href: string; children: ReactNode }) {
   const external = href.startsWith("http") || href.startsWith("mailto:");
@@ -64,7 +64,9 @@ export function LegalPage({
   children: ReactNode;
 }) {
   return (
-    <main className="bg-atmosphere min-h-screen px-4 py-10 text-foreground sm:px-6 sm:py-14">
+    <>
+      <a className="skip-link" href="#main-content">Skip to content</a>
+    <main id="main-content" tabIndex={-1} className="bg-atmosphere min-h-screen px-4 py-10 text-foreground sm:px-6 sm:py-14">
       <div className="mx-auto w-full max-w-3xl min-w-0">
         <header className="mb-8 space-y-3">
           <p className="text-sm font-medium tracking-wide text-success">{APP_NAME}</p>
@@ -94,5 +96,6 @@ export function LegalPage({
         </footer>
       </div>
     </main>
+    </>
   );
 }

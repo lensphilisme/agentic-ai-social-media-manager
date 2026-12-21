@@ -32,34 +32,47 @@ _PATTERNS: list[tuple[str, str, str, re.Pattern]] = [
     ("mistake_warning", "Mistake / warning",
      "Stop making this mistake with [your topic] — do [the fix] instead.",
      re.compile(r"\b(stop|never|mistake|wrong|avoid|don'?t (do|make|buy|use)|"
-                r"warning|ruin|killing your)\b", re.I)),
+                r"warning|ruin|killing your|deja de|nunca|error|evita|"
+                r"no hagas|sispann|janm|erè|evite|pa fè)\b", re.I)),
     ("number_list", "Number list",
      "[Number] [things/lessons] about [your topic] I wish I knew sooner:",
-     re.compile(r"^\s*(\d+|three|five|seven|ten)\b|\b\d+\s+(things|ways|"
-                r"tips|reasons|mistakes|lessons|rules|signs)\b|\b(tips|guide|advice)\b", re.I)),
+     re.compile(r"^\s*(\d+|three|five|seven|ten|tres|cinco|siete|diez|"
+                r"twa|senk|sèt|dis)\b|\b\d+\s+(things|ways|"
+                r"tips|reasons|mistakes|lessons|rules|signs|cosas|maneras|"
+                r"consejos|razones|errores|lecciones|reglas|bagay|fason|"
+                r"konsèy|rezon|leson|règ)\b|"
+                r"\b(tips|guide|advice|guía|consejos|gid|konsèy)\b", re.I)),
     ("how_to", "How-to promise",
      "How to [get the result] with [your topic] — even if [the obstacle].",
-     re.compile(r"\bhow (to|i|we|you)\b", re.I)),
+     re.compile(r"\b(how (to|i|we|you)|cómo|cómo hacer|kijan|kijan pou)\b", re.I)),
     ("challenge", "Challenge / streak",
      "Day [1] of [your challenge] — here's what happened:",
-     re.compile(r"\bday\s+\d+\b|\bfor\s+\d+\s+days\b|challenge", re.I)),
+     re.compile(r"\b(day\s+\d+|for\s+\d+\s+days|challenge|día\s+\d+|"
+                r"durante\s+\d+\s+días|reto|jou\s+\d+|pandan\s+\d+\s+jou|defi)\b", re.I)),
     ("before_after", "Before / after",
      "Before: [the starting point]. After [the change]: [the result].",
-     re.compile(r"\bbefore\b.*\bafter\b|\btransformation\b|\bglow.?up\b", re.I)),
+     re.compile(r"\bbefore\b.*\bafter\b|\bantes\b.*\bdespués\b|"
+                r"\banvan\b.*\bapre\b|\b(transformation|transformación|"
+                r"transfòmasyon)\b|\bglow.?up\b", re.I)),
     ("curiosity_gap", "Curiosity gap",
      "Nobody talks about this side of [your topic] — watch till the end.",
      re.compile(r"\b(nobody|no one|secret|hidden|truth about|what happens|"
-                r"you won'?t believe|wait for it|the real reason)\b", re.I)),
+                r"you won'?t believe|wait for it|the real reason|nadie|"
+                r"secreto|oculto|la verdad|qué pasa|no vas a creer|"
+                r"pèsonn|sekrè|kache|verite|kisa k ap pase|"
+                r"ou p ap kwè)\b", re.I)),
     ("question", "Direct question",
      "What would you do if [the situation in your topic]?",
-     re.compile(r"\?\s*$|^\s*(what|why|how|when|who|would you|have you|"
-                r"did you|can you)\b", re.I)),
+     re.compile(r"\?\s*$|^\s*[¿¡]?\s*(what|why|how|when|who|would you|have you|"
+                r"did you|can you|qué|por qué|cómo|cuándo|quién|"
+                r"kisa|poukisa|kijan|kilè|ki moun|èske)\b", re.I)),
     ("comparison", "Comparison / versus",
      "[Option A] vs [Option B] — the difference nobody shows you:",
-     re.compile(r"\bvs\.?\b|\bversus\b|\bbetter than\b|\bcompared to\b", re.I)),
+     re.compile(r"\bvs\.?\b|\b(versus|better than|compared to|"
+                r"mejor que|comparado con|pi bon pase|konpare ak)\b", re.I)),
     ("personal_story", "Personal story",
      "I [did the thing] — and [the unexpected result] changed everything.",
-     re.compile(r"\b(i|i'm|i've|we|my)\b", re.I)),
+     re.compile(r"\b(i|i'm|i've|we|my|yo|nosotros|mi|mwen|nou|pa m)\b", re.I)),
     ("bold_claim", "Bold claim",
      "[Your topic] is [the bold claim] — here's the proof:",
      re.compile(r"\b(is|are|was|will|best|everyone should|#1)\b", re.I)),

@@ -16,6 +16,7 @@ Safety contract (Wave 3B):
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -36,6 +37,28 @@ DEFAULT_RULES: dict = {
 }
 
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+def fold_text(text: str) -> str:
+    """NFKC + casefold + accent-strip for keyword matching (Wave 93).
+
+    Commenters type GUIDE with accents, fullwidth letters or emoji
+    attached; plain .lower()/upper() substring matching missed those
+    and also fired inside unrelated words ("priceless", "freedom")."""
+    decomposed = unicodedata.normalize(
+        "NFKD", unicodedata.normalize("NFKC", text or ""))
+    return "".join(ch for ch in decomposed
+                   if not unicodedata.combining(ch)).casefold()
+
+
+def keyword_in_text(keyword: str, text: str) -> bool:
+    """Whole-word/phrase keyword match on folded text. Emoji and
+    punctuation count as boundaries; letters/digits do not."""
+    needle = fold_text(keyword).strip()
+    if not needle:
+        return False
+    return re.search(rf"(?<!\w){re.escape(needle)}(?!\w)",
+                     fold_text(text)) is not None
 
 
 def normalize_rules(raw) -> dict:
@@ -112,6 +135,52 @@ def rules_for_agent(agent) -> dict:
         return dict(DEFAULT_RULES)
 
 
+def rules_warnings(agent, rules: dict) -> list[str]:
+    """Plain-language dead-rule / won't-send warnings for the rules editor.
+
+    Pure and display-only: every condition named here is already enforced
+    by evaluate_auto_reply; surfacing it at save time stops the classic
+    "I turned it on and nothing happened" (and its opposite, believing
+    spam/criticism can be auto-replied because the checkbox exists).
+    """
+    warnings: list[str] = []
+    if rules.get("enabled") and not getattr(agent, "auto_reply_enabled", False):
+        warnings.append(
+            "Rules are on but this agent's auto-reply switch is off — "
+            "nothing will auto-send until both are on.")
+    if rules.get("enabled") and getattr(agent, "status", "active") != "active":
+        warnings.append("This agent is not active — auto-replies will not send.")
+    never = [c for c in rules.get("categories", []) if c in NEVER_AUTO]
+    if never:
+        warnings.append(
+            ", ".join(sorted(never)) + " comments are never auto-replied, "
+            "even when ticked — they always wait for your review.")
+    if not rules.get("categories"):
+        warnings.append("No categories are ticked — no comment can auto-reply.")
+    overlap = sorted(set(rules.get("keywords", []))
+                     & set(rules.get("exclude_keywords", [])))
+    if overlap:
+        warnings.append(
+            "Keyword(s) " + ", ".join(overlap) + " are in both lists — "
+            "the exclude list wins, so they can never auto-reply.")
+    quiet = rules.get("quiet_hours")
+    if quiet and quiet.get("start") == quiet.get("end"):
+        warnings.append(
+            "Quiet hours start and end at the same time, which means "
+            "never quiet — pick different times to pause auto-replies.")
+    cap = rules.get("max_per_hour")
+    agent_cap = getattr(agent, "max_replies_per_hour", None)
+    if cap is not None and isinstance(agent_cap, int) and cap > agent_cap:
+        warnings.append(
+            f"Rule cap {cap}/hour is above this agent's {agent_cap}/hour "
+            "limit — the agent limit is the one that applies.")
+    if float(rules.get("min_confidence", 0)) >= 0.99:
+        warnings.append(
+            "Minimum confidence is 99% or higher — almost no comment "
+            "will qualify; 70% is the usual starting point.")
+    return warnings
+
+
 def in_quiet_hours(rules: dict, now: datetime | None = None) -> bool:
     quiet = rules.get("quiet_hours")
     if not quiet:
@@ -140,7 +209,8 @@ class AutoReplyDecision:
     judge: dict = field(default_factory=dict)
 
 
-def judge_reply(text: str, *, guardrails: dict | None = None) -> dict:
+def judge_reply(text: str, *, guardrails: dict | None = None,
+                language: str | None = None, agent=None, page=None) -> dict:
     """Self-judge for a reply draft. Returns {passed, score, reasons}.
 
     Uses the deterministic post judge's hard-fail checks that make sense
@@ -162,7 +232,11 @@ def judge_reply(text: str, *, guardrails: dict | None = None) -> dict:
     guardrail_error = validate_post(text=body, guardrails=guardrails or {})
     if guardrail_error:
         reasons.append(str(guardrail_error))
-    judged = score_draft(body, guardrails=guardrails or {})
+    from backend.content_engine.language import resolve_expected_language
+
+    judged = score_draft(
+        body, guardrails=guardrails or {},
+        language=resolve_expected_language(language, agent, page))
     checks = judged.get("checks") or {}
     if not checks.get("no_placeholders", True):
         reasons.append("Reply contains a placeholder")
@@ -170,6 +244,10 @@ def judge_reply(text: str, *, guardrails: dict | None = None) -> dict:
         reasons.append("Reply has multiple AI-tell phrases: " + ", ".join(checks.get("ai_tells") or []))
     if not checks.get("hashtag_count_ok", True):
         reasons.append("Reply has too many hashtags")
+    lang_check = checks.get("language_match") or {}
+    if lang_check and not lang_check.get("passed", True):
+        reasons.extend(lang_check.get("reasons") or
+                       ["Reply is in the wrong language"])
     score = max(0, 100 - 34 * len(reasons))
     return {"passed": not reasons, "score": score, "reasons": reasons}
 
@@ -198,15 +276,19 @@ def evaluate_auto_reply(agent, comment, reply_text: str, *,
     if confidence < rules["min_confidence"]:
         return block(f"classification confidence {confidence:.2f} is below the "
                      f"{rules['min_confidence']:.2f} threshold")
-    content = (getattr(comment, "content", "") or "").lower()
-    if rules["keywords"] and not any(k in content for k in rules["keywords"]):
+    content = getattr(comment, "content", "") or ""
+    if rules["keywords"] and not any(
+            keyword_in_text(k, content) for k in rules["keywords"]):
         return block("comment matches none of the rule keywords")
-    hit = next((k for k in rules["exclude_keywords"] if k in content), None)
+    hit = next((k for k in rules["exclude_keywords"]
+                if keyword_in_text(k, content)), None)
     if hit:
         return block(f"comment contains excluded keyword '{hit}'")
     if in_quiet_hours(rules, now):
         return block("quiet hours are in effect")
-    judge = judge_reply(reply_text, guardrails=getattr(agent, "guardrails", None) or {})
+    judge = judge_reply(reply_text,
+                        guardrails=getattr(agent, "guardrails", None) or {},
+                        agent=agent)
     if not judge["passed"]:
         return block("self-judge blocked the reply: " + "; ".join(judge["reasons"]), judge)
     return AutoReplyDecision(True, "auto-reply rules, confidence and self-judge passed",

@@ -2,7 +2,29 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+# Wave 18 bounds: stored/legacy configs must never make slot maths
+# unbounded (posts_per_day=100000 looped, horizon=10**9 overflowed,
+# a bad timezone name crashed the scheduler tick).
+MAX_POSTS_PER_DAY = 48  # matches backend.validation schedule policy
+MAX_HORIZON_HOURS = 24 * 31
+
+
+def _clamp_posts_per_day(value) -> int:
+    if isinstance(value, bool):
+        return 1
+    try:
+        return max(1, min(int(value or 1), MAX_POSTS_PER_DAY))
+    except (TypeError, ValueError, OverflowError):
+        return 1
+
+
+def _zone(name: str | None):
+    try:
+        return ZoneInfo(name or "UTC")
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        return timezone.utc
 
 
 @dataclass(frozen=True)
@@ -56,20 +78,23 @@ def compute_next_slots(
     """
     if now_utc.tzinfo is None:
         now_utc = now_utc.replace(tzinfo=timezone.utc)
+    try:
+        horizon_hours = max(0, min(int(horizon_hours), MAX_HORIZON_HOURS))
+    except (TypeError, ValueError, OverflowError):
+        horizon_hours = 36
 
-    tz = ZoneInfo(cfg.timezone or "UTC")
+    tz = _zone(cfg.timezone)
     now_local = now_utc.astimezone(tz)
 
     # Determine local times-of-day.
     local_times: list[time] = []
     if cfg.type == "custom" and cfg.times:
-        for s in cfg.times:
-            t = _parse_hhmm(s)
-            if t:
+        for s in list(cfg.times)[:MAX_POSTS_PER_DAY]:
+            t = _parse_hhmm(s) if isinstance(s, str) else None
+            if t and t not in local_times:
                 local_times.append(t)
-    else:
-        posts_per_day = int(cfg.posts_per_day or 0) or 1
-        local_times = _default_times(posts_per_day)
+    if not local_times:
+        local_times = _default_times(_clamp_posts_per_day(cfg.posts_per_day))
 
     # Sort local times for day iteration.
     local_times = sorted(local_times, key=lambda x: (x.hour, x.minute))
@@ -120,7 +145,7 @@ def resolve_auto_slots(cfg: ScheduleConfig, *, db, user_id: int, page_id: int,
     """
     from backend.analytics.queries import BEST_TIME_MIN_PER_SLOT, best_time_to_post
 
-    posts_per_day = max(1, int(cfg.posts_per_day or 1))
+    posts_per_day = _clamp_posts_per_day(cfg.posts_per_day)
     default_cfg = ScheduleConfig(type="frequency", timezone=cfg.timezone,
                                  posts_per_day=posts_per_day)
     defaults = compute_next_slots(default_cfg, now_utc=now_utc,

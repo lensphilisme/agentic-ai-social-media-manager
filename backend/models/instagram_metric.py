@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.models.base import Base
@@ -19,6 +19,11 @@ class InstagramMetric(Base):
     """
 
     __tablename__ = "instagram_metrics"
+    # Wave 44: latest-snapshot-per-post window (weekly report).
+    __table_args__ = (
+        Index("idx_instagram_metrics_post_timestamp",
+              "post_id", "timestamp", "id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     post_id: Mapped[int] = mapped_column(ForeignKey("posts.id"), index=True, nullable=False)

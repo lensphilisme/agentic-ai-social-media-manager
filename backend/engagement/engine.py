@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import anyio
 from datetime import timedelta
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.db.session import SessionLocal
@@ -37,10 +38,20 @@ def _pin_top_comment(*, db: Session, post: Post) -> int:
     top = comments[0]
     if top.pinned:
         return 0
+    # Wave 109: lock the post row (same serialisation as the pin
+    # route) before unpin+pin so a concurrent manual pin cannot
+    # both land; the partial unique index is the backstop and
+    # losing that race just means this tick pins nothing. Locked
+    # only on the write path so a no-op tick holds nothing.
+    db.query(Post.id).filter(Post.id == post.id).with_for_update().first()
     # Unpin others for this post
     db.query(Comment).filter(Comment.post_id == post.id).filter(Comment.pinned.is_(True)).update({"pinned": False})
     top.pinned = True
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        return 0
     return 1
 
 

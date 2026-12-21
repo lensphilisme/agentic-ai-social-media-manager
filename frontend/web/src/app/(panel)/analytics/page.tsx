@@ -4,10 +4,28 @@ import { SectionTabs } from "@/components/SectionTabs";
 import { TopBar } from "@/components/TopBar";
 import { EmptyState } from "@/components/EmptyState";
 import { apiGetJson } from "@/lib/server-api";
+import { asArr, bool, cleanRows, idNum, isRec, num, numOrNull, str } from "@/lib/api-shape";
+import Link from "next/link";
 import { formatWhen, DEFAULT_TIMEZONE } from "@/lib/display-time";
-import { ABTestsClient, type ABTest } from "./ABTestsClient";
+import type { ABTest } from "./ABTestsClient";
 import { AnalyticsFilters } from "./AnalyticsFilters";
-import { WeeklyReport } from "@/components/WeeklyReport";
+import { TemplatePerfTable, TopPostsTable } from "./AnalyticsTables";
+import dynamic from "next/dynamic";
+import { ListSkeleton } from "@/components/Skeleton";
+
+// Wave 21: weekly-report and A/B panels are tab content; load lazily.
+const PanelLoading = () => <ListSkeleton label="Loading panel…" rows={2} />;
+const WeeklyReport = dynamic(
+  () => import("@/components/WeeklyReport").then((m) => m.WeeklyReport),
+  { loading: PanelLoading },
+);
+const ABTestsClient = dynamic(
+  () => import("./ABTestsClient").then((m) => m.ABTestsClient),
+  { loading: PanelLoading },
+);
+
+/** Wave 13A per-route tab/history title. */
+export const metadata = { title: "Analytics · Agentic Panel" };
 
 type AnalyticsSearch = {
   tab?: string; agent_id?: string; page_id?: string;
@@ -17,12 +35,29 @@ type AnalyticsSearch = {
 export default async function AnalyticsPage({ searchParams }: { searchParams: Promise<AnalyticsSearch> }) {
   const userId = Number(process.env.NEXT_PUBLIC_DEMO_USER_ID || 1);
   const params = await searchParams;
-  const dateOk = (v?: string) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : "");
+  // Wave 64: a date must be a real calendar date (2026-02-30 used to
+  // pass the format check and silently shift the range), and a
+  // reversed / >366-day range is dropped whole — the client form
+  // already refuses to submit those, so only a hand-edited or stale
+  // link can carry them.
+  const dateOk = (v?: string) => {
+    if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return "";
+    const [y, m, d] = v.split("-").map(Number);
+    const probe = new Date(Date.UTC(y, m - 1, d));
+    return probe.getUTCFullYear() === y && probe.getUTCMonth() === m - 1
+      && probe.getUTCDate() === d ? v : "";
+  };
   const idOk = (v?: string) => (v && /^\d+$/.test(v) ? v : "");
   const filters = {
     agent_id: idOk(params.agent_id), page_id: idOk(params.page_id),
     date_from: dateOk(params.date_from), date_to: dateOk(params.date_to),
   };
+  if (filters.date_from && filters.date_to
+      && (filters.date_from > filters.date_to
+        || (Date.parse(filters.date_to) - Date.parse(filters.date_from)) / 86400000 > 366)) {
+    filters.date_from = "";
+    filters.date_to = "";
+  }
   const selectedPostId = idOk(params.post_id);
   const activeTab = ["overview", "weekly", "engagement", "top-posts", "best-time", "learning"].includes(params.tab || "")
     ? (params.tab as string) : "overview";
@@ -133,57 +168,330 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
 
   // MVP: follower growth uses the first page for the user (same as dashboard overview).
   const results = await Promise.allSettled([
-    apiGetJson<Overview>(`/dashboard/overview?user_id=${userId}&days=${rangeDays}`),
-    apiGetJson<EngagementSeries>(withQs("/analytics/engagement-rate", "limit=60")),
-    apiGetJson<TopPosts>(withQs("/analytics/top-posts", "limit=25")),
-    apiGetJson<BestTypes>(withQs("/analytics/best-content-type", `days=${rangeDays}`)),
-    apiGetJson<ABPerformance>(filters.agent_id ? `/ab/performance?agent_id=${filters.agent_id}` : "/ab/performance"),
-    apiGetJson<ABTests>(filters.agent_id ? `/ab/tests?agent_id=${filters.agent_id}` : "/ab/tests"),
+    apiGetJson<unknown>(`/dashboard/overview?user_id=${userId}&days=${rangeDays}`),
+    apiGetJson<unknown>(withQs("/analytics/engagement-rate", "limit=60")),
+    apiGetJson<unknown>(withQs("/analytics/top-posts", "limit=25")),
+    apiGetJson<unknown>(withQs("/analytics/best-content-type", `days=${rangeDays}`)),
+    apiGetJson<unknown>(filters.agent_id ? `/ab/performance?agent_id=${filters.agent_id}` : "/ab/performance"),
+    apiGetJson<unknown>(filters.agent_id ? `/ab/tests?agent_id=${filters.agent_id}` : "/ab/tests"),
     apiGetJson<PacingData>("/pacing"),
-    apiGetJson<AgentOption[]>(`/agents?user_id=${userId}`),
-    apiGetJson<PageOption[]>(`/pages?user_id=${userId}`),
-    apiGetJson<BestTime>(withQs("/analytics/best-time")),
-    apiGetJson<TemplatePerf>(withQs("/analytics/template-performance")),
+    apiGetJson<unknown>(`/agents?user_id=${userId}&summary=true`),
+    apiGetJson<unknown>(`/pages?user_id=${userId}`),
+    apiGetJson<unknown>(withQs("/analytics/best-time")),
+    apiGetJson<unknown>(withQs("/analytics/template-performance")),
     selectedPostId
-      ? apiGetJson<PostInsights>(`/analytics/posts/${selectedPostId}/insights`)
+      ? apiGetJson<unknown>(`/analytics/posts/${selectedPostId}/insights`)
       : Promise.reject(new Error("no post selected")),
     filters.page_id
-      ? apiGetJson<Overview>(`/analytics/follower-growth?page_id=${filters.page_id}&days=${rangeDays}`)
+      ? apiGetJson<unknown>(`/analytics/follower-growth?page_id=${filters.page_id}&days=${rangeDays}`)
       : Promise.reject(new Error("no page selected")),
   ]);
+  // Wave 66: shape guards for every feed. A feed in the wrong shape
+  // counts as failed (honest section error); bad rows inside a good
+  // feed are dropped and counted in the banner below. Nothing here
+  // may crash the page (`buckets.map` on a string, `avg.toFixed` on
+  // a string, `templates.join` on a string, …).
+  const drops: number[] = [];
+  const cnt = (v: unknown) => Math.max(0, num(v, 0));
+  const optStr = (v: unknown, max = 500) => (typeof v === "string" ? v.slice(0, max) : null);
+  const cleanOverview = (raw: unknown): Overview | null => {
+    if (!isRec(raw) || !Array.isArray(raw.follower_growth)) return null;
+    const growth = cleanRows(raw.follower_growth, (row) => {
+      const day = str(row.day, "", 40);
+      return day ? { day, fan_count: cnt(row.fan_count) } : null;
+    }, (r) => r.day);
+    const series = cleanRows(raw.followers_series ?? [], (row) => {
+      const day = str(row.day, "", 40);
+      return day ? { day, followers_count: cnt(row.followers_count) } : null;
+    }, (r) => r.day);
+    drops.push(growth.dropped, series.dropped);
+    return {
+      timezone: str(raw.timezone, "", 80) || undefined,
+      follower_growth: growth.rows,
+      followers_series: series.rows,
+    };
+  };
+  const cleanPostRow = (row: Record<string, unknown>) => {
+    const postId = idNum(row.post_id);
+    if (postId === null) return null;
+    return {
+      post_id: postId,
+      platform_post_id: optStr(row.platform_post_id, 200),
+      published_time: optStr(row.published_time, 80),
+      content_type: str(row.content_type, "post", 80) || "post",
+      engagement_points: num(row.engagement_points, 0),
+      engagement_rate: num(row.engagement_rate, 0),
+      impressions: cnt(row.impressions),
+      measured: typeof row.measured === "boolean" ? row.measured : undefined,
+      likes: cnt(row.likes), comments: cnt(row.comments), shares: cnt(row.shares),
+    };
+  };
+  const value = (i: number) => results[i].status === "fulfilled"
+    ? (results[i] as PromiseFulfilledResult<unknown>).value : null;
+
+  const overview = cleanOverview(value(0));
+  const engagementClean = isRec(value(1)) && Array.isArray((value(1) as Record<string, unknown>).series)
+    ? cleanRows((value(1) as Record<string, unknown>).series, cleanPostRow, (r) => r.post_id) : null;
+  if (engagementClean) drops.push(engagementClean.dropped);
+  const engagement: EngagementSeries = { series: engagementClean?.rows ?? [] };
+  const topClean = isRec(value(2)) && Array.isArray((value(2) as Record<string, unknown>).posts)
+    ? cleanRows((value(2) as Record<string, unknown>).posts, (row) => {
+        const base = cleanPostRow(row);
+        return base ? {
+          ...base,
+          snippet: str(row.snippet, "", 1000) || undefined,
+          template_key: optStr(row.template_key, 120),
+          measured_at: optStr(row.measured_at, 80),
+          stale: bool(row.stale),
+          freshness_label: str(row.freshness_label, "", 200) || undefined,
+        } : null;
+      }, (r) => r.post_id) : null;
+  if (topClean) drops.push(topClean.dropped);
+  const topPosts: TopPosts = { posts: topClean?.rows ?? [] };
+  const bestClean = isRec(value(3)) && Array.isArray((value(3) as Record<string, unknown>).buckets)
+    ? cleanRows((value(3) as Record<string, unknown>).buckets, (row) => {
+        const type = str(row.content_type, "", 80);
+        return type ? {
+          content_type: type,
+          avg_engagement_points: numOrNull(row.avg_engagement_points),
+          posts: cnt(row.posts),
+          posts_measured: cnt(row.posts_measured),
+        } : null;
+      }, (r) => r.content_type) : null;
+  if (bestClean) drops.push(bestClean.dropped);
+  const bestTypes: BestTypes = { buckets: bestClean?.rows ?? [] };
+
+  const abRaw = value(4);
+  const abTemplates = isRec(abRaw) ? cleanRows(abRaw.templates, (row) => {
+    const key = str(row.template_key, "", 120);
+    return key ? {
+      template_key: key, kind: str(row.kind, "", 80), posts: cnt(row.posts),
+      unique_posts: cnt(row.unique_posts),
+      mean_engagement_rate: num(row.mean_engagement_rate, 0),
+      status: str(row.status, "", 60),
+    } : null;
+  }, (r) => r.template_key) : { rows: [], dropped: 0 };
+  const abNiches = isRec(abRaw) ? cleanRows(abRaw.niches, (row) => {
+    const niche = str(row.niche, "", 120);
+    return niche ? {
+      niche, posts: cnt(row.posts), tests: cnt(row.tests),
+      templates: asArr(row.templates)
+        .filter((t): t is string => typeof t === "string").map((t) => t.slice(0, 120)).slice(0, 50),
+    } : null;
+  }, (r) => r.niche) : { rows: [], dropped: 0 };
+  drops.push(abTemplates.dropped, abNiches.dropped);
+  const abPerformance: ABPerformance = { templates: abTemplates.rows, niches: abNiches.rows };
+
+  const cleanVariant = (v: unknown) => isRec(v) ? {
+    template_key: str(v.template_key, "", 120),
+    samples: cnt(v.samples), samples_needed: cnt(v.samples_needed),
+    mean_engagement_rate: numOrNull(v.mean_engagement_rate),
+    mean_engagement_points: numOrNull(v.mean_engagement_points),
+    total_impressions: cnt(v.total_impressions),
+  } : undefined;
+  const abTestsClean = isRec(value(5)) ? cleanRows((value(5) as Record<string, unknown>).tests, (row) => {
+    const id = idNum(row.id);
+    if (id === null) return null;
+    const variants = isRec(row.variants)
+      ? { a: cleanVariant(row.variants.a), b: cleanVariant(row.variants.b) } : null;
+    return {
+      id, agent_id: idNum(row.agent_id),
+      niche: str(row.niche, "", 200), topic: optStr(row.topic, 500),
+      kind: str(row.kind, "", 80), kind_label: str(row.kind_label, "", 120) || undefined,
+      template_a: str(row.template_a, "", 120), template_b: str(row.template_b, "", 120),
+      status: str(row.status, "", 60), winner: optStr(row.winner, 120),
+      winner_margin_pct: numOrNull(row.winner_margin_pct),
+      samples_a: cnt(row.samples_a), samples_b: cnt(row.samples_b),
+      explanation: str(row.explanation, "", 2000) || undefined,
+      can_decide: bool(row.can_decide),
+      variants: variants?.a && variants?.b ? { a: variants.a, b: variants.b } : undefined,
+    } as ABTest;
+  }, (r) => r.id) : { rows: [] as ABTest[], dropped: 0 };
+  drops.push(abTestsClean.dropped);
+  const abTests: ABTests = { tests: abTestsClean.rows };
+  const pacingData = value(6);
+
+  const agentOptionsOk = Array.isArray(value(7));
+  const agentClean = cleanRows<AgentOption>(value(7), (row) => {
+    const id = idNum(row.id);
+    const name = str(row.name, "", 200);
+    return id === null || !name ? null : { id, name, niche: str(row.niche, "", 120) || undefined };
+  }, (a) => a.id);
+  const pageOptionsOk = Array.isArray(value(8));
+  const pageClean = cleanRows<PageOption>(value(8), (row) => {
+    const id = idNum(row.id);
+    return id === null ? null : {
+      id, page_name: optStr(row.page_name, 200), platform: str(row.platform, "", 60),
+    };
+  }, (pg) => pg.id);
+  drops.push(agentClean.dropped, pageClean.dropped);
+  const agentOptions = agentClean.rows;
+  const pageOptions = pageClean.rows;
+
+  const bestTimeRaw = value(9);
+  const bestTime: BestTime | null = isRec(bestTimeRaw)
+      && Array.isArray(bestTimeRaw.suggestions)
+      && Array.isArray(bestTimeRaw.by_weekday) && Array.isArray(bestTimeRaw.by_hour)
+    ? (() => {
+        const suggestions = cleanRows(bestTimeRaw.suggestions, (row) => {
+          const label = str(row.weekday_label, "", 40);
+          const hour = num(row.hour, NaN);
+          return label && Number.isFinite(hour) ? {
+            weekday_label: label, hour: Math.min(23, Math.max(0, Math.round(hour))),
+            posts: cnt(row.posts),
+            avg_engagement_points: numOrNull(row.avg_engagement_points),
+            avg_engagement_rate: numOrNull(row.avg_engagement_rate),
+            vs_overall_pct: numOrNull(row.vs_overall_pct),
+          } : null;
+        }, (r) => `${r.weekday_label}-${r.hour}`);
+        const byWeekday = cleanRows(bestTimeRaw.by_weekday, (row) => {
+          const label = str(row.label, "", 40);
+          return label ? { label, posts: cnt(row.posts), avg_engagement_points: numOrNull(row.avg_engagement_points) } : null;
+        }, (r) => r.label);
+        const byHour = cleanRows(bestTimeRaw.by_hour, (row) => {
+          const hour = num(row.hour, NaN);
+          return Number.isFinite(hour) ? {
+            hour: Math.min(23, Math.max(0, Math.round(hour))),
+            posts: cnt(row.posts), avg_engagement_points: numOrNull(row.avg_engagement_points),
+          } : null;
+        }, (r) => r.hour);
+        drops.push(suggestions.dropped, byWeekday.dropped, byHour.dropped);
+        return {
+          sufficient: bool(bestTimeRaw.sufficient),
+          reason: optStr(bestTimeRaw.reason, 1000),
+          timezone: str(bestTimeRaw.timezone, DEFAULT_TIMEZONE, 80) || DEFAULT_TIMEZONE,
+          posts_analyzed: cnt(bestTimeRaw.posts_analyzed),
+          min_posts_needed: cnt(bestTimeRaw.min_posts_needed),
+          suggestions: suggestions.rows, by_weekday: byWeekday.rows, by_hour: byHour.rows,
+        };
+      })()
+    : null;
+
+  const templateClean = isRec(value(10)) ? cleanRows((value(10) as Record<string, unknown>).templates, (row) => {
+    const key = str(row.template_key, "", 120);
+    return key ? {
+      template_key: key, posts: cnt(row.posts), agents: cnt(row.agents),
+      avg_engagement_points: numOrNull(row.avg_engagement_points),
+      avg_engagement_rate: numOrNull(row.avg_engagement_rate),
+      total_impressions: cnt(row.total_impressions),
+    } : null;
+  }, (r) => r.template_key) : { rows: [], dropped: 0 };
+  drops.push(templateClean.dropped);
+  const templatePerf: TemplatePerf = { templates: templateClean.rows };
+
+  const insightsRaw = value(11);
+  const postInsights: PostInsights | null = selectedPostId && isRec(insightsRaw) && isRec(insightsRaw.post)
+      && idNum(insightsRaw.post.post_id) !== null
+    ? (() => {
+        const post = insightsRaw.post as Record<string, unknown>;
+        const history = cleanRows(insightsRaw.history, (row) => ({
+          timestamp: optStr(row.timestamp, 80),
+          likes: cnt(row.likes), comments: cnt(row.comments), shares: cnt(row.shares),
+          impressions: cnt(row.impressions),
+          engagement_points: num(row.engagement_points, 0),
+          engagement_rate: num(row.engagement_rate, 0),
+        }), (_r, i) => i);
+        const avg = isRec(insightsRaw.agent_average) ? insightsRaw.agent_average : {};
+        const vs = isRec(insightsRaw.vs_agent_average) ? insightsRaw.vs_agent_average : {};
+        const tp = isRec(insightsRaw.template_performance) ? insightsRaw.template_performance : null;
+        return {
+          post: {
+            post_id: idNum(post.post_id) as number,
+            snippet: str(post.snippet, "", 1000) || undefined,
+            content_type: str(post.content_type, "post", 80) || "post",
+            template_key: optStr(post.template_key, 120),
+            published_time: optStr(post.published_time, 80),
+            agent_name: optStr(post.agent_name, 200),
+            page_name: optStr(post.page_name, 200),
+            measured: bool(post.measured),
+            measured_at: optStr(post.measured_at, 80),
+            stale: bool(post.stale),
+            freshness_label: str(post.freshness_label, "", 200) || undefined,
+            likes: cnt(post.likes), comments: cnt(post.comments), shares: cnt(post.shares),
+            impressions: cnt(post.impressions),
+            engagement_points: num(post.engagement_points, 0),
+            engagement_rate: num(post.engagement_rate, 0),
+          },
+          history: history.rows,
+          agent_average: {
+            posts: cnt(avg.posts),
+            avg_engagement_points: numOrNull(avg.avg_engagement_points),
+            avg_engagement_rate: numOrNull(avg.avg_engagement_rate),
+            avg_impressions: numOrNull(avg.avg_impressions),
+          },
+          vs_agent_average: {
+            engagement_points_delta_pct: numOrNull(vs.engagement_points_delta_pct),
+            engagement_rate_delta_pct: numOrNull(vs.engagement_rate_delta_pct),
+            impressions_delta_pct: numOrNull(vs.impressions_delta_pct),
+          },
+          template_performance: tp && str(tp.template_key, "", 120) ? {
+            template_key: str(tp.template_key, "", 120),
+            posts: cnt(tp.posts),
+            avg_engagement_points: numOrNull(tp.avg_engagement_points),
+            rank_by_points: numOrNull(tp.rank_by_points),
+          } : null,
+        };
+      })()
+    : null;
+  const pageFollowers = filters.page_id ? cleanOverview(value(12)) : null;
+  const dropped = drops.reduce((a, b) => a + b, 0);
+
   // Learning-loop fetches (indices 4-6) fail soft: /pacing may not be
   // live yet and A/B data is empty until real metrics arrive, so only
-  // the core analytics feeds count toward the alert banner.
-  const failed = results.slice(0, 4).some((result) => result.status === "rejected");
-  const overviewFailed = results[0].status === "rejected";
-  const engagementFailed = results[1].status === "rejected";
-  const topPostsFailed = results[2].status === "rejected";
-  const bestTypesFailed = results[3].status === "rejected";
+  // the core analytics feeds count toward the alert banner. A core
+  // feed that arrived in the wrong shape counts as failed too.
+  const failed = results.slice(0, 4).some((result) => result.status === "rejected")
+    || !overview || !engagementClean || !topClean || !bestClean;
+  const overviewFailed = results[0].status === "rejected" || !overview;
+  const engagementFailed = results[1].status === "rejected" || !engagementClean;
+  const topPostsFailed = results[2].status === "rejected" || !topClean;
+  const bestTypesFailed = results[3].status === "rejected" || !bestClean;
   const sectionError = (what: string) => (
-    <div role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-4 text-sm text-danger">
+    <div role="alert" className="rounded-xl border border-[color-mix(in_srgb,var(--danger)_38%,transparent)] bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] p-4 text-sm text-danger">
       {what} could not be loaded. This is a loading problem, not missing data — refresh in a moment.
     </div>
   );
-  const overview = results[0].status === "fulfilled" ? results[0].value : null;
-  const engagement = results[1].status === "fulfilled" ? results[1].value : { series: [] };
-  const topPosts = results[2].status === "fulfilled" ? results[2].value : { posts: [] };
-  const bestTypes = results[3].status === "fulfilled" ? results[3].value : { buckets: [] };
-  const abPerformance =
-    results[4].status === "fulfilled" ? results[4].value : { templates: [], niches: [] };
-  const abTests = results[5].status === "fulfilled" ? results[5].value : { tests: [] };
-  const pacingData = results[6].status === "fulfilled" ? results[6].value : null;
-  const agentOptions = results[7].status === "fulfilled" ? results[7].value : [];
-  const pageOptions = results[8].status === "fulfilled" ? results[8].value : [];
-  const bestTime = results[9].status === "fulfilled" ? results[9].value : null;
-  const bestTimeFailed = results[9].status === "rejected";
-  const templatePerf = results[10].status === "fulfilled" ? results[10].value : { templates: [] };
-  const postInsights = selectedPostId && results[11].status === "fulfilled" ? results[11].value : null;
-  const postInsightsFailed = Boolean(selectedPostId) && results[11].status === "rejected";
-  const pageFollowers = filters.page_id && results[12].status === "fulfilled" ? results[12].value : null;
+  const bestTimeFailed = results[9].status === "rejected" || !bestTime;
+  const postInsightsFailed = Boolean(selectedPostId)
+    && (results[11].status === "rejected" || !postInsights);
+
+  // Wave 64: filter params that fell back server-side must not stay
+  // in the URL — a copied link would perpetuate a deleted agent /
+  // page / impossible date, and the filter bar would disagree with
+  // the address bar. The client scrubs these via replaceState on
+  // mount (no extra Back step). Agent/page ids are only judged when
+  // their option list actually loaded: a failed options fetch must
+  // never scrub a valid id.
+  const invalidParams: string[] = [];
+  if (params.agent_id !== undefined
+      && (filters.agent_id !== params.agent_id
+        || (results[7].status === "fulfilled" && agentOptionsOk
+          && !agentOptions.some((a) => String(a.id) === filters.agent_id)))) {
+    invalidParams.push("agent_id");
+    filters.agent_id = "";
+  }
+  if (params.page_id !== undefined
+      && (filters.page_id !== params.page_id
+        || (results[8].status === "fulfilled" && pageOptionsOk
+          && !pageOptions.some((pg) => String(pg.id) === filters.page_id)))) {
+    invalidParams.push("page_id");
+    filters.page_id = "";
+  }
+  if (params.date_from !== undefined && (!params.date_from || filters.date_from !== params.date_from)) {
+    invalidParams.push("date_from");
+  }
+  if (params.date_to !== undefined && (!params.date_to || filters.date_to !== params.date_to)) {
+    invalidParams.push("date_to");
+  }
+  if (params.post_id !== undefined && (!params.post_id || selectedPostId !== params.post_id)) {
+    invalidParams.push("post_id");
+  }
+  const urlFiltersPresent = ["agent_id", "page_id", "date_from", "date_to"]
+    .some((key) => params[key as keyof AnalyticsSearch] !== undefined);
   const hourLabel = (hour: number) =>
     hour === 0 ? "12 AM" : hour < 12 ? `${hour} AM` : hour === 12 ? "12 PM" : `${hour - 12} PM`;
   const deltaLabel = (value: number | null) =>
-    value == null ? "no comparison yet" : `${value >= 0 ? "+" : ""}${value.toFixed(0)}% vs agent average`;
+    value == null || !Number.isFinite(value) ? "no comparison yet" : `${value >= 0 ? "+" : ""}${value.toFixed(0)}% vs agent average`;
 
   const followerSource = pageFollowers ?? overview;
   const followerSeries =
@@ -214,15 +522,18 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
   // one group per niche (or per top-level key) so the card renders as
   // collapsed groups instead of one long row per key; every key/value
   // stays visible once its group is expanded.
-  const fmtPacingValue = (v: unknown): string =>
-    typeof v === "object" ? JSON.stringify(v) : String(v);
+  const fmtPacingValue = (v: unknown): string => {
+    try {
+      return (typeof v === "object" ? JSON.stringify(v) ?? "—" : String(v)).slice(0, 500);
+    } catch { return "—"; }
+  };
   const pacingGroups = (data: unknown): PacingGroup[] => {
     if (data == null) return [];
     if (Array.isArray(data)) {
       return data.map((item, i) => {
         if (item != null && typeof item === "object") {
           const rec = item as Record<string, unknown>;
-          const label = String(rec.niche ?? rec.agent_id ?? rec.id ?? `Entry ${i + 1}`);
+          const label = str(rec.niche ?? rec.agent_id ?? rec.id, `Entry ${i + 1}`, 200) || `Entry ${i + 1}`;
           const entries = Object.entries(rec)
             .filter(([k]) => !["niche", "agent_id", "id"].includes(k))
             .map(([key, v]) => ({ key, value: fmtPacingValue(v) }));
@@ -259,14 +570,21 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
   return (
     <div className="space-y-7">
       <TopBar title="Analytics" />
-      {failed ? <div role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-4 text-sm text-danger">Some numbers could not be loaded. Refresh in a moment — your data is not lost.</div> : null}
+      {failed ? <div role="alert" className="rounded-xl border border-[color-mix(in_srgb,var(--danger)_38%,transparent)] bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] p-4 text-sm text-danger">Some numbers could not be loaded. Refresh in a moment — your data is not lost. <Link className="underline" href={`/analytics?tab=${activeTab}`}>Try again</Link></div> : null}
+      {dropped > 0 ? (
+        <p role="alert" className="panel text-sm text-warning">
+          {dropped} record{dropped === 1 ? "" : "s"} could not be shown because{" "}
+          {dropped === 1 ? "its" : "their"} data was incomplete. The rest are shown below.{" "}
+          <Link className="underline" href={`/analytics?tab=${activeTab}`}>Try again</Link>
+        </p>
+      ) : null}
 
       {/* One section at a time: the page used to stack Overview / Engagement /
           Top posts / Learning loop into one long scroll behind a sticky anchor
           nav. Tabs keep each dashboard section one focused screen; the
           server-side fetches above are untouched and every section is passed
           in as tab content. */}
-      <AnalyticsFilters filters={filters} activeTab={activeTab} agentOptions={agentOptions} pageOptions={pageOptions} />
+      <AnalyticsFilters filters={filters} activeTab={activeTab} agentOptions={agentOptions} pageOptions={pageOptions} invalidParams={invalidParams} urlFiltersPresent={urlFiltersPresent} />
 
       <SectionTabs
         defaultTab={activeTab}
@@ -298,7 +616,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
               </div>
             ))}
             {bestTypesFailed ? sectionError("Best content type") : (bestTypes?.buckets || []).length === 0 ? (
-              <EmptyState compact icon="chart" title="No data yet" message="Publish a few posts, then refresh the numbers from the Dashboard." ctaHref="/dashboard" ctaLabel="Go to Dashboard" />
+              <EmptyState compact icon="chart" title="No data yet" message="Publish a few posts first — numbers appear here once real metrics arrive." ctaHref="/studio?tab=ai" ctaLabel="Create your first post" />
             ) : null}
           </div>
         </div>
@@ -430,61 +748,13 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
         <div className="border-b border-stroke px-5 py-4 text-sm text-foreground/70">
           Top performing posts — tap “View insights” on any post for its full history.
         </div>
-        <div className="overflow-x-auto">
-          <table className="min-w-[980px] w-full text-left text-sm">
-            <thead className="text-xs text-muted-2">
-              <tr>
-                <th className="px-5 py-3 font-medium">Post</th>
-                <th className="px-5 py-3 font-medium">Type</th>
-                <th className="px-5 py-3 font-medium">Engagement</th>
-                <th className="px-5 py-3 font-medium">Published</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-stroke">
-              {(topPosts?.posts || []).slice(0, 25).map((p) => (
-                <tr key={p.post_id} className="text-foreground/80">
-                  <td data-label="Post" className="px-5 py-4">
-                    <div className="font-medium text-foreground">Post {p.post_id}</div>
-                    {p.snippet ? <div className="mt-1 break-words text-xs text-muted">“{p.snippet}”</div> : null}
-                    <div className="mt-1 font-mono text-xs text-muted-2">
-                      {p.platform_post_id || "-"}
-                    </div>
-                    <a href={postHref(p.post_id)} className="action mt-2"
-                      aria-label={`View insights for post ${p.post_id}`}>View insights</a>
-                  </td>
-                  <td data-label="Type" className="px-5 py-4 text-xs text-muted">
-                    {p.content_type}
-                    {p.template_key ? <span className="mt-1 block break-words font-mono">{p.template_key}</span> : null}
-                  </td>
-                  <td data-label="Engagement" className="px-5 py-4 text-xs text-muted">
-                    {p.measured === false ? (
-                      <span>Not measured yet</span>
-                    ) : (
-                      <>
-                        {p.engagement_points} points · {p.impressions ? `${(Number(p.engagement_rate || 0) * 100).toFixed(2)}% of viewers reacted` : "no view count"}
-                        {p.stale && p.measured_at ? (
-                          <span className="mt-1 block">Last checked {formatWhen(p.measured_at, accountTimezone)} — refresh for current numbers</span>
-                        ) : null}
-                      </>
-                    )}
-                  </td>
-                  <td data-label="Published" className="px-5 py-4 text-xs text-muted">
-                    {p.published_time ? formatWhen(p.published_time, accountTimezone) : "-"}
-                  </td>
-                </tr>
-              ))}
-              {(topPosts?.posts || []).length === 0 ? (
-                <tr>
-                  <td colSpan={4} className="px-5 py-6">
-                    {topPostsFailed ? sectionError("Top posts") : (
-                      <EmptyState compact icon="chart" title="No post analytics yet" message="Publish a few posts, then refresh the numbers from the Dashboard." ctaHref="/dashboard" ctaLabel="Go to Dashboard" />
-                    )}
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
+        <TopPostsTable
+          posts={(topPosts?.posts || []).slice(0, 25).map((p) => ({ ...p, href: postHref(p.post_id) }))}
+          zone={accountTimezone}
+          empty={topPostsFailed ? sectionError("Top posts") : (
+            <EmptyState compact icon="chart" title="No post analytics yet" message="Publish a few posts first — measured posts will be listed here." ctaHref="/studio?tab=ai" ctaLabel="Create your first post" />
+          )}
+        />
         </div>
       </section>
 
@@ -506,7 +776,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
           {bestTime && !bestTime.sufficient ? (
             <div className="mt-4">
               <EmptyState compact icon="chart" title="Not enough data yet"
-                message={bestTime.reason || "Publish more posts and refresh analytics, then check back."} />
+                message={bestTime.reason || "Publish more posts and refresh analytics, then check back."} ctaHref="/studio?tab=ai" ctaLabel="Create a post" />
             </div>
           ) : null}
           {bestTime?.sufficient ? (
@@ -578,37 +848,10 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
             <div className="border-b border-stroke px-5 py-4 text-sm text-foreground/70">
               How each template is doing
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="text-xs text-muted-2">
-                  <tr>
-                    <th className="px-5 py-3 font-medium">Template</th>
-                    <th className="px-5 py-3 font-medium">Kind</th>
-                    <th className="px-5 py-3 font-medium">Posts</th>
-                    <th className="px-5 py-3 font-medium">Mean engagement</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-stroke">
-                  {(abPerformance?.templates || []).map((t) => (
-                    <tr key={`${t.kind}:${t.template_key}`} className="text-foreground/80">
-                      <td data-label="Template" className="px-5 py-4 font-mono text-xs text-foreground">{t.template_key}</td>
-                      <td data-label="Kind" className="px-5 py-4 text-xs text-muted">{t.kind}</td>
-                      <td data-label="Posts" className="px-5 py-4 text-xs text-muted">{t.posts}</td>
-                      <td data-label="Mean engagement" className="px-5 py-4 text-xs text-muted">
-                        {(Number(t.mean_engagement_rate || 0) * 100).toFixed(2)}%
-                      </td>
-                    </tr>
-                  ))}
-                  {(abPerformance?.templates || []).length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="px-5 py-6">
-                        <EmptyState compact icon="chart" title="No measured data yet" message="Publish posts and refresh analytics — results appear here once real metrics arrive." />
-                      </td>
-                    </tr>
-                  ) : null}
-                </tbody>
-              </table>
-            </div>
+            <TemplatePerfTable
+              templates={abPerformance?.templates || []}
+              empty={<EmptyState compact icon="chart" title="No measured data yet" message="Publish posts and refresh analytics — results appear here once real metrics arrive." ctaHref="/studio?tab=ai" ctaLabel="Create a post" />}
+            />
           </div>
 
           <div className="rounded-2xl border border-stroke bg-surface">
@@ -650,7 +893,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
           {(templatePerf.templates || []).length === 0 ? (
             <div className="p-5">
               <EmptyState compact icon="chart" title="No template data yet"
-                message="Publish posts that use a template and refresh analytics — measured templates appear here." />
+                message="Publish posts that use a template and refresh analytics — measured templates appear here." ctaHref="/templates" ctaLabel="Pick templates" />
             </div>
           ) : (
             <ul className="divide-y divide-stroke px-5 text-sm">
