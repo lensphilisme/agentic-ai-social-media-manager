@@ -1,12 +1,81 @@
 import Link from "next/link";
-import {AgentControls} from "@/components/AgentControls";
-import {AgentWorkflow} from "@/components/AgentWorkflow";
-import {TopBar} from "@/components/TopBar";
-import {EmptyState} from "@/components/EmptyState";
-import {apiGetJson} from "@/lib/server-api";
-import type {ManagedAgent} from "@/lib/agent-types";
-type Page={id:number;page_name?:string;page_id:string};
-export default async function AgentsPage(){
-const[agents,pages]=await Promise.all([apiGetJson<ManagedAgent[]>("/agents?user_id=1"),apiGetJson<Page[]>("/pages?user_id=1")]);const names=new Map(pages.map(p=>[p.id,p.page_name||p.page_id]));
-return <div className="space-y-7"><TopBar title="Agents Manager" right={pages.length?<Link className="action action-primary" href="/agents/new">Create agent</Link>:<span className="flex flex-col items-end gap-1"><span aria-disabled="true" title="Connect a Facebook Page first" className="action action-primary cursor-not-allowed opacity-50">Create agent</span><span className="text-xs text-muted">Connect a Page first — <Link href="/pages/connect" className="underline">connect now</Link></span></span>}/><p className="text-sm text-muted">An agent runs one connected Page. (An influencer is different: a persona with a niche that can feed several Pages.) New agents begin paused. Review the connected Page, publishing mode, schedule and account generation limits before starting.</p><AgentWorkflow/><div className="grid gap-4 xl:grid-cols-2">{agents.map(a=><article className="panel space-y-4" key={a.id}><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h2 className="break-words text-lg font-semibold">{a.name}</h2><p className="mt-1 text-sm text-muted">{names.get(a.page_id)||"Page #"+a.page_id}</p></div><span className="status-pill capitalize">{a.status}</span></div><p className="break-words text-sm text-foreground/70">{a.description||a.personality}</p><dl className="grid grid-cols-2 gap-3 text-sm"><div><dt className="text-xs text-muted">Posting</dt><dd>{a.posting_frequency} per day</dd></div><div><dt className="text-xs text-muted">Publishing mode</dt><dd>{a.guardrails?.preview_mode?"Review before publishing":"Automatic publishing"}</dd></div><div><dt className="text-xs text-muted">Tone</dt><dd className="break-words">{a.tone}</dd></div><div><dt className="text-xs text-muted">Auto replies</dt><dd>{a.auto_reply_enabled?"Enabled":"Disabled"}</dd></div></dl><AgentControls agentId={a.id} status={a.status} previewMode={Boolean(a.guardrails?.preview_mode)}/></article>)}</div>{!agents.length?<EmptyState icon="agent" title="No agents yet" message="An agent is the worker that runs one connected Page — drafting, scheduling, replying. Connect a Page, then create your first agent." ctaHref={pages.length?"/agents/new":"/pages/connect"} ctaLabel={pages.length?"Create agent":"Connect a Page"}/>:null}</div>
+import { AgentListClient } from "@/components/AgentListClient";
+import { DT } from "@/components/LocalizedDeep";
+import { AgentWorkflow } from "@/components/AgentWorkflow";
+import { TopBar } from "@/components/TopBar";
+import { apiGetJson } from "@/lib/server-api";
+import { asArr, bool, cleanRows, idNum, isRec, num, str } from "@/lib/api-shape";
+import type { AgentSummary } from "@/lib/agent-types";
+
+/** Wave 13A per-route tab/history title. */
+export const metadata = { title: "Agents · Agentic Panel" };
+type Page = { id: number; page_name?: string; page_id: string };
+export default async function AgentsPage({ searchParams }: { searchParams: Promise<{ created?: string }> }) {
+  const justCreated = (await searchParams).created === "1";
+  const [agentsRaw, pagesRaw] = await Promise.all([
+    apiGetJson<unknown>("/agents?user_id=1&summary=true"),
+    apiGetJson<unknown>("/pages?user_id=1"),
+  ]);
+  // Wave 66: bad rows are dropped and counted, never a white screen
+  // (`agents.filter` on an object, a name that is an object, …).
+  const agentsClean = cleanRows<AgentSummary>(agentsRaw, (row) => {
+    const id = idNum(row.id);
+    const name = str(row.name, "", 200);
+    if (id === null || !name) return null;
+    return {
+      id, name,
+      user_id: idNum(row.user_id) ?? 0,
+      page_id: idNum(row.page_id) ?? 0,
+      page_ids: asArr(row.page_ids).map((v) => idNum(v)).filter((v): v is number => v !== null),
+      description: str(row.description, "", 2000),
+      niche: str(row.niche, "", 120),
+      personality: str(row.personality, "", 500),
+      tone: str(row.tone, "", 200),
+      posting_frequency: Math.max(0, num(row.posting_frequency, 0)),
+      posting_schedule: isRec(row.posting_schedule)
+        ? { timezone: str(row.posting_schedule.timezone, "", 80) || undefined }
+        : {},
+      auto_reply_enabled: bool(row.auto_reply_enabled),
+      dm_automation_enabled: bool(row.dm_automation_enabled),
+      guardrails: isRec(row.guardrails) ? { preview_mode: bool(row.guardrails.preview_mode) } : {},
+      story_enabled: bool(row.story_enabled),
+      story_share_all_posts: bool(row.story_share_all_posts),
+      status: str(row.status, "paused", 60) || "paused",
+    };
+  }, (a) => a.id);
+  const pagesClean = cleanRows<Page>(pagesRaw, (row) => {
+    const id = idNum(row.id);
+    const pageId = str(row.page_id, "", 120);
+    if (id === null || !pageId) return null;
+    return { id, page_id: pageId, page_name: str(row.page_name, "", 200) || undefined };
+  }, (p) => p.id);
+  const agents = agentsClean.rows;
+  const pages = pagesClean.rows;
+  const dropped = agentsClean.dropped + pagesClean.dropped;
+  const pageNames: Record<number, string> = {};
+  for (const p of pages) pageNames[p.id] = p.page_name || p.page_id;
+  return (
+    <div className="space-y-5 sm:space-y-7">
+      <TopBar title={<DT k="agentsManager" en={"Agents Manager"} />} subtitle={<DT k="agentsSubtitle" en={"An agent runs one connected Page. New agents begin paused — review the Page, publishing mode, schedule and limits before starting."} />} right={pages.length ? <Link className="action action-primary" href="/agents/new"><DT k="createAgent" en={"Create agent"} /></Link> : <span className="flex flex-col items-end gap-1"><span aria-disabled="true" className="action action-primary cursor-not-allowed opacity-50"><DT k="createAgent" en={"Create agent"} /></span><span className="text-xs text-muted"><DT k="connectPageFirstLink" en={"Connect a Page first —"} /> <Link href="/pages/connect" className="underline"><DT k="connectNow" en={"connect now"} /></Link></span></span>} />
+      {dropped > 0 ? (
+        <p role="alert" className="panel text-sm text-warning">
+          <DT k="agentsDropped" en={"{count} records could not be shown because their data was incomplete. The rest are shown below."} vars={{ count: String(dropped) }} /> <Link className="underline" href="/agents"><DT k="tryAgain" en={"Try again"} /></Link>
+        </p>
+      ) : null}
+      {justCreated && agents.length ? (
+        <section aria-label="Next step" className="panel flex flex-wrap items-center justify-between gap-3">
+          <p className="min-w-0 text-sm">
+            <strong className="font-medium"><DT k="agentCreatedPaused" en={"Agent created — it starts paused."} /></strong>{" "}
+            <span className="text-muted"><DT k="agentCreatedBody" en={"Review its Page, schedule and limits below, start it when ready, or make one test post first and check it with your own eyes."} /></span>
+          </p>
+          <span className="flex flex-wrap gap-2">
+            <Link href="/studio?tab=ai" className="action action-primary min-h-11"><DT k="makeFirstPost" en={"Make your first post"} /></Link>
+            <Link href="/scheduler" className="action min-h-11"><DT k="seeCalendar" en={"See the calendar"} /></Link>
+          </span>
+        </section>
+      ) : null}
+      <AgentWorkflow />
+      <AgentListClient agents={agents} pageNames={pageNames} hasPages={pages.length > 0} />
+    </div>
+  );
 }

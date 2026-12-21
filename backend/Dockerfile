@@ -25,7 +25,7 @@ RUN --mount=type=cache,target=/root/.cache/pip pip install -r /app/requirements.
 # via NodeSource — Debian bookworm's apt nodejs is 18, too old for
 # HyperFrames 0.8.217. ffmpeg is also what the video pipeline shells out
 # to; it was previously only present on dev machines, not in this image.
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates ffmpeg fonts-noto-core \
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates ffmpeg fonts-noto-core fonts-noto-cjk \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/* \

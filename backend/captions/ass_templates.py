@@ -121,6 +121,11 @@ class CaptionTemplate(BaseModel):
     box_alpha: int = 40
     emoji: bool = False
     line_spacing: float = 1.0
+    # Balanced grouping (Wave 115, what_if_pop): partition each
+    # sentence into even groups instead of greedy fill + 1-word orphan
+    # ("tonight?"), moving the group cadence toward the skill's
+    # 2-3 s without dropping words or breaking the word/char caps.
+    balanced_groups: bool = False
 
     @property
     def font_path(self) -> Path:
@@ -143,6 +148,7 @@ TEMPLATES: dict[str, CaptionTemplate] = {
         position="lower_middle",
         margin_v_ratio=0.35,
         max_words=3,
+        max_chars=14,  # all-caps Archivo Black is wider
         animation="pop",
         scale_percent=105,
         pop_duration_s=0.18,
@@ -162,6 +168,7 @@ TEMPLATES: dict[str, CaptionTemplate] = {
         position="lower_middle",
         margin_v_ratio=0.35,
         max_words=4,
+        max_chars=15,
         animation="scale",
         scale_percent=105,
         pop_duration_s=0.18,
@@ -189,6 +196,7 @@ TEMPLATES: dict[str, CaptionTemplate] = {
         position="lower_middle",
         margin_v_ratio=0.35,
         max_words=4,
+        max_chars=15,
         animation="scale",
         scale_percent=105,
         pop_duration_s=0.18,
@@ -350,7 +358,15 @@ TEMPLATES.update({
         size_ratio=0.08, primary="#FFFFFF", accent=None,
         accent_mode="none", outline_width=6.0, all_caps=False,
         position="lower_middle", margin_v_ratio=0.18, max_words=4,
-        animation="scale", scale_percent=110,
+        # Wave 54 frame check: 4 long words at 8% type ran edge to
+        # edge (24 chars ~ full frame width). Cap chars, not just
+        # words, so groups stay inside the margins.
+        max_chars=20,
+        # Wave 115: one static caption per group. The per-word scale
+        # pop churned every ~0.3 s; the grammar changes the caption
+        # every 2-3 s with the shot. Balanced groups remove the
+        # 1-word orphans the char cap stranded ("tonight?").
+        animation="none", balanced_groups=True,
     ),
     "crayo_karaoke": CaptionTemplate(
         # Faceless Short: word-by-word reveal, never more than 3-4
@@ -360,7 +376,7 @@ TEMPLATES.update({
         size_ratio=0.058, primary="#FFFFFF", accent="#FFE500",
         accent_mode="karaoke_fill", outline_width=4.0, all_caps=True,
         position="lower_middle", margin_v_ratio=0.24, max_words=4,
-        animation="karaoke",
+        max_chars=19, animation="karaoke",
     ),
     "documentary_lower": CaptionTemplate(
         # Science Documentary auto-caption track: small white BOLD
@@ -380,7 +396,7 @@ TEMPLATES.update({
         size_ratio=0.08, primary="#FFFFFF", accent="#FFD93D",
         accent_mode="keyword", outline_width=0.0, all_caps=True,
         position="center", margin_v_ratio=0.10, max_words=4,
-        max_chars=32, animation="none", boxed=True,
+        max_chars=20, animation="none", boxed=True,
         box_colour="#0B0F0E", box_alpha=170,
     ),
     "finance_lower": CaptionTemplate(
@@ -401,7 +417,7 @@ TEMPLATES.update({
         size_ratio=0.058, primary="#FFFFFF", accent="#FF7A00",
         accent_mode="keyword", outline_width=4.0, bold=True,
         all_caps=False, position="lower_middle", margin_v_ratio=0.18,
-        max_words=4, animation="none",
+        max_words=4, max_chars=18, animation="none",
     ),
 })
 
@@ -457,19 +473,191 @@ def _ends_sentence(word) -> bool:
     return bool(_SENTENCE_END.search((word.text or "").strip()))
 
 
+def _balanced_groups(words, *, max_words, max_gap_s, max_chars):
+    """Partition each sentence into even caption groups (Wave 115).
+
+    Greedy fill strands the sentence tail as a 1-word orphan group
+    ("the Moon vanished" / "tonight?") that flashes for ~0.5 s.
+    Dynamic programming over each sentence (split first on sentence
+    punctuation and long pauses, same boundaries as greedy) picks
+    the partition that keeps every group inside the word/char caps
+    while penalising orphans and sub-0.7 s groups. Word order and
+    coverage are exact — balancing never drops or repeats a word.
+    """
+    segments: list[list] = []
+    current: list = []
+    clean = [w for w in words if (w.text or "").strip()]
+    for index, word in enumerate(clean):
+        if current and word.start - current[-1].end > max_gap_s:
+            segments.append(current)
+            current = []
+        current.append(word)
+        if _ends_sentence(word) and index < len(clean) - 1:
+            segments.append(current)
+            current = []
+    if current:
+        segments.append(current)
+
+    groups: list[CaptionGroup] = []
+    for segment in segments:
+        n = len(segment)
+        inf = float("inf")
+        dp = [inf] * (n + 1)
+        dp[0] = 0.0
+        back = [0] * (n + 1)
+        for j in range(1, n + 1):
+            for i in range(max(0, j - max_words), j):
+                chunk = segment[i:j]
+                chars = len(" ".join(w.text.strip() for w in chunk))
+                duration = chunk[-1].end - chunk[0].start
+                # Per-group cost favours fewer, longer groups (the
+                # 2-3 s cadence direction) inside the caps.
+                cost = dp[i] + 1.2 + (max_words - len(chunk)) * 0.15
+                if chars > max_chars:
+                    cost += 100.0 * (chars - max_chars)
+                if len(chunk) == 1 and n > 1:
+                    cost += 8.0  # orphan group
+                if duration < 0.7:
+                    cost += (0.7 - duration) * 6.0
+                if cost < dp[j]:
+                    dp[j] = cost
+                    back[j] = i
+        chunks = []
+        j = n
+        while j > 0:
+            i = back[j]
+            chunks.append(segment[i:j])
+            j = i
+        groups.extend(CaptionGroup(words=c) for c in reversed(chunks))
+    return [g for g in groups if g.words]
+
+
+#: Egregious caption speed (mirrors content_qa.CAPTION_CPS_EGREGIOUS):
+#: a group faster than this hard-fails the render gate.
+MAX_CUE_CPS = 32.0
+#: A re-cued (merged) group may wrap to two lines but never wider
+#: than the gate's egregious line length.
+MAX_RECUE_CHARS = 64
+
+
+def _recue_fast_groups(groups: list[CaptionGroup]) -> list[CaptionGroup]:
+    """Merge egregiously fast groups with a neighbour (Wave 115).
+
+    Narration sometimes rushes a phrase (Kokoro's closing question:
+    4 words in 0.48 s = 35+ chars/sec), and Whisper timings make the
+    group flash past unreadably — the Wave 6 gate then refuses the
+    whole render (the two p4 VideoFlow errors). Splitting cannot
+    help (chars/time is fixed); the standard re-cue is to show the
+    fast phrase together with its neighbour so the combined cue
+    stays on screen long enough to read. Only groups above the
+    egregious threshold merge, preferring the next group (previous
+    when the fast group ends a sentence or the track), and only
+    while the merged line stays within MAX_RECUE_CHARS. Genuinely
+    unreadable tracks (every word huge and instant) stay fast and
+    the gate still refuses them.
+    """
+    groups = list(groups)
+    changed = True
+    while changed and len(groups) > 1:
+        changed = False
+        for index, group in enumerate(groups):
+            duration = group.end - group.start
+            if duration <= 0 or len(group.text) / duration <= MAX_CUE_CPS:
+                continue
+            ends_sentence = _ends_sentence(group.words[-1])
+            order = ([index - 1, index + 1] if ends_sentence
+                     else [index + 1, index - 1])
+            for neighbour in order:
+                if not 0 <= neighbour < len(groups):
+                    continue
+                lo, hi = min(index, neighbour), max(index, neighbour)
+                merged_words = groups[lo].words + groups[hi].words
+                merged_text = " ".join(w.text.strip() for w in merged_words)
+                if len(merged_text) > MAX_RECUE_CHARS:
+                    continue
+                groups[lo:hi + 1] = [CaptionGroup(words=merged_words)]
+                changed = True
+                break
+            if changed:
+                break
+    return groups
+
+
+# Wave 118: Whisper sometimes splits one written token across two
+# word timings — "3" + ".8" burned as documentary caption "3 .8",
+# likewise "$ 5", "5 %", "1 ,000", "don 't", "Wait . . .". Tokens
+# that can never start a written word attach to the previous token
+# (no space) before grouping, so every caption path draws the token
+# as written. A trailing-period number only merges with a following
+# digit run when the pause is too short for a sentence break
+# ("Chapter 3. 8 people" stays two sentences).
+_ATTACH_NEXT = re.compile(
+    r"^(?:[.,!?;:%)\]]+|[.,]\d[\d.,]*|'(?:s|t|re|ve|ll|d|m))$",
+    re.IGNORECASE)
+
+
+def _merge_split_tokens(words) -> list:
+    import copy
+
+    merged: list = []
+    for word in words or []:
+        text = (word.text or "").strip()
+        if not text:
+            continue
+        if merged:
+            prev = merged[-1]
+            prev_text = (prev.text or "").strip()
+            gap = word.start - prev.end
+            attach = bool(_ATTACH_NEXT.match(text)) and (
+                # ".8"/",000" only attach to a number ("3.8", "1,000");
+                # a leading-dot token after a word is left alone.
+                not re.match(r"^[.,]\d", text)
+                or bool(re.search(r"\d$", prev_text)))
+            if not attach and prev_text in ("$", "€", "£") \
+                    and text[:1].isdigit():
+                attach = True
+            if not attach and re.fullmatch(r"\d+\.", prev_text) \
+                    and text.isdigit() and gap <= 0.15:
+                attach = True
+            if not attach and (text == "-" or prev_text.endswith("-")):
+                attach = True
+            if attach:
+                joined = copy.copy(prev)
+                joined.text = prev_text + text
+                joined.end = word.end
+                if getattr(word, "probability", None) is not None \
+                        and getattr(joined, "probability", None) is not None:
+                    joined.probability = min(joined.probability,
+                                             word.probability)
+                merged[-1] = joined
+                continue
+        merged.append(word)
+    return merged
+
+
 def group_words(
     words,
     *,
     max_words: int = 4,
     max_gap_s: float = DEFAULT_MAX_GAP_S,
     max_chars: int = 42,
+    balanced: bool = False,
 ) -> list[CaptionGroup]:
     """Split words into caption-sized groups.
 
     Breaks, in priority order: sentence-ending punctuation, a pause longer
     than ``max_gap_s``, the word cap, and the char cap. Never splits a word;
-    a single long word is its own group; never spans two sentences.
+    a single long word is its own group; never spans two sentences
+    (except the egregious-speed re-cue merge, see
+    ``_recue_fast_groups``). ``balanced=True`` partitions each
+    sentence evenly instead of greedy fill (see ``_balanced_groups``).
+    Split tokens ("3" + ".8") merge first (Wave 118).
     """
+    words = _merge_split_tokens(words)
+    if balanced:
+        return _recue_fast_groups(_balanced_groups(
+            words, max_words=max_words, max_gap_s=max_gap_s,
+            max_chars=max_chars))
     groups: list[CaptionGroup] = []
     current: list = []
 
@@ -493,7 +681,7 @@ def group_words(
 
     if current:
         groups.append(CaptionGroup(words=current))
-    return [g for g in groups if g.words]
+    return _recue_fast_groups([g for g in groups if g.words])
 
 
 # ---------------------------------------------------------------------------
@@ -612,6 +800,91 @@ def _text_of(word, template: CaptionTemplate) -> str:
     return text.upper() if template.all_caps else text
 
 
+# Wave 118: a single very long word cannot wrap (libass breaks at
+# spaces), so it burned clipped at both edges. Measure the word in
+# the template face; shrink the event font (``\fs``) until it fits
+# the usable width, down to a readability floor — past the floor,
+# hard-break the word into fitting chunks (``\N``) at the floor size.
+_LONG_WORD_FLOOR = 0.45
+_MEASURE_FONT_CACHE: dict = {}
+
+
+def _measure_font(template: CaptionTemplate, size_px: int):
+    key = (template.key, size_px, template.bold)
+    font = _MEASURE_FONT_CACHE.get(key)
+    if font is None:
+        from PIL import ImageFont
+
+        font = ImageFont.truetype(str(template.font_path), size_px)
+        if template.bold:
+            try:
+                font.set_variation_by_axes([800])
+            except Exception:
+                try:
+                    font.set_variation_by_name("Bold")
+                except Exception:
+                    pass
+        _MEASURE_FONT_CACHE[key] = font
+    return font
+
+
+def _fit_word(text: str, template: CaptionTemplate,
+              width: int, height: int) -> tuple[str, float]:
+    """(display text, font scale) so one word fits the caption width."""
+    if not text or width <= 0 or height <= 0:
+        return text, 1.0
+    base_size = max(8, round(height * template.size_ratio))
+    usable = (width - 2 * round(height * 0.03)
+              - 2 * template.outline_width * (height / REFERENCE_HEIGHT))
+    pop = (template.scale_percent / 100.0
+           if template.animation in {"scale", "pop"} else 1.0)
+    try:
+        font = _measure_font(template, base_size)
+        measured = font.getlength(text) * pop
+    except Exception:
+        return text, 1.0
+    if measured <= usable:
+        return text, 1.0
+    scale = usable / measured
+    if scale >= _LONG_WORD_FLOOR:
+        return text, scale
+    # At the floor the word still overflows: break it into chunks
+    # that fit at floor size (no hyphen — a caption break, not a
+    # spelling change).
+    floor_font = _measure_font(
+        template, max(8, round(base_size * _LONG_WORD_FLOOR)))
+    chunks, current = [], ""
+    for ch in text:
+        if current and floor_font.getlength(current + ch) * pop > usable:
+            chunks.append(current)
+            current = ch
+        else:
+            current += ch
+    if current:
+        chunks.append(current)
+    return "\\N".join(chunks), _LONG_WORD_FLOOR
+
+
+def _group_fit(group: CaptionGroup, template: CaptionTemplate,
+               width: int, height: int) -> tuple[list[str], float]:
+    """Display texts + one font scale for the whole group (constant
+    across per-word events so the size never jumps mid-group)."""
+    texts, scale = [], 1.0
+    for word in group.words:
+        text, word_scale = _fit_word(
+            _text_of(word, template), template, width, height)
+        texts.append(text)
+        scale = min(scale, word_scale)
+    return texts, scale
+
+
+def _fs_tag(template: CaptionTemplate, height: int, scale: float) -> str:
+    if scale >= 1.0:
+        return ""
+    size = max(8, round(height * template.size_ratio * scale))
+    return "{\\fs%d}" % size
+
+
 def _event(start_s: float, end_s: float, text: str, offset: float,
            *, style_name: str = STYLE_NAME) -> pysubs2.SSAEvent:
     return pysubs2.SSAEvent(
@@ -640,14 +913,18 @@ def _held_end(word, group: CaptionGroup, index: int) -> float:
 
 
 def _static_event(group: CaptionGroup, template: CaptionTemplate, offset: float,
-                  *, style_name: str = STYLE_NAME) -> pysubs2.SSAEvent:
-    text = " ".join(_text_of(w, template) for w in group.words)
+                  *, style_name: str = STYLE_NAME,
+                  width: int = 1080, height: int = 1920) -> pysubs2.SSAEvent:
+    texts, scale = _group_fit(group, template, width, height)
+    text = _fs_tag(template, height, scale) + " ".join(texts)
     return _event(group.start, group.end, text, offset, style_name=style_name)
 
 
 def _karaoke_event(group: CaptionGroup, template: CaptionTemplate, offset: float,
-                   *, style_name: str = STYLE_NAME) -> pysubs2.SSAEvent:
+                   *, style_name: str = STYLE_NAME,
+                   width: int = 1080, height: int = 1920) -> pysubs2.SSAEvent:
     r"""``\kf`` sweep: the fill crosses each word over its own duration."""
+    texts, scale = _group_fit(group, template, width, height)
     parts: list[str] = []
     for index, word in enumerate(group.words):
         duration_cs = max(1, round((word.end - word.start) * 100))
@@ -655,8 +932,9 @@ def _karaoke_event(group: CaptionGroup, template: CaptionTemplate, offset: float
             gap = group.words[index + 1].start - word.end
             if 0 < gap < 0.5:
                 duration_cs += round(gap * 100)
-        parts.append(f"{{\\kf{duration_cs}}}{_text_of(word, template)}")
-    return _event(group.start, group.end, " ".join(parts), offset, style_name=style_name)
+        parts.append(f"{{\\kf{duration_cs}}}{texts[index]}")
+    text = _fs_tag(template, height, scale) + " ".join(parts)
+    return _event(group.start, group.end, text, offset, style_name=style_name)
 
 
 def _per_word_events(
@@ -667,6 +945,8 @@ def _per_word_events(
     keyword_index: int | None = None,
     speaker_mode: bool = False,
     style_name: str = STYLE_NAME,
+    width: int = 1080,
+    height: int = 1920,
 ) -> list[pysubs2.SSAEvent]:
     """One event per word; the full group stays on screen, only the active
     word changes. Active word: accent colour (if the template has one in this
@@ -676,6 +956,8 @@ def _per_word_events(
     events: list[pysubs2.SSAEvent] = []
     accent = template.accent
     scale = template.scale_percent
+    texts, fit_scale = _group_fit(group, template, width, height)
+    fs_tag = _fs_tag(template, height, fit_scale)
 
     def _speaker_of(word) -> str | None:
         return getattr(word, "speaker", None)
@@ -683,8 +965,12 @@ def _per_word_events(
     for active, word in enumerate(group.words):
         rendered: list[str] = []
         for index, other in enumerate(group.words):
-            text = _text_of(other, template)
+            text = texts[index]
             tags: list[str] = []
+            if fs_tag:
+                # Per-word: a following {\r} reset must not restore
+                # full size mid-event (Wave 118 long-word shrink).
+                tags.append(fs_tag[1:-1])
             if speaker_mode and _speaker_of(other):
                 spk = str(_speaker_of(other)).strip().lower()
                 if spk in {"b", "speaker_b", "speaker 2", "2"}:
@@ -764,6 +1050,7 @@ def build_ass(
         max_words=template.max_words,
         max_gap_s=template.max_gap_s,
         max_chars=template.max_chars,
+        balanced=template.balanced_groups,
     )
     highlights: list[dict] = []
     previous_keyword: str | None = None
@@ -798,17 +1085,21 @@ def build_ass(
                     }
                 )
         if group_tpl.animation == "karaoke":
-            subs.events.append(_karaoke_event(group, group_tpl, time_offset_s, style_name=style_name))
+            subs.events.append(_karaoke_event(
+                group, group_tpl, time_offset_s, style_name=style_name,
+                width=width, height=height))
         elif group_tpl.animation in {"scale", "pop"}:
             subs.events.extend(
                 _per_word_events(
                     group, group_tpl, time_offset_s,
                     keyword_index=keyword_index, speaker_mode=use_speaker,
-                    style_name=style_name,
+                    style_name=style_name, width=width, height=height,
                 )
             )
         else:
-            subs.events.append(_static_event(group, group_tpl, time_offset_s, style_name=style_name))
+            subs.events.append(_static_event(
+                group, group_tpl, time_offset_s, style_name=style_name,
+                width=width, height=height))
 
     report = {
         "template": template.key,

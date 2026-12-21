@@ -1,27 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { HelpCenter } from "./HelpCenter";
+import { openHelp } from "@/lib/help-content";
 import { useRouter } from "next/navigation";
 
-/** g + key navigation (press g, then the key). */
-export const SHORTCUTS: { keys: string; label: string; href: string }[] = [
-  { keys: "g d", label: "Dashboard", href: "/dashboard" },
-  { keys: "g a", label: "Agents", href: "/agents" },
-  { keys: "g h", label: "Agent health", href: "/agents/health" },
-  { keys: "g f", label: "Influencers", href: "/influencers" },
-  { keys: "g t", label: "Templates", href: "/templates" },
-  { keys: "g p", label: "Pages", href: "/pages" },
-  { keys: "g o", label: "Topics", href: "/topics" },
-  { keys: "g s", label: "Studio", href: "/studio" },
-  { keys: "g v", label: "Inspiration (viral bank)", href: "/inspiration" },
-  { keys: "g m", label: "Comments", href: "/comments" },
-  { keys: "g l", label: "Scheduler", href: "/scheduler" },
-  { keys: "g y", label: "Activity", href: "/activity" },
-  { keys: "g r", label: "Analytics", href: "/analytics" },
-  { keys: "g e", label: "Engagement", href: "/engagement" },
-  { keys: "g b", label: "Browser", href: "/browser" },
-  { keys: "g u", label: "Account", href: "/account" },
-];
+export { SHORTCUTS } from "@/lib/shortcuts";
+import { SHORTCUTS } from "@/lib/shortcuts";
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -31,25 +17,67 @@ function isTypingTarget(target: EventTarget | null): boolean {
 
 /**
  * Keyboard shortcuts for the panel: `g` then a letter navigates, `?`
- * opens the help modal, `Esc` closes it. Shortcuts never fire while
- * typing in an input, textarea, select, or editable region, and never
- * with Ctrl/Cmd/Alt held (browser shortcuts keep working).
+ * opens the Help Center (Wave 23: searchable help + shortcut table,
+ * replacing the shortcuts-only dialog), `/` opens search. Shortcuts
+ * never fire while typing, and never with Ctrl/Cmd/Alt held.
+ *
+ * Discoverability: `?` was invisible, so a one-time hint chip shows
+ * until dismissed (localStorage), then never again. Wave 100: the
+ * chip body is pointer-events-none (only its buttons take clicks)
+ * and it auto-hides after 20s without marking itself seen — it sat
+ * bottom-right over wizard Next/Skip indefinitely and swallowed
+ * the click (wave 97 residual).
  */
+const HINT_KEY = "agentic:help-hint-seen";
+
 export function KeyboardShortcuts() {
   const router = useRouter();
-  const [helpOpen, setHelpOpen] = useState(false);
+  const [showHint, setShowHint] = useState(() => {
+    try {
+      // Wave 27: keyboard hint only where a keyboard is plausible.
+      // On touch phones the fixed chip sat over thumb-reach actions
+      // (it blocked "Reopen as draft" in the seeded journey) while
+      // advertising keys the device does not have.
+      return typeof window !== "undefined"
+        && window.matchMedia("(hover: hover) and (pointer: fine)").matches
+        && !window.localStorage.getItem(HINT_KEY);
+    } catch { return false; /* private mode: skip the hint */ }
+  });
   const pendingG = useRef(0);
-  const dialogRef = useRef<HTMLDialogElement>(null);
+
+  // Wave 100: auto-hide (not dismiss) after 20s; a later visit can
+  // still show it until the user actually dismisses/opens help.
+  useEffect(() => {
+    if (!showHint) return;
+    const timer = window.setTimeout(() => setShowHint(false), 20000);
+    return () => window.clearTimeout(timer);
+  }, [showHint]);
+
+  function dismissHint() {
+    setShowHint(false);
+    try { window.localStorage.setItem(HINT_KEY, "1"); } catch { /* ignore */ }
+  }
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (isTypingTarget(event.target)) return;
+      // Wave 40: g+letter / ? / / used to fire while a modal dialog
+      // was open (focus on a dialog button is not a typing target),
+      // navigating away from under the modal. Comments/PostWorkspace
+      // triage already guards this way; match it.
+      if (document.querySelector("dialog[open]")) return;
       const key = event.key.toLowerCase();
+      if (key === "/" && !event.shiftKey) {
+        event.preventDefault();
+        window.dispatchEvent(new Event("agentic:open-search"));
+        return;
+      }
       if (key === "?" || (event.key === "/" && event.shiftKey)) {
         event.preventDefault();
-        setHelpOpen(true);
+        dismissHint();
+        openHelp();
         return;
       }
       if (key === "escape") {
@@ -62,71 +90,67 @@ export function KeyboardShortcuts() {
         const match = SHORTCUTS.find((s) => s.keys === `g ${key}`);
         if (match) {
           event.preventDefault();
-          setHelpOpen(false);
           router.push(match.href);
         }
         return;
       }
       if (key === "g" && !event.shiftKey) {
         pendingG.current = now;
+        return;
+      }
+      // Wave 53: single-key create. `n` is unused by the Comments /
+      // PostWorkspace triage keys (j k a i s x Shift+A) and the typing
+      // + dialog guards above already ran.
+      if (key === "n" && !event.shiftKey) {
+        event.preventDefault();
+        router.push("/studio?tab=manual");
       }
     }
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    // Wave 56 handoff: tell DeferredChrome's early handler to stand
+    // down, and open help if `?` was pressed before this chunk loaded.
+    const w = window as unknown as { __agenticOpenHelp?: boolean };
+    const clearPending = () => { w.__agenticOpenHelp = false; };
+    window.addEventListener("agentic:open-help", clearPending);
+    window.dispatchEvent(new Event("agentic:shortcuts-live"));
+    if (w.__agenticOpenHelp) { w.__agenticOpenHelp = false; window.setTimeout(() => { dismissHint(); openHelp(); }, 0); }
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("agentic:open-help", clearPending);
+    };
   }, [router]);
 
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (helpOpen && !dialog.open) dialog.showModal();
-    if (!helpOpen && dialog.open) dialog.close();
-  }, [helpOpen]);
-
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby="keyboard-shortcuts-title"
-      className="w-[min(92vw,34rem)] rounded-2xl border border-stroke bg-popover p-0 text-foreground shadow-2xl backdrop:bg-black/60"
-      onClose={() => setHelpOpen(false)}
-      onClick={(e) => { if (e.target === dialogRef.current) setHelpOpen(false); }}
-    >
-      <div className="max-h-[85dvh] overflow-y-auto p-5">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id="keyboard-shortcuts-title" className="text-lg font-semibold">Keyboard shortcuts</h2>
-            <p className="mt-1 text-sm text-muted">
-              Press <kbd className="rounded border border-stroke-2 bg-inset-2 px-1.5 py-0.5 font-mono text-xs">g</kbd>,
-              then a letter. Shortcuts pause while you type in a field.
-            </p>
-          </div>
-          <button type="button" className="action min-h-11 shrink-0" onClick={() => setHelpOpen(false)}>
-            Close
+    <>
+      <HelpCenter shortcuts={SHORTCUTS} />
+      {showHint ? createPortal(
+        // Wave 100: portal to body — mounted in the sticky header
+        // (DeferredChrome) whose mobile backdrop-blur is a containing
+        // block for position:fixed, so at 390 the hint rendered
+        // offscreen above the viewport (same trap SessionExpired
+        // already portals around).
+        <div
+          role="status"
+          className="pointer-events-none fixed bottom-[calc(var(--mobile-nav-h,0px)+env(safe-area-inset-bottom,0px)+1rem)] right-4 z-40 flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2 rounded-2xl border border-stroke bg-popover px-3 py-2 text-sm shadow-xl md:bottom-4 [&_button]:pointer-events-auto"
+        >
+          <span>
+            Press <kbd className="rounded border border-stroke-2 bg-inset-2 px-1.5 py-0.5 font-mono text-xs">n</kbd> to create a post, <kbd className="rounded border border-stroke-2 bg-inset-2 px-1.5 py-0.5 font-mono text-xs">?</kbd> for
+            help, <kbd className="rounded border border-stroke-2 bg-inset-2 px-1.5 py-0.5 font-mono text-xs">Ctrl K</kbd> to search.
+          </span>
+          <button
+            type="button"
+            className="action min-h-11"
+            aria-keyshortcuts="?"
+            onClick={() => { dismissHint(); openHelp(); }}
+          >
+            Open help
           </button>
-        </div>
-        <ul className="mt-4 grid grid-cols-1 gap-1 sm:grid-cols-2">
-          {SHORTCUTS.map((s) => (
-            <li key={s.keys} className="flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-1 text-sm hover:bg-surface-2">
-              <span>{s.label}</span>
-              <span className="flex gap-1" aria-label={`Press ${s.keys}`}>
-                {s.keys.split(" ").map((k) => (
-                  <kbd key={k} className="rounded border border-stroke-2 bg-inset-2 px-1.5 py-0.5 font-mono text-xs">{k}</kbd>
-                ))}
-              </span>
-            </li>
-          ))}
-          <li className="flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-1 text-sm hover:bg-surface-2">
-            <span>Search everything</span>
-            <span className="flex gap-1" aria-label="Press Control or Command K">
-              <kbd className="rounded border border-stroke-2 bg-inset-2 px-1.5 py-0.5 font-mono text-xs">Ctrl/⌘</kbd>
-              <kbd className="rounded border border-stroke-2 bg-inset-2 px-1.5 py-0.5 font-mono text-xs">K</kbd>
-            </span>
-          </li>
-          <li className="flex min-h-11 items-center justify-between gap-3 rounded-lg px-2 py-1 text-sm hover:bg-surface-2">
-            <span>This help</span>
-            <kbd className="rounded border border-stroke-2 bg-inset-2 px-1.5 py-0.5 font-mono text-xs">?</kbd>
-          </li>
-        </ul>
-      </div>
-    </dialog>
+          <button type="button" className="action min-h-11" aria-label="Dismiss help hint" onClick={dismissHint}>
+            ✕
+          </button>
+        </div>,
+        document.body,
+      ) : null}
+    </>
   );
 }

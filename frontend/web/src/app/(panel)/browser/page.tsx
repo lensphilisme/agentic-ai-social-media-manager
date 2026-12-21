@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 
 import { TopBar } from "@/components/TopBar";
 import { mediaPreviewUrl, apiGetJson } from "@/lib/api";
 import { runJob, type Job } from "@/lib/jobs";
 import { JobNotice } from "@/components/JobNotice";
+import { EmptyState } from "@/components/EmptyState";
+import { cleanRows, droppedNote, idNum, isRec, str } from "@/lib/api-shape";
 
 type AgentRow = { id: number; name: string; page_id: number };
 
@@ -26,6 +29,7 @@ export default function BrowserCapturePage() {
   const [loading, setLoading] = useState(false);
   const [out, setOut] = useState<CaptureResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [dropped, setDropped] = useState(0);
   const [job, setJob] = useState<Job | null>(null);
 
   const selectedAgent = useMemo(() => {
@@ -37,13 +41,25 @@ export default function BrowserCapturePage() {
     let cancelled = false;
     async function load() {
       try {
-        const a = await apiGetJson<AgentRow[]>(`/agents?user_id=${userId}`);
+        const raw: unknown = await apiGetJson(`/agents?user_id=${userId}&summary=true`);
         if (cancelled) return;
-        setAgents(a);
-        if (a[0]) setAgentId(String(a[0].id));
-      } catch {
+        if (!Array.isArray(raw)) {
+          throw new Error("Agents could not be loaded — try again in a moment.");
+        }
+        const cleaned = cleanRows<AgentRow>(raw, (row) => {
+          const id = idNum(row.id);
+          const name = str(row.name, "", 200);
+          if (id === null || !name) return null;
+          return { id, name, page_id: idNum(row.page_id) ?? 0 };
+        }, (a) => a.id);
+        setDropped(cleaned.dropped);
+        setAgents(cleaned.rows);
+        if (cleaned.rows[0]) setAgentId(String(cleaned.rows[0].id));
+      } catch (e) {
         if (cancelled) return;
         setAgents([]);
+        // Honest failure, not a misleading "No agents yet".
+        setErr(e instanceof Error ? e.message : "Agents could not be loaded — try again in a moment.");
       }
     }
     void load();
@@ -65,12 +81,23 @@ export default function BrowserCapturePage() {
     }
     setLoading(true);
     try {
-      const res = await runJob<CaptureResponse>("browser", {
+      const raw: unknown = await runJob("browser", {
         agent_id: Number(agentId),
         url: url.trim(),
         full_page: fullPage,
       }, setJob);
-      setOut(res);
+      // Wave 70: a finished job with a malformed result must not
+      // render an object URL or a broken "screenshot".
+      const mediaUrl = isRec(raw) ? str(raw.media_url, "", 2048) : "";
+      if (!isRec(raw) || !mediaUrl) {
+        throw new Error("The capture finished, but its result could not be read. Try capturing again.");
+      }
+      setOut({
+        agent_id: idNum(raw.agent_id) ?? Number(agentId),
+        url: str(raw.url, url.trim(), 2048),
+        media_url: mediaUrl,
+        rel_path: str(raw.rel_path, "", 1000),
+      });
     } catch (e: unknown) {
       const msg =
         e && typeof e === "object" && "message" in e
@@ -86,7 +113,7 @@ export default function BrowserCapturePage() {
     <div className="space-y-7">
       <TopBar title="Browser Capture" />
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[420px_1fr]">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
         <div className="rounded-2xl border border-stroke bg-surface p-5">
           <div className="text-sm text-muted">Capture Settings</div>
           <div className="mt-4 space-y-3">
@@ -129,13 +156,14 @@ export default function BrowserCapturePage() {
               Full page screenshot
             </label>
 
-            {agents.length === 0 ? (
-              <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-warning">
+            {agents.length === 0 && !err ? (
+              <div className="rounded-xl border border-[color-mix(in_srgb,var(--warning)_40%,transparent)] bg-[color-mix(in_srgb,var(--warning)_8%,transparent)] px-3 py-2 text-sm text-warning">
                 No agent exists yet — captures are saved under an agent.{" "}
-                <a href="/agents/new" className="inline-flex min-h-11 items-center px-1 align-middle underline">Create an agent</a> first.
+                <Link href="/agents/new" className="inline-flex min-h-11 items-center px-1 align-middle underline">Create an agent</Link> first.
               </div>
             ) : null}
             {err ? <div role="alert" className="text-sm text-danger">{err}</div> : null}
+            {dropped > 0 ? <div role="status" className="text-sm text-warning">{droppedNote(dropped, "agent record")}</div> : null}
 
             <button
               type="button"
@@ -170,17 +198,15 @@ export default function BrowserCapturePage() {
                   rel="noreferrer"
                   className="inline-flex items-center justify-center rounded-xl border border-stroke bg-surface px-4 py-2 text-sm font-medium transition hover:bg-surface-2"
                 >
-                  Open Screenshot
+                  Open Screenshot <span className="sr-only">(opens in a new tab)</span>
                 </a>
                 <div className="overflow-hidden rounded-xl border border-stroke bg-inset-2">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={mediaPreviewUrl(out.media_url)} alt="Capture" className="h-auto w-full" />
+                  <img loading="lazy" decoding="async" src={mediaPreviewUrl(out.media_url)} alt={`Screenshot captured from ${out.url}`} className="h-auto w-full" />
                 </div>
               </div>
             ) : (
-              <div className="rounded-xl border border-stroke bg-inset p-4 text-sm text-foreground/70">
-                No screenshot yet. Enter a web address above and capture it — the picture will appear here.
-              </div>
+              <EmptyState compact icon="page" title="No screenshot yet" message="Enter a web address above and capture it — the picture will appear here." />
             )}
           </div>
         </div>

@@ -14,10 +14,13 @@ Priority = Literal[0, 1, 2, 3]
 class EngagementTaskCreateRequest(StrictBaseModel):
     user_id: int = Field(..., description="Owner user id (rewritten from the session)")
     agent_id: int
-    platform: str = "facebook"
-    action_type: str = Field(..., description="like|comment|follow|share|group_post")
+    # Wave 68: these were unbounded — a 200k platform/label was stored
+    # verbatim (and echoed in every list response).
+    platform: str = Field(default="facebook", max_length=50)
+    action_type: str = Field(..., max_length=50,
+                             description="like|comment|follow|share|group_post")
     target_url: str
-    target_label: str | None = None
+    target_label: str | None = Field(default=None, max_length=255)
     scheduled_at: datetime | None = None
     priority: Priority = 1
 
@@ -56,7 +59,7 @@ class EngagementTaskApproveRequest(StrictBaseModel):
 
 
 class EngagementTaskCompleteRequest(StrictBaseModel):
-    status: str = Field("done", description="done|skipped")
+    status: str = Field("done", max_length=50, description="done|skipped")
 
 
 class EngagementTaskUpdateRequest(StrictBaseModel):
@@ -104,12 +107,42 @@ class EngagementSuggestTextRequest(StrictBaseModel):
 class EngagementBulkScheduleRequest(StrictBaseModel):
     user_id: int = Field(..., description="Owner user id (rewritten from the session)")
     agent_id: int
-    platform: str = "facebook"
-    action_type: str = Field("follow", description="follow|like|comment|share|group_post")
+    platform: str = Field(default="facebook", max_length=50)
+    action_type: str = Field("follow", max_length=50,
+                             description="follow|like|comment|share|group_post")
     target_urls: list[str] = Field(..., max_length=100, description="List of target URLs to schedule (max 100 per batch)")
+    # Wave 30: optional labels parallel to target_urls (CSV import
+    # "url,label"); missing/short list means unlabeled.
+    target_labels: list[str | None] | None = Field(default=None, max_length=100)
     start_at: datetime | None = None
     interval_minutes: int = Field(60, ge=10, le=24 * 60, description="Spacing between actions")
     priority: Priority = 1
 
     _targets = field_validator('target_urls')(lambda urls: [validate_http_url(u) for u in urls])
+
+    @field_validator('target_labels')
+    @classmethod
+    def _labels_capped(cls, labels):
+        if labels and any(label is not None and len(label) > 255
+                          for label in labels):
+            raise ValueError("Target labels must be at most 255 characters")
+        return labels
     _start = field_validator('start_at')(as_utc)
+
+
+class EngagementBulkSuggestRequest(StrictBaseModel):
+    task_ids: list[int] = Field(min_length=1, max_length=25)
+    regenerate: bool = False
+
+
+class EngagementBulkSuggestResult(StrictBaseModel):
+    task_id: int
+    ok: bool
+    detail: str
+    suggested_text: str | None = None
+
+
+class EngagementBulkSuggestResponse(StrictBaseModel):
+    results: list[EngagementBulkSuggestResult]
+    generated: int = 0
+    failed: int = 0

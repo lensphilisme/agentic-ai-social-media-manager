@@ -38,7 +38,11 @@ def private_key(url: str) -> str | None:
     if not path.startswith('/media-files/'):
         return None
     key = path[len('/media-files/'):]
-    if not key or '\\' in key or any(part in {'.', '..'} for part in key.split('/')) or PurePosixPath(key).is_absolute():
+    if (not key or len(key) > 1024 or '\\' in key
+            or any(ord(c) < 33 or ord(c) == 127 for c in key)
+            or '//' in key or key.endswith('/')
+            or any(part in {'.', '..'} for part in key.split('/'))
+            or PurePosixPath(key).is_absolute()):
         raise HTTPException(400, 'Invalid private media path')
     return key
 
@@ -120,6 +124,47 @@ def check_media_owner(db, key: str | None, user_id: int):
     if not agent or agent.user_id != user_id:
         raise HTTPException(404, 'Media not found')
 
+
+
+def validate_watermark_logo(value, *, user_id: int,
+                            agent_id: int | None = None) -> str:
+    """Normalize a watermark logo reference to an OWN-media key (Wave 114).
+
+    The stored value used to be a free-form local path handed straight
+    to ``Image.open`` at render time: any signed-in user could point it
+    at another tenant's predictable media file (or any image on the
+    server filesystem) and have it pasted into their own generated
+    image. Only a media key inside the owner's own prefixes is a logo
+    now — ``/media-files/<key>`` or the bare key; absolute paths, URLs,
+    traversal and foreign prefixes raise ValueError. Empty stays empty
+    (text-only watermark). ``agent_<id>/`` keys need the agent id so a
+    create (no agent yet) cannot claim another agent's renders; the
+    owner can PATCH the logo in once the influencer exists.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    if len(raw) > 500:
+        raise ValueError("Watermark logo reference is too long")
+    key = raw[len("/media-files/"):] if raw.startswith("/media-files/") else raw
+    if (key.startswith(("/", "\\")) or "\\" in key or "://" in key
+            or any(ord(c) < 33 or ord(c) == 127 for c in key)
+            or "//" in key or key.endswith("/")
+            or any(part in {".", ".."} for part in key.split("/"))):
+        raise ValueError(
+            "Watermark logo must be one of your uploaded media files")
+    uid = int(user_id)
+    own_prefixes = (
+        f"manual_uploads/user_{uid}/", f"screenshots/user_{uid}/",
+        f"user_{uid}/misc/", f"captions/user_{uid}/",
+        f"video_pipeline/user_{uid}/",
+    )
+    if key.startswith(own_prefixes):
+        return key
+    if agent_id is not None and key.startswith(
+            (f"agent_{int(agent_id)}/", f"screenshots/agent_{int(agent_id)}/")):
+        return key
+    raise ValueError("Watermark logo must be one of your uploaded media files")
 
 
 def _storage_kind() -> str:

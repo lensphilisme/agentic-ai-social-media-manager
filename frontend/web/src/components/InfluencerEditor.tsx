@@ -4,76 +4,47 @@ import { useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { apiPatchJson, apiPostJson } from "@/lib/api";
 import { CaptionStylesPanel } from "@/components/CaptionStylesPanel";
-import { TabScroller } from "@/components/TabScroller";
-import { useRovingTabs } from "@/components/useRovingTabs";
-import { TemplatePicker, useTemplateCatalog } from "@/components/TemplatePicker";
+import { EditorTabBar } from "@/components/EditorTabBar";
+export { EditorTabBar } from "@/components/EditorTabBar";
+import { useTemplateCatalog } from "@/lib/template-catalog";
+import { useUrlState } from "@/lib/url-state";
+import dynamic from "next/dynamic";
+import { CardGridSkeleton } from "@/components/Skeleton";
+
+// Wave 21: picker UI loads when its wizard step/editor section opens.
+const TemplatePicker = dynamic(
+  () => import("@/components/TemplatePicker").then((m) => m.TemplatePicker),
+  { loading: () => <TemplatePickerLoading /> },
+);
+function TemplatePickerLoading() {
+  const [locale] = useLocale();
+  return <CardGridSkeleton label={td(locale, "loadingTemplates", "Loading templates…")} cards={4} />;
+}
+
+import { useConfirm } from "@/components/FormKitConfirm";
+import { td } from "@/lib/i18n-deep";
+import { useLocale } from "@/components/useLocale";
 
 type Page = { id: number; platform: string; page_name?: string; page_id: string };
 type Template = { id: string; name: string; form: string; description: string };
 
+// Wave 112: tab labels localize at render (td keys); ids stay stable
+// for ?section= deep links.
 const SUB_TABS = [
-  { id: "identity", label: "Identity" },
-  { id: "pages", label: "Pages" },
-  { id: "templates", label: "Templates" },
-  { id: "captions", label: "Caption styles" },
-  { id: "schedule", label: "Schedule & topics" },
-  { id: "screenshot", label: "Screenshot post" },
+  { id: "identity", labelKey: "identityWord", labelEn: "Identity" },
+  { id: "pages", labelKey: "pagesWord", labelEn: "Pages" },
+  { id: "templates", labelKey: "templatesWord", labelEn: "Templates" },
+  { id: "captions", labelKey: "captionStyles", labelEn: "Caption styles" },
+  { id: "schedule", labelKey: "scheduleTopics", labelEn: "Schedule & topics" },
+  { id: "screenshot", labelKey: "screenshotPost", labelEn: "Screenshot post" },
 ] as const;
 
 type SubTabId = (typeof SUB_TABS)[number]["id"];
 
-/**
- * Tab bar shared by the influencer editor and the influencer detail page.
- * Same pill styling as components/SectionTabs.tsx, but panels are kept
- * mounted-but-hidden (not unmounted) so switching tabs never discards
- * unsaved edits inside a section.
- */
-export function EditorTabBar({
-  tabs,
-  active,
-  onChange,
-  label,
-  idPrefix,
-}: {
-  tabs: readonly { id: string; label: string }[];
-  active: string;
-  onChange: (id: string) => void;
-  label: string;
-  /** Unique per tab bar on the page; panels use `${idPrefix}-panel-${id}`. */
-  idPrefix: string;
-}) {
-  const roving = useRovingTabs(tabs.length, (i) => onChange(tabs[i].id));
-  return (
-    <TabScroller label={label}>
-      {tabs.map((t, index) => (
-        <button
-          key={t.id}
-          ref={roving.tabRef(index)}
-          id={`${idPrefix}-tab-${t.id}`}
-          type="button"
-          role="tab"
-          aria-selected={t.id === active}
-          aria-controls={`${idPrefix}-panel-${t.id}`}
-          tabIndex={t.id === active ? 0 : -1}
-          onKeyDown={(e) => roving.onKeyDown(e, index)}
-          onClick={() => onChange(t.id)}
-          className={`min-h-11 shrink-0 rounded-full border px-4 py-2 text-sm font-medium ${
-            t.id === active
-              ? "border-emerald-400/60 bg-emerald-400/15 text-success"
-              : "border-stroke bg-white/[0.03] text-muted hover:bg-surface-2"
-          }`}
-        >
-          {t.label}
-        </button>
-      ))}
-    </TabScroller>
-  );
-}
-
 const DETAIL_TABS = [
-  { id: "settings", label: "Settings" },
-  { id: "runs", label: "Recent runs" },
-  { id: "assets", label: "Adapted assets" },
+  { id: "settings", labelKey: "tabSettings", labelEn: "Settings" },
+  { id: "runs", labelKey: "recentRuns", labelEn: "Recent runs" },
+  { id: "assets", labelKey: "tabAdaptedAssets", labelEn: "Adapted assets" },
 ] as const;
 
 /**
@@ -92,10 +63,13 @@ export function InfluencerDetailTabs({
   runs: ReactNode;
   assets: ReactNode;
 }) {
-  const [active, setActive] = useState("settings");
+  // Wave 60: ?tab=settings|runs|assets deep link + Back/Forward.
+  const [locale] = useLocale();
+  const [active, setActive] = useUrlState(
+    "tab", DETAIL_TABS.map((t) => t.id), "settings");
   return (
     <div className="space-y-5">
-      <EditorTabBar tabs={DETAIL_TABS} active={active} onChange={setActive} label="Influencer sections" idPrefix="influencer-detail" />
+      <EditorTabBar tabs={DETAIL_TABS.map((t) => ({ id: t.id, label: td(locale, t.labelKey, t.labelEn) }))} active={active} onChange={(id) => setActive(id as (typeof DETAIL_TABS)[number]["id"])} label={td(locale, "influencerSections", "Influencer sections")} idPrefix="influencer-detail" />
       <div id="influencer-detail-panel-settings" role="tabpanel" aria-labelledby="influencer-detail-tab-settings" className={active === "settings" ? "" : "hidden"}>{settings}</div>
       <div id="influencer-detail-panel-runs" role="tabpanel" aria-labelledby="influencer-detail-tab-runs" className={active === "runs" ? "" : "hidden"}>{runs}</div>
       <div id="influencer-detail-panel-assets" role="tabpanel" aria-labelledby="influencer-detail-tab-assets" className={active === "assets" ? "" : "hidden"}>{assets}</div>
@@ -114,16 +88,15 @@ export type InfluencerIdentity = {
   status: string;
 };
 
-const STATUS_LABEL: Record<string, string> = {
-  active: "Running",
-  paused: "Paused",
-  inactive: "Off",
+const STATUS_LABEL: Record<string, [string, string]> = {
+  active: ["statusRunning", "Running"],
+  paused: ["statusPaused", "Paused"],
+  inactive: ["statusOff", "Off"],
 };
 
 export function InfluencerEditor({
   influencerId,
   pages,
-  templates,
   currentPageIds,
   currentTemplates,
   postingFrequency,
@@ -140,6 +113,7 @@ export function InfluencerEditor({
   identity: InfluencerIdentity;
 }) {
   const router = useRouter();
+  const [locale] = useLocale();
   const [status, setStatus] = useState(identity.status);
   const personaText = (key: string) =>
     typeof identity.persona?.[key] === "string" ? (identity.persona[key] as string) : "";
@@ -147,7 +121,7 @@ export function InfluencerEditor({
   const [handle, setHandle] = useState(personaText("username"));
   const [adjectives, setAdjectives] = useState(
     Array.isArray(identity.persona?.adjectives)
-      ? (identity.persona.adjectives as unknown[]).map(String).join(", ")
+      ? (identity.persona.adjectives as unknown[]).filter((a): a is string => typeof a === "string").join(", ")
       : "",
   );
   const [niche, setNiche] = useState(identity.niche);
@@ -158,7 +132,7 @@ export function InfluencerEditor({
   const [nameError, setNameError] = useState("");
   const [pageIds, setPageIds] = useState<number[]>(currentPageIds);
   const [templateIds, setTemplateIds] = useState<string[]>(currentTemplates);
-  const { families: templateFamilies, catalogError } = useTemplateCatalog();
+  const { families: templateFamilies, catalogError, retryCatalog } = useTemplateCatalog();
   const [frequency, setFrequency] = useState(postingFrequency);
   const [instagramCrosspost, setInstagramCrosspost] = useState(instagramCrosspostEnabled === true);
   const [url, setUrl] = useState("");
@@ -166,17 +140,23 @@ export function InfluencerEditor({
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [activeTab, setActiveTab] = useState<SubTabId>("identity");
+  // Wave 60: editor sub-sections live in ?section= so they compose
+  // with the detail page's ?tab= (e.g. ?tab=settings&section=pages).
+  const [activeTab, setActiveTab] = useUrlState<SubTabId>(
+    "section", SUB_TABS.map((t) => t.id), "identity");
+  const { ask, confirmElement } = useConfirm();
 
-  async function run(label: string, fn: () => Promise<unknown>) {
-    setBusy(label);
+  // Wave 112: busy is a stable id (button labels compare against it);
+  // the notice label is the localized section name.
+  async function run(id: string, label: string, fn: () => Promise<unknown>) {
+    setBusy(id);
     setError("");
     setNotice("");
     try {
       await fn();
-      setNotice(`${label} saved.`);
+      setNotice(td(locale, "savedNamed", "{label} saved.", { label }));
     } catch (e) {
-      setError(e instanceof Error ? e.message : `${label} failed`);
+      setError(e instanceof Error ? e.message : td(locale, "failedNamed", "{label} failed", { label }));
     } finally {
       setBusy("");
     }
@@ -188,15 +168,15 @@ export function InfluencerEditor({
     personality !== identity.personality || tone !== identity.tone ||
     writingStyle !== identity.writingStyle ||
     adjectives !== (Array.isArray(identity.persona?.adjectives)
-      ? (identity.persona.adjectives as unknown[]).map(String).join(", ") : "");
+      ? (identity.persona.adjectives as unknown[]).filter((a): a is string => typeof a === "string").join(", ") : "");
 
   async function saveIdentity() {
     if (!name.trim()) {
-      setNameError("Give the influencer a name.");
+      setNameError(td(locale, "giveInfluencerName", "Give the influencer a name."));
       return;
     }
     setNameError("");
-    await run("Identity", async () => {
+    await run("identity", td(locale, "identityWord", "Identity"), async () => {
       await apiPatchJson(`/influencers/${influencerId}`, {
         name: name.trim(),
         niche: niche.trim(),
@@ -219,13 +199,30 @@ export function InfluencerEditor({
     });
   }
 
-  async function toggleStatus() {
+  function toggleStatus() {
     const next = status === "active" ? "paused" : "active";
-    if (next === "active" && !window.confirm(
-      "Start this influencer? It will create and post on its schedule using its pages, templates and daily limits.")) return;
-    await run(next === "active" ? "Started — now running" : "Paused", async () => {
-      const updated = await apiPatchJson<{ status: string }>(`/influencers/${influencerId}`, { status: next });
-      setStatus(updated.status || next);
+    if (next === "active") {
+      ask({
+        title: td(locale, "startThisInfluencerQ", "Start this influencer?"),
+        body: td(locale, "startThisInfluencerBody", "It will create and post on its schedule using its pages, templates and daily limits."),
+        confirmLabel: td(locale, "startInfluencer", "Start influencer"),
+        onConfirm: () => void applyToggleStatus(next),
+      });
+      return;
+    }
+    void applyToggleStatus(next);
+  }
+
+  async function applyToggleStatus(next: string) {
+    await run(next === "active" ? "starting" : "pausing", next === "active" ? td(locale, "startedRunning", "Started — now running") : td(locale, "statusPaused", "Paused"), async () => {
+      const updated: unknown = await apiPatchJson(`/influencers/${influencerId}`, { status: next });
+      // Wave 69: only a real status string overrides the requested
+      // one — an object status must never render as a child.
+      setStatus(
+        typeof updated === "object" && updated !== null
+          && typeof (updated as { status?: unknown }).status === "string"
+          ? (updated as { status: string }).status.slice(0, 50)
+          : next);
       router.refresh();
     });
   }
@@ -236,6 +233,7 @@ export function InfluencerEditor({
 
   return (
     <div className="space-y-5">
+      {confirmElement}
       {error ? (
         <p role="alert" className="panel text-sm text-danger">
           {error}
@@ -246,42 +244,42 @@ export function InfluencerEditor({
           {notice}
         </p>
       ) : null}
-      <section className="panel flex flex-wrap items-center justify-between gap-3" aria-label="Influencer on/off">
+      <section className="panel flex flex-wrap items-center justify-between gap-3" aria-label={td(locale, "influencerOnOff", "Influencer on/off")}>
         <div className="min-w-0">
           <p className="text-sm font-medium">
-            {STATUS_LABEL[status] || status}
+            {STATUS_LABEL[status] ? td(locale, STATUS_LABEL[status][0], STATUS_LABEL[status][1]) : status}
             {status === "active"
-              ? " — creating and posting on its schedule."
-              : " — not creating or posting. Its pages, templates and drafts are kept."}
+              ? td(locale, "runningScheduleNote", " — creating and posting on its schedule.")
+              : td(locale, "pausedKeptNote", " — not creating or posting. Its pages, templates and drafts are kept.")}
           </p>
           {status !== "active" ? (
-            <p className="mt-1 text-xs text-muted">Starting needs a connected Page, a daily limit above zero, and an AI provider set up in Account.</p>
+            <p className="mt-1 text-xs text-muted">{td(locale, "startNeedsNote", "Starting needs a connected Page, a daily limit above zero, and an AI provider set up in Account.")}</p>
           ) : null}
         </div>
         <button
           type="button"
           className={status === "active" ? "action" : "action action-primary"}
           disabled={busy !== ""}
-          onClick={() => void toggleStatus()}
+          onClick={toggleStatus}
         >
-          {busy.startsWith("Started") ? "Starting…" : busy === "Paused" ? "Pausing…" : status === "active" ? "Pause influencer" : "Start influencer"}
+          {busy === "starting" ? td(locale, "startingWord", "Starting…") : busy === "pausing" ? td(locale, "pausingWord", "Pausing…") : status === "active" ? td(locale, "pauseInfluencer", "Pause influencer") : td(locale, "startInfluencer", "Start influencer")}
         </button>
       </section>
       <EditorTabBar
-        tabs={SUB_TABS}
+        tabs={SUB_TABS.map((t) => ({ id: t.id, label: td(locale, t.labelKey, t.labelEn) }))}
         active={activeTab}
         onChange={(id) => setActiveTab(id as SubTabId)}
-        label="Influencer settings"
+        label={td(locale, "influencerSettings", "Influencer settings")}
         idPrefix="influencer-settings"
       />
       {/* All sections stay mounted (hidden when inactive) so switching
           sub-tabs never discards unsaved edits; each keeps its own save. */}
       <section id="influencer-settings-panel-identity" role="tabpanel" aria-labelledby="influencer-settings-tab-identity" className={`panel space-y-4 ${activeTab === "identity" ? "" : "hidden"}`}>
-        <h2 className="font-semibold">Identity</h2>
-        <p className="text-sm text-muted">Who this influencer is. Changes apply to new posts; posts already published stay as they are.</p>
+        <h2 className="font-semibold">{td(locale, "identityWord", "Identity")}</h2>
+        <p className="text-sm text-muted">{td(locale, "identityIntro", "Who this influencer is. Changes apply to new posts; posts already published stay as they are.")}</p>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block text-sm">
-            Name
+            {td(locale, "nameWord", "Name")}
             <input
               className="field mt-1"
               value={name}
@@ -294,44 +292,44 @@ export function InfluencerEditor({
             {nameError ? <span id="influencer-name-error" role="alert" className="mt-1 block text-sm text-danger">{nameError}</span> : null}
           </label>
           <label className="block text-sm">
-            Handle
+            {td(locale, "handleWord", "Handle")}
             <input className="field mt-1" value={handle} onChange={(e) => setHandle(e.target.value)} placeholder="@anna" />
           </label>
           <label className="block text-sm">
-            Niche
-            <input className="field mt-1" value={niche} onChange={(e) => setNiche(e.target.value)} placeholder="e.g. science, finance — or leave blank" />
-            <span className="mt-1 block text-xs text-muted">A niche from the bank sets pacing and caption style. Blank means the general defaults.</span>
+            {td(locale, "nicheWord", "Niche")}
+            <input className="field mt-1" value={niche} onChange={(e) => setNiche(e.target.value)} placeholder={td(locale, "nichePh", "e.g. science, finance — or leave blank")} />
+            <span className="mt-1 block text-xs text-muted">{td(locale, "nicheBankNote", "A niche from the bank sets pacing and caption style. Blank means the general defaults.")}</span>
           </label>
           <label className="block text-sm">
-            Personality traits (comma-separated)
-            <input className="field mt-1" value={adjectives} onChange={(e) => setAdjectives(e.target.value)} placeholder="witty, warm, direct" />
+            {td(locale, "traitsComma", "Personality traits (comma-separated)")}
+            <input className="field mt-1" value={adjectives} onChange={(e) => setAdjectives(e.target.value)} placeholder={td(locale, "traitsPh", "witty, warm, direct")} />
           </label>
           <label className="block text-sm">
-            Personality
-            <input className="field mt-1" value={personality} onChange={(e) => setPersonality(e.target.value)} placeholder="e.g. bold and funny" />
+            {td(locale, "personalityWord", "Personality")}
+            <input className="field mt-1" value={personality} onChange={(e) => setPersonality(e.target.value)} placeholder={td(locale, "personalityPh", "e.g. bold and funny")} />
           </label>
           <label className="block text-sm">
-            Tone
-            <input className="field mt-1" value={tone} onChange={(e) => setTone(e.target.value)} placeholder="e.g. short and punchy" />
+            {td(locale, "toneLabel", "Tone")}
+            <input className="field mt-1" value={tone} onChange={(e) => setTone(e.target.value)} placeholder={td(locale, "tonePh", "e.g. short and punchy")} />
           </label>
           <label className="block text-sm sm:col-span-2">
-            Writing style
-            <input className="field mt-1" value={writingStyle} onChange={(e) => setWritingStyle(e.target.value)} placeholder="e.g. one idea per post, ends with a question" />
+            {td(locale, "writingStyle", "Writing style")}
+            <input className="field mt-1" value={writingStyle} onChange={(e) => setWritingStyle(e.target.value)} placeholder={td(locale, "writingStylePh", "e.g. one idea per post, ends with a question")} />
           </label>
           <label className="block text-sm sm:col-span-2">
-            Description
+            {td(locale, "descriptionWord", "Description")}
             <textarea className="field mt-1" rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
           </label>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" className="action action-primary" disabled={busy !== "" || !identityDirty} onClick={() => void saveIdentity()}>
-            {busy === "Identity" ? "Saving…" : "Save identity"}
+            {busy === "identity" ? td(locale, "saving", "Saving…") : td(locale, "saveIdentity", "Save identity")}
           </button>
-          {identityDirty ? <span role="status" className="text-sm font-medium text-warning">Unsaved changes</span> : null}
+          {identityDirty ? <span role="status" className="text-sm font-medium text-warning">{td(locale, "unsavedChanges", "Unsaved changes")}</span> : null}
         </div>
       </section>
       <section id="influencer-settings-panel-pages" role="tabpanel" aria-labelledby="influencer-settings-tab-pages" className={`panel space-y-4 ${activeTab === "pages" ? "" : "hidden"}`}>
-        <h2 className="font-semibold">Pages it feeds</h2>
+        <h2 className="font-semibold">{td(locale, "pagesItFeeds", "Pages it feeds")}</h2>
         <div className="grid gap-2 sm:grid-cols-2">
           {pages.map((p) => (
             <label key={p.id} className="flex min-h-11 items-center gap-3 text-sm">
@@ -344,98 +342,89 @@ export function InfluencerEditor({
           <button
             className="action"
             disabled={busy !== "" || !pageIds.length}
-            onClick={() => void run("Pages", () => apiPostJson(`/influencers/${influencerId}/pages`, { page_ids: pageIds }))}
+            onClick={() => void run("pages", td(locale, "pagesWord", "Pages"), () => apiPostJson(`/influencers/${influencerId}/pages`, { page_ids: pageIds }))}
           >
-            {busy === "Pages" ? "Saving…" : "Save pages"}
+            {busy === "pages" ? td(locale, "saving", "Saving…") : td(locale, "savePages", "Save pages")}
           </button>
         </div>
         <label className="flex min-h-11 items-center gap-3 text-sm">
           <input type="checkbox" checked={instagramCrosspost} onChange={(e) => setInstagramCrosspost(e.target.checked)} />
-          Cross-post feed posts to the linked Instagram account
+          {td(locale, "igCrosspostFeed", "Cross-post feed posts to the linked Instagram account")}
         </label>
         {instagramCrosspostEnabled == null ? (
-          <p className="text-xs text-muted">Never chosen for this existing influencer, so it is off until you turn it on and save. New influencers start with it on.</p>
+          <p className="text-xs text-muted">{td(locale, "igCrosspostNeverChosen", "Never chosen for this existing influencer, so it is off until you turn it on and save. New influencers start with it on.")}</p>
         ) : null}
         <button
           className="action"
           disabled={busy !== ""}
-          onClick={() => void run("Instagram cross-post", () => apiPatchJson(`/influencers/${influencerId}`, { instagram_crosspost_enabled: instagramCrosspost }))}
+          onClick={() => void run("ig", td(locale, "igCrosspostLabel", "Instagram cross-post"), () => apiPatchJson(`/influencers/${influencerId}`, { instagram_crosspost_enabled: instagramCrosspost }))}
         >
-          {busy === "Instagram cross-post" ? "Saving…" : "Save Instagram setting"}
+          {busy === "ig" ? td(locale, "saving", "Saving…") : td(locale, "saveIgSetting", "Save Instagram setting")}
         </button>
       </section>
       <section id="influencer-settings-panel-templates" role="tabpanel" aria-labelledby="influencer-settings-tab-templates" className={`panel space-y-4 ${activeTab === "templates" ? "" : "hidden"}`}>
-        <h2 className="font-semibold">Preferred templates</h2>
-        <p className="text-sm text-muted">
-          Pick the templates this influencer may use — quote/image, carousel, video, motion and
-          story. Leave a family empty for its defaults.
-        </p>
+        <h2 className="font-semibold">{td(locale, "preferredTemplates", "Preferred templates")}</h2>
+        <p className="text-sm text-muted">{td(locale, "preferredTemplatesHelp", "Pick the templates this influencer may use — quote/image, carousel, video, motion and story. Leave a family empty for its defaults.")}</p>
         <TemplatePicker
           families={templateFamilies}
           catalogError={catalogError}
+          retryCatalog={retryCatalog}
           selected={templateIds}
           onChange={setTemplateIds}
         />
         <button
           className="action"
           disabled={busy !== ""}
-          onClick={() => void run("Templates", () => apiPostJson(`/influencers/${influencerId}/templates`, { preferred_templates: templateIds }))}
+          onClick={() => void run("templates", td(locale, "templatesWord", "Templates"), () => apiPostJson(`/influencers/${influencerId}/templates`, { preferred_templates: templateIds }))}
         >
-          {busy === "Templates" ? "Saving…" : "Save templates"}
+          {busy === "templates" ? td(locale, "saving", "Saving…") : td(locale, "saveTemplates", "Save templates")}
         </button>
       </section>
       <section id="influencer-settings-panel-captions" role="tabpanel" aria-labelledby="influencer-settings-tab-captions" className={`panel space-y-4 ${activeTab === "captions" ? "" : "hidden"}`}>
-        <h2 className="font-semibold">Caption styles</h2>
-        <p className="text-sm text-muted">
-          The AI picks each video template&apos;s caption font, colours and stroke by default. Change
-          any of them per template — your choice wins for this influencer.
-        </p>
+        <h2 className="font-semibold">{td(locale, "captionStyles", "Caption styles")}</h2>
+        <p className="text-sm text-muted">{td(locale, "captionStylesHelp", "The AI picks each video template's caption font, colours and stroke by default. Change any of them per template — your choice wins for this influencer.")}</p>
         <CaptionStylesPanel influencerId={influencerId} />
       </section>
       <section id="influencer-settings-panel-schedule" role="tabpanel" aria-labelledby="influencer-settings-tab-schedule" className={`panel space-y-4 ${activeTab === "schedule" ? "" : "hidden"}`}>
-        <h2 className="font-semibold">Schedule &amp; topics</h2>
+        <h2 className="font-semibold">{td(locale, "scheduleTopics", "Schedule & topics")}</h2>
         <label className="block text-sm">
-          Posts per day
+          {td(locale, "postsPerDay", "Posts per day")}
           <input className="field mt-1" type="number" min={1} max={48} value={frequency} onChange={(e) => setFrequency(Number(e.target.value))} />
         </label>
         <div className="flex flex-wrap gap-3">
           <button
             className="action"
             disabled={busy !== ""}
-            onClick={() => void run("Schedule", () => apiPostJson(`/influencers/${influencerId}/schedule`, { posting_frequency: frequency }))}
+            onClick={() => void run("schedule", td(locale, "scheduleNoun", "Schedule"), () => apiPostJson(`/influencers/${influencerId}/schedule`, { posting_frequency: frequency }))}
           >
-            {busy === "Schedule" ? "Saving…" : "Save schedule"}
+            {busy === "schedule" ? td(locale, "saving", "Saving…") : td(locale, "saveSchedule", "Save schedule")}
           </button>
           <button
             className="action"
             disabled={busy !== ""}
-            onClick={() => void run("Ingest", () => apiPostJson(`/influencers/${influencerId}/ingest`, {}))}
+            onClick={() => void run("ingest", td(locale, "ingestWord", "Ingest"), () => apiPostJson(`/influencers/${influencerId}/ingest`, {}))}
           >
-            {busy === "Ingest" ? "Fetching…" : "Fetch topics from feeds now"}
+            {busy === "ingest" ? td(locale, "fetchingWord", "Fetching…") : td(locale, "fetchTopicsNow", "Fetch topics from feeds now")}
           </button>
         </div>
       </section>
       <section id="influencer-settings-panel-screenshot" role="tabpanel" aria-labelledby="influencer-settings-tab-screenshot" className={`panel space-y-4 ${activeTab === "screenshot" ? "" : "hidden"}`}>
-        <h2 className="font-semibold">Screenshot post</h2>
-        <p className="text-sm text-muted">
-          Snapshot a post or a comment from a public URL and repost it with your own caption. The
-          caption passes a quality check first — a failing caption is held and nothing is captured. The
-          snapshot goes only to channels that accept image posts or stories.
-        </p>
+        <h2 className="font-semibold">{td(locale, "screenshotPost", "Screenshot post")}</h2>
+        <p className="text-sm text-muted">{td(locale, "screenshotHelp", "Snapshot a post or a comment from a public URL and repost it with your own caption. The caption passes a quality check first — a failing caption is held and nothing is captured. The snapshot goes only to channels that accept image posts or stories.")}</p>
         <label className="block text-sm">
-          Post or comment URL
+          {td(locale, "postCommentUrl", "Post or comment URL")}
           <input className="field mt-1" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/post/123" />
         </label>
         <label className="block text-sm">
-          Your caption
+          {td(locale, "yourCaption", "Your caption")}
           <textarea className="field mt-1" rows={3} value={caption} onChange={(e) => setCaption(e.target.value)} />
         </label>
         <button
           className="action action-primary"
           disabled={busy !== "" || !url.trim() || !caption.trim()}
-          onClick={() => void run("Screenshot", () => apiPostJson(`/influencers/${influencerId}/screenshot`, { url: url.trim(), caption: caption.trim() }))}
+          onClick={() => void run("screenshot", td(locale, "screenshotWord", "Screenshot"), () => apiPostJson(`/influencers/${influencerId}/screenshot`, { url: url.trim(), caption: caption.trim() }))}
         >
-          {busy === "Screenshot" ? "Capturing…" : "Capture & create screenshot post"}
+          {busy === "screenshot" ? td(locale, "capturingWord", "Capturing…") : td(locale, "captureScreenshotPost", "Capture & create screenshot post")}
         </button>
       </section>
     </div>

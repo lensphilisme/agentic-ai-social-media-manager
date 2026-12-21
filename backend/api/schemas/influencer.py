@@ -7,6 +7,10 @@ Phase 2 additions are: ``niche``, Eliza-style ``persona`` JSON,
 """
 from __future__ import annotations
 
+import json
+
+from typing import Annotated
+
 from pydantic import Field, model_validator
 from backend.validation import StrictBaseModel, validate_posting_schedule
 
@@ -29,26 +33,49 @@ class _ScheduleChecked(StrictBaseModel):
             validate_posting_schedule(values["posting_schedule"])
         return values
 
+    @model_validator(mode="before")
+    @classmethod
+    def _check_bounded_json(cls, values):
+        # Wave 114: persona/template_colors/caption_styles were stored
+        # unbounded (16 MiB body -> row echoed on every list call).
+        # Generous serialized caps, mirroring workspace import bounds.
+        if isinstance(values, dict):
+            for field, cap in (("persona", 65_536),
+                               ("template_colors", 8_192),
+                               ("caption_styles", 32_768)):
+                raw = values.get(field)
+                if raw is None:
+                    continue
+                if not isinstance(raw, dict) or len(raw) > 100:
+                    raise ValueError(f"{field} must be an object with at most 100 entries")
+                try:
+                    size = len(json.dumps(raw))
+                except (TypeError, ValueError, RecursionError):
+                    raise ValueError(f"{field} must be JSON data") from None
+                if size > cap:
+                    raise ValueError(f"{field} is too large")
+        return values
+
 
 class InfluencerCreateRequest(_ScheduleChecked):
     user_id: int
     name: str = Field(..., min_length=1, max_length=255)
-    description: str = ""
-    niche: str = ""
+    description: str = Field(default="", max_length=10_000)
+    niche: str = Field(default="", max_length=255)
     persona: dict = Field(default_factory=dict)
     page_ids: list[int] = Field(..., min_length=1, max_length=100)
-    preferred_templates: list[str] = Field(default_factory=list, max_length=100)
+    preferred_templates: list[Annotated[str, Field(max_length=128)]] = Field(default_factory=list, max_length=100)
     template_colors: dict = Field(default_factory=dict)
     # Caption style editor — per-template overrides, keyed by video-template
     # key (+ optional "default"); empty = AI/template defaults.
     caption_styles: dict = Field(default_factory=dict)
     watermark_enabled: bool = True
-    watermark_text: str = ""
-    watermark_position: str = "bottom-right"
-    watermark_logo: str = ""
-    personality: str = ""
-    tone: str = ""
-    writing_style: str = ""
+    watermark_text: str = Field(default="", max_length=255)
+    watermark_position: str = Field(default="bottom-right", max_length=50)
+    watermark_logo: str = Field(default="", max_length=500)
+    personality: str = Field(default="", max_length=500)
+    tone: str = Field(default="", max_length=255)
+    writing_style: str = Field(default="", max_length=255)
     posting_frequency: int = Field(default=1, ge=1, le=48)
     posting_schedule: dict = Field(default_factory=dict)
     instagram_crosspost_enabled: bool = True
@@ -66,23 +93,23 @@ class InfluencerUpdateRequest(_ScheduleChecked):
         return values
 
     name: str | None = Field(default=None, min_length=1, max_length=255)
-    description: str | None = None
-    niche: str | None = None
+    description: str | None = Field(default=None, max_length=10_000)
+    niche: str | None = Field(default=None, max_length=255)
     persona: dict | None = None
     page_ids: list[int] | None = Field(default=None, min_length=1, max_length=100)
-    preferred_templates: list[str] | None = Field(default=None, max_length=100)
+    preferred_templates: list[Annotated[str, Field(max_length=128)]] | None = Field(default=None, max_length=100)
     template_colors: dict | None = None
     caption_styles: dict | None = None
     watermark_enabled: bool | None = None
-    watermark_text: str | None = None
-    watermark_position: str | None = None
-    watermark_logo: str | None = None
-    personality: str | None = None
-    tone: str | None = None
-    writing_style: str | None = None
+    watermark_text: str | None = Field(default=None, max_length=255)
+    watermark_position: str | None = Field(default=None, max_length=50)
+    watermark_logo: str | None = Field(default=None, max_length=500)
+    personality: str | None = Field(default=None, max_length=500)
+    tone: str | None = Field(default=None, max_length=255)
+    writing_style: str | None = Field(default=None, max_length=255)
     posting_frequency: int | None = Field(default=None, ge=1, le=48)
     posting_schedule: dict | None = None
-    status: str | None = None
+    status: str | None = Field(default=None, max_length=50)
     instagram_crosspost_enabled: bool | None = None
 
 
@@ -91,7 +118,7 @@ class PageSelectionRequest(StrictBaseModel):
 
 
 class TemplatesRequest(StrictBaseModel):
-    preferred_templates: list[str] = Field(default_factory=list, max_length=100)
+    preferred_templates: list[Annotated[str, Field(max_length=128)]] = Field(default_factory=list, max_length=100)
 
 
 class ScheduleRequest(_ScheduleChecked):
@@ -100,10 +127,10 @@ class ScheduleRequest(_ScheduleChecked):
 
 
 class ScreenshotRequest(StrictBaseModel):
-    url: str = Field(..., min_length=1)
-    caption: str = Field(..., min_length=1)
+    url: str = Field(..., min_length=1, max_length=2048)
+    caption: str = Field(..., min_length=1, max_length=2000)
     # Author handle, only needed when it cannot be derived from the URL.
-    handle: str | None = None
+    handle: str | None = Field(default=None, max_length=255)
 
 
 class InfluencerResponse(StrictBaseModel):
@@ -120,9 +147,9 @@ class InfluencerResponse(StrictBaseModel):
     template_colors: dict = Field(default_factory=dict)
     caption_styles: dict = Field(default_factory=dict)
     watermark_enabled: bool = True
-    watermark_text: str = ""
-    watermark_position: str = "bottom-right"
-    watermark_logo: str = ""
+    watermark_text: str = Field(default="", max_length=255)
+    watermark_position: str = Field(default="bottom-right", max_length=50)
+    watermark_logo: str = Field(default="", max_length=500)
     personality: str
     tone: str
     writing_style: str

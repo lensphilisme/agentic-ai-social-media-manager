@@ -231,3 +231,92 @@ the app says "not measured yet" and leaves that post out of averages. Instagram
 numbers stay "not measured yet" until Meta approves the Instagram insights
 permission. Best-time-to-post says "not enough data" until enough measured
 posts exist. Honest gaps beat fake precision.
+
+
+## How do I get help inside the app? What are the shortcuts?
+
+Press **?** anywhere for searchable help (held posts, Instagram retries,
+quota, clone, undo…). **Ctrl/⌘ K** or **/** searches screens and actions —
+quick actions, pinned and recent show before you type. Star a sidebar row
+to pin it; Recent remembers where you have been. Keyboard: `g` then a
+letter jumps (`g s` Studio, `g m` Comments, `g l` Scheduler, `g n`
+Notifications, `g i` Ideas, `g j` Series, `g w` Growth, `g u` Account).
+Comments/approvals: `j`/`k` move, `x` select, `a` approve, `i` ignore
+(comments), `Shift+A` select all. Shortcuts pause while you type. Small
+**?** tooltips next to controls explain them in place (tap works too).
+
+## What does Clone copy? Why is the copy paused?
+
+**Clone** (Agents / Influencers lists) copies the full configuration in one
+click: Pages, persona/voice, templates, caption styles, watermark,
+guardrails, topic sources and keywords. It does **not** copy posts or
+history, and the copy **starts paused** on purpose — so two agents never
+post the same thing while you rename/tweak it. Activate it when ready.
+Creating from scratch is also faster now: wizard **presets** set mix,
+frequency and voice in one click, and **Skip to review** jumps past
+optional steps (name + Page is enough; defaults stay editable).
+
+## I refreshed and lost my form / deleted something by mistake
+
+Long forms (agent/influencer editors and the create-agent wizard, Studio, Topics) **autosave a draft**
+on this device — reopen the form and use the **Restore** banner; saving
+clears the draft. Deletes of topics, ideas, series, caption presets,
+media-pool items and similar show an **Undo** toast: the delete only
+commits when the toast expires (~8 seconds), so Undo fully cancels it.
+Security actions are the exception — revoking an API key, deleting a
+webhook, or removing a team member asks to confirm and applies immediately,
+so a revoked key never stays live during an undo window. Held/failed posts
+are never deleted for you; they stay visible with their reason.
+
+## A page failed to load / I went offline. Is my data lost?
+
+No. A failed page offers **Try again** in place (no full reload), and if
+you went offline it retries by itself when the connection returns. Slow
+once-then-fine is the free server waking (a "Waking the server up" banner
+counts the seconds, up to about a minute, also on the sign-in screen) —
+keep the page open and wait rather than re-submitting, so you do not
+create duplicates. If an action's result is
+uncertain (for example a publish that timed out), check Facebook/Instagram
+itself before retrying.
+
+## Can I use the app in Spanish or Haitian Creole?
+
+Yes. Tap **EN**, **ES** or **HT** at the top of the screen (a small language
+menu on phones; also on the sign-in screen and in Account). Menus, buttons
+and more screens switch language, and the choice is saved on this device.
+Anything not translated yet (including the in-app help answers) stays in
+English — nothing breaks. This does **not** change the language your posts
+are written in: that is set per agent, and each Page can override it. A post
+clearly written in the wrong language for its agent/Page is held by the
+quality check, with the reason shown. Short
+guides: [USER_GUIDE_ES_HT.md](USER_GUIDE_ES_HT.md) (resumen en español /
+rezime an kreyòl ayisyen, with a plain-language glossary).
+
+## "Your session expired" — did I lose my work?
+
+No. You were signed out after being away. Tap **Sign in again** on the
+banner: after signing in you return to the exact page and view you were on
+(a copied link to a signed-in screen works the same way). Drafts autosaved
+on this device are kept — use the **Restore** banner. Secret fields (Page
+tokens, passwords) are never autosaved, so re-enter those. Changing your
+password signs out your other sessions on purpose.
+
+## Why can't I see webhooks?
+
+Webhooks (under **Notifications**) are **workspace admin/owner only** —
+viewers and editors cannot see, add, test or delete them, because the
+addresses can carry secrets. Ask a workspace admin; nothing is broken.
+Admins: the receiver address must start with `https://`, deliveries are
+signed with the secret shown once when you add the webhook, and the
+delivery log offers a test send and per-delivery retry.
+
+## Caption burn-in failed. Do I start over?
+
+Usually not. "Burned in" means the caption words are drawn into the video
+picture itself. While it runs the job shows as **burning** (progress, not
+stuck), and transcription/burn-in counts toward your daily text limit. If
+the burn step fails after the words were transcribed, the transcript is
+kept — run burn-in again on the same job. If it failed before any usable
+transcript was saved, transcribe again first; the message says which. A
+burn interrupted by a server restart is recovered and its daily-limit use
+refunded.

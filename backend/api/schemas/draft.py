@@ -9,10 +9,10 @@ from backend.validation import StrictBaseModel, validate_scheduled_time
 
 class DraftGenerateRequest(StrictBaseModel):
     agent_id: int
-    topic: str
-    content_type: str = Field(default="text_post", description="text_post|meme_post|quote_image|carousel_post|reel_script")
+    topic: str = Field(max_length=2000)
+    content_type: str = Field(default="text_post", max_length=50, description="text_post|meme_post|quote_image|carousel_post|reel_script")
     variants: int = Field(default=3, ge=1, le=5)
-    max_chars: int | None = 600
+    max_chars: int | None = Field(default=600, ge=1, le=10000)
 
 
 class DraftVariantResponse(StrictBaseModel):
@@ -28,7 +28,7 @@ class DraftResponse(StrictBaseModel):
     id: int
     agent_id: int
     page_id: int
-    topic: str
+    topic: str = Field(max_length=2000)
     content_type: str
     status: str
     guardrails_report: dict

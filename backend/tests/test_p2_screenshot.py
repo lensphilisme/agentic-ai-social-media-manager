@@ -347,9 +347,15 @@ class ManualScreenshotRouteTests(P2ScreenshotTestBase):
 
     def test_rejects_private_and_file_urls(self):
         client = self.api_client()
-        for url in ("http://127.0.0.1:8000/post", "http://localhost/post"):
-            resp = self._post(client, url=url)
-            self.assertEqual(resp.status_code, 400, url)
+        # Wave 105: a private-IP host is schema-invalid
+        # (validate_http_url rejects internal hosts) -> 422 before any
+        # fetch; "localhost" passes the schema's single-label exception
+        # and is refused by the downstream SSRF guard -> 400. Neither
+        # is ever fetched.
+        resp = self._post(client, url="http://127.0.0.1:8000/post")
+        self.assertEqual(resp.status_code, 422)
+        resp = self._post(client, url="http://localhost/post")
+        self.assertEqual(resp.status_code, 400)
         # Wave 11: non-http(s) scheme is schema-invalid -> 422 before fetch.
         resp = self._post(client, url="file:///tmp/x.html")
         self.assertEqual(resp.status_code, 422)

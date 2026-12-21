@@ -58,13 +58,22 @@ _SIMPLE_SIGNALS: tuple[tuple[str, float], ...] = (
     ("studio", 0.2), ("scale", 0.12), ("gravity", 0.12), ("season", 0.12),
     ("seasons", 0.12), ("night", 0.08), ("dark", 0.08), ("coin", 0.12),
     ("ice", 0.1), ("freeze", 0.1), ("stabilizer", 0.18),
+    ("rocket", 0.15), ("clock", 0.15), ("magnet", 0.15),
+    ("tree", 0.1), ("flame", 0.1), ("launch", 0.1),
+    ("duplicate", 0.12), ("double", 0.1), ("fall", 0.08),
+    ("float", 0.1), ("spin", 0.1), ("rotate", 0.1),
+    ("car", 0.1), ("house", 0.1), ("heart", 0.1), ("flip", 0.12),
+    ("garden", 0.08), ("space", 0.1),
 )
 
-_KNOWN_OBJECTS = {"moon", "earth", "sun", "ocean", "coin", "ice"}
+_KNOWN_OBJECTS = {"moon", "earth", "sun", "ocean", "coin", "ice",
+                  "flame", "tree", "rocket", "clock", "magnet",
+                  "car", "house", "heart"}
 _KNOWN_EFFECTS = {
     "vanish", "shrink", "grow", "tide_drop", "darken", "eclipse_gone",
     "seasons", "wobble", "stabilize", "orbit", "freeze", "melt",
-    "question", "present",
+    "question", "present", "burst", "drop", "duplicate", "float_up",
+    "flip",
 }
 
 
@@ -80,7 +89,15 @@ def complexity_score(*, topic: str, beat: str, spec: dict | None = None,
     score = 0.32  # a generic what-if beat is mostly studio geometry
     reasons: list[str] = []
     for word, weight in _COMPLEX_SIGNALS:
-        if re.search(rf"\b{re.escape(word)}\b", text):
+        m = re.search(rf"\b{re.escape(word)}\b", text)
+        if m:
+            # Wave 16 calibration: "no crowd, just the moon" is a
+            # studio beat — a negated complex signal does not count.
+            before = text[:m.start()].split()[-3:]
+            if any(w in ("no", "not", "without", "never", "nobody",
+                         "nothing") for w in before):
+                reasons.append(f"negated complex signal {word!r} (ignored)")
+                continue
             score += weight
             reasons.append(f"complex signal {word!r} (+{weight:.2f})")
     for word, weight in _SIMPLE_SIGNALS:
@@ -97,7 +114,8 @@ def complexity_score(*, topic: str, beat: str, spec: dict | None = None,
         if spec.get("effect") in _KNOWN_EFFECTS:
             score -= 0.08
             reasons.append(f"known in-place effect {spec['effect']!r} (-0.08)")
-        if spec.get("setting") in ("teal_studio", "night_studio"):
+        if spec.get("setting") in ("teal_studio", "night_studio",
+                                   "space", "garden", "city"):
             score -= 0.08
             reasons.append(f"studio setting {spec['setting']!r} (-0.08)")
     words = len((beat or "").split())

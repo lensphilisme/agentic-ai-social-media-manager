@@ -1,8 +1,10 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { apiPatchJson, apiPostJson, friendlyNetworkError } from "@/lib/api";
 import { InstallAppButton } from "@/components/PwaManager";
+import { previewBackup, type BackupPreview } from "@/lib/account-ux";
+import { bool, isRec, num, numOrNull, str } from "@/lib/api-shape";
 
 type ImportResult = {
   agents_created: number; agents_skipped: number;
@@ -32,14 +34,30 @@ const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
 const MAX_PARTS = 100;
 
 function formatBytes(bytes: number | undefined): string {
-  if (!bytes && bytes !== 0) return "unknown size";
+  if (typeof bytes !== "number" || !Number.isFinite(bytes)) return "unknown size";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
 }
 
+function cleanMediaEntry(raw: unknown): MediaEntry {
+  if (!isRec(raw)) return {};
+  return {
+    key: typeof raw.key === "string" ? raw.key.slice(0, 500) : undefined,
+    size_bytes: numOrNull(raw.size_bytes) ?? undefined,
+    sha256: typeof raw.sha256 === "string" ? raw.sha256.slice(0, 100) : undefined,
+    data_b64: typeof raw.data_b64 === "string" ? raw.data_b64 : null,
+    omitted_reason: typeof raw.omitted_reason === "string"
+      ? raw.omitted_reason.slice(0, 500) : null,
+  };
+}
+
 function omittedMedia(data: ExportData): MediaEntry[] {
-  return (data.media ?? []).filter((entry) => entry.omitted_reason || !entry.data_b64);
+  // Wave 69: media may arrive as a non-array / null entries from a
+  // drifted export or a hand-edited import file.
+  const media = Array.isArray(data.media) ? data.media : [];
+  return media.map(cleanMediaEntry)
+    .filter((entry) => entry.omitted_reason || !entry.data_b64);
 }
 
 function saveJson(data: unknown, filename: string) {
@@ -76,6 +94,21 @@ export function BackupPanel() {
   const [omitted, setOmitted] = useState<MediaEntry[]>([]);
   const [omittedFrom, setOmittedFrom] = useState<"export" | "import" | "">("");
   const fileRef = useRef<HTMLInputElement>(null);
+  // Wave 31: choosing a file only PREVIEWS it; nothing imports until
+  // the explicit button. Previously picking a file imported at once.
+  const [pending, setPending] = useState<{ name: string; data: ExportData; preview: BackupPreview } | null>(null);
+  const [lastBackupOverride, setLastBackupOverride] = useState("");
+  const storedBackup = useSyncExternalStore(
+    () => () => {},
+    () => { try { return localStorage.getItem("agentic:last-backup") ?? ""; } catch { return ""; } },
+    () => "",
+  );
+  const lastBackup = lastBackupOverride || storedBackup;
+  function rememberBackup() {
+    const stamp = new Date().toISOString().slice(0, 10);
+    try { localStorage.setItem("agentic:last-backup", stamp); } catch { /* ignore */ }
+    setLastBackupOverride(stamp);
+  }
 
   async function fetchExport(mediaOffset?: number): Promise<ExportData> {
     const query = mediaOffset === undefined ? "" : `?media_offset=${mediaOffset}`;
@@ -84,7 +117,12 @@ export function BackupPanel() {
       signal: AbortSignal.timeout(60000),
     }).catch((cause: unknown) => { throw friendlyNetworkError(cause); });
     if (!res.ok) throw new Error("Export failed. Try again in a moment.");
-    return await res.json() as ExportData;
+    const data: unknown = await res.json().catch(() => null);
+    // Wave 69: a wrong-shape export must not download as a "backup".
+    if (!isRec(data)) {
+      throw new Error("Export failed — the server sent an incomplete answer. Try again in a moment.");
+    }
+    return data as ExportData;
   }
 
   async function downloadExport() {
@@ -97,13 +135,14 @@ export function BackupPanel() {
       const data = await fetchExport();
       const stamp = new Date().toISOString().slice(0, 10);
       saveJson(data, `agentic-panel-backup-${stamp}.json`);
+      rememberBackup();
       const left = omittedMedia(data);
       setOmitted(left);
       setOmittedFrom(left.length ? "export" : "");
       setNotice(
         `Backup downloaded: ${data.agents?.length ?? 0} agents, ${data.pages?.length ?? 0} pages, ` +
         `${data.posts?.length ?? 0} posts${data.posts_truncated ? " (post list truncated at the export limit)" : ""}, ` +
-        `${(data.media?.length ?? 0) - left.length} media files included` +
+        `${(Array.isArray(data.media) ? data.media.length : 0) - left.length} media files included` +
         `${left.length ? `, ${left.length} media file${left.length === 1 ? "" : "s"} left out (listed below)` : ""}. ` +
         "Page access tokens and API keys are never included.");
     } catch (e) {
@@ -135,9 +174,11 @@ export function BackupPanel() {
           ? data
           : { ...data, posts: [], comments: [] };
         saveJson(payload, `agentic-panel-backup-${stamp}-part-${part}.json`);
-        included += (data.media ?? []).filter((entry) => entry.data_b64).length;
+        included += (Array.isArray(data.media) ? data.media : [])
+          .map(cleanMediaEntry).filter((entry) => entry.data_b64).length;
         left.push(...omittedMedia(data));
-        offset = data.media_chunk?.next_offset ?? null;
+        offset = isRec(data.media_chunk)
+          ? numOrNull(data.media_chunk.next_offset) : null;
         if (offset !== null) {
           // Give the browser a beat between downloads; it may ask
           // once to allow multiple downloads from this site.
@@ -151,6 +192,7 @@ export function BackupPanel() {
       }
       setOmitted(left);
       setOmittedFrom(left.length ? "export" : "");
+      rememberBackup();
       setNotice(
         `Backup downloaded in ${part} part${part === 1 ? "" : "s"}: ${included} media files included` +
         `${left.length ? `, ${left.length} left out (listed below)` : ""}. ` +
@@ -164,36 +206,69 @@ export function BackupPanel() {
     }
   }
 
-  async function importFile(file: File) {
-    setBusy("import");
-    setError("");
-    setNotice("");
-    setResult(null);
-    setOmitted([]);
-    setOmittedFrom("");
+  async function chooseFile(file: File) {
+    setError(""); setNotice(""); setResult(null); setPending(null);
     try {
       if (file.size > MAX_IMPORT_BYTES) {
         throw new Error("That file is over 5 MB. Export a fresh backup (in parts if the media library is large) and import that.");
       }
       let parsed: unknown;
-      try {
-        parsed = JSON.parse(await file.text());
-      } catch {
-        throw new Error("That file is not valid JSON. Choose a backup exported from here.");
-      }
+      try { parsed = JSON.parse(await file.text()); }
+      catch { throw new Error("That file is not valid JSON. Choose a backup exported from here."); }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error("That file is not a backup export object.");
       }
       const data = parsed as ExportData;
+      setPending({ name: file.name, data, preview: previewBackup(data) });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not read that file.");
+    } finally {
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }
+
+  async function importPending() {
+    if (!pending) return;
+    const { data } = pending;
+    setBusy("import"); setError(""); setNotice(""); setResult(null);
+    setOmitted([]); setOmittedFrom("");
+    try {
       const left = omittedMedia(data);
-      const outcome = await apiPostJson<ImportResult>("/workspace/import", {
-        ...(parsed as Record<string, unknown>),
+      const rawOutcome: unknown = await apiPostJson("/workspace/import", {
+        ...(data as Record<string, unknown>),
         duplicate_policy: duplicatePolicy,
         restore_posts: restorePosts,
       });
+      if (!isRec(rawOutcome)) {
+        throw new Error("Import could not be confirmed — check Agents before importing again, so nothing is duplicated.");
+      }
+      const strList = (v: unknown) => Array.isArray(v)
+        ? v.filter((x): x is string => typeof x === "string").map((x) => x.slice(0, 1000))
+        : [];
+      const outcome: ImportResult = {
+        agents_created: num(rawOutcome.agents_created),
+        agents_skipped: num(rawOutcome.agents_skipped),
+        caption_presets_created: num(rawOutcome.caption_presets_created),
+        settings_applied: strList(rawOutcome.settings_applied),
+        media_restored: numOrNull(rawOutcome.media_restored) ?? undefined,
+        media_skipped: numOrNull(rawOutcome.media_skipped) ?? undefined,
+        media_deduped: numOrNull(rawOutcome.media_deduped) ?? undefined,
+        media_omitted: numOrNull(rawOutcome.media_omitted) ?? undefined,
+        posts_created: numOrNull(rawOutcome.posts_created) ?? undefined,
+        posts_skipped: numOrNull(rawOutcome.posts_skipped) ?? undefined,
+        posts_deduped: numOrNull(rawOutcome.posts_deduped) ?? undefined,
+        comments_created: numOrNull(rawOutcome.comments_created) ?? undefined,
+        comments_skipped: numOrNull(rawOutcome.comments_skipped) ?? undefined,
+        comments_deduped: numOrNull(rawOutcome.comments_deduped) ?? undefined,
+        restore_posts: bool(rawOutcome.restore_posts),
+        errors: strList(rawOutcome.errors),
+        warnings: strList(rawOutcome.warnings),
+        note: str(rawOutcome.note, "", 1000),
+      };
       setResult(outcome);
       setOmitted(left);
       setOmittedFrom(left.length ? "import" : "");
+      setPending(null);
       setNotice(
         `Import finished: ${outcome.agents_created} agent${outcome.agents_created === 1 ? "" : "s"} created (paused), ` +
         `${outcome.agents_skipped} skipped, ${outcome.caption_presets_created} caption presets restored` +
@@ -202,10 +277,7 @@ export function BackupPanel() {
           : ", posts/comments not restored (opt-in was off)"}.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Import failed.");
-    } finally {
-      setBusy("");
-      if (fileRef.current) fileRef.current.value = "";
-    }
+    } finally { setBusy(""); }
   }
 
   async function showOnboarding() {
@@ -249,6 +321,7 @@ export function BackupPanel() {
           if your library is bigger, download the backup in parts instead
           and every file that fits in a part is included.
         </p>
+        {lastBackup ? <p className="text-sm text-muted" role="status">Last backup downloaded on this device: {lastBackup}. Backups are manual — download a fresh one after big changes.</p> : <p className="text-sm text-warning" role="status">No backup has been downloaded on this device yet.</p>}
         <div className="flex flex-wrap gap-2">
           <button type="button" className="action action-primary min-h-11" disabled={busy !== ""} onClick={() => void downloadExport()}>
             {busy === "export" ? "Preparing backup…" : "Download backup (JSON)"}
@@ -300,14 +373,36 @@ export function BackupPanel() {
               className="field mt-1 min-h-11"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) void importFile(file);
+                if (file) void chooseFile(file);
               }}
             />
           </label>
           {busy === "import" ? <p role="status" className="text-sm text-muted">Importing…</p> : null}
+          {pending ? (
+            <div className="space-y-3 rounded-xl bg-inset p-3 text-sm" role="status">
+              <p className="font-medium">Ready to import “{pending.name}” — nothing has been imported yet.</p>
+              <p className="text-muted">
+                {pending.preview.agents} agents · {pending.preview.pages} pages · {pending.preview.posts} posts · {pending.preview.comments} comments · {pending.preview.mediaIncluded} media files included
+                {pending.preview.mediaOmitted ? ` · ${pending.preview.mediaOmitted} media left out` : ""}
+                {pending.preview.partInfo ? ` · ${pending.preview.partInfo}` : ""}
+              </p>
+              {pending.preview.warnings.map((w) => <p key={w} className="text-warning">{w}</p>)}
+              <p className="text-muted">
+                Agents come back paused and re-link to Pages already connected here.
+                {restorePosts ? " Posts/comments will be restored (scheduled ones as unapproved drafts)." : " Posts/comments stay reference-only (opt-in is off)."}
+                {duplicatePolicy === "create" ? " Same-name agents will be duplicated." : " Same-name agents will be skipped."}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="action action-primary min-h-11" disabled={busy !== ""} onClick={() => void importPending()}>
+                  {busy === "import" ? "Importing…" : "Import this backup"}
+                </button>
+                <button type="button" className="action min-h-11" disabled={busy !== ""} onClick={() => setPending(null)}>Cancel</button>
+              </div>
+            </div>
+          ) : null}
         </div>
-        {notice ? <p role="status" className="rounded-lg bg-emerald-400/10 p-3 text-sm text-success">{notice}</p> : null}
-        {error ? <p role="alert" className="rounded-lg bg-rose-400/10 p-3 text-sm text-danger">{error}</p> : null}
+        {notice ? <p role="status" className="rounded-lg bg-[color-mix(in_srgb,var(--success)_10%,transparent)] p-3 text-sm text-success">{notice}</p> : null}
+        {error ? <p role="alert" className="rounded-lg bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] p-3 text-sm text-danger">{error}</p> : null}
         {result ? (
           <div className="space-y-3 text-sm">
             <h3 className="font-semibold">Restore summary</h3>
@@ -332,7 +427,7 @@ export function BackupPanel() {
           </div>
         ) : null}
         {omitted.length ? (
-          <div className="space-y-2 rounded-lg bg-amber-400/10 p-3 text-sm">
+          <div className="space-y-2 rounded-lg bg-[color-mix(in_srgb,var(--warning)_8%,transparent)] p-3 text-sm">
             <h3 className="font-semibold text-warning">
               {omitted.length} media file{omitted.length === 1 ? "" : "s"}{" "}
               {omittedFrom === "import" ? (omitted.length === 1 ? "was not in this backup file" : "were not in this backup file") : "left out of this backup"}

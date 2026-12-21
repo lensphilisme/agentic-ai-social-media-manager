@@ -11,15 +11,15 @@ class StabilityImageInput(StrictBaseModel):
     - image_b64 (base64 bytes, no data: prefix)
     """
 
-    image_url: str | None = Field(default=None, description="Public URL to an image (http/https)")
-    image_b64: str | None = Field(default=None, description="Base64 image bytes (no data: prefix)")
-    mime_type: str | None = Field(default=None, description="Optional MIME type override, e.g. image/png")
+    image_url: str | None = Field(default=None, max_length=2048, description="Public URL to an image (http/https)")
+    image_b64: str | None = Field(default=None, max_length=12 * 1024 * 1024, description="Base64 image bytes (no data: prefix)")
+    mime_type: str | None = Field(default=None, max_length=128, description="Optional MIME type override, e.g. image/png")
 
 
 class RemoveBackgroundRequest(StrictBaseModel):
     agent_id: int | None = Field(default=None, description="Optional agent id to associate the stored asset")
     input: StabilityImageInput
-    output_format: str = Field(default="png", description='png or webp (Stability remove-background)')
+    output_format: str = Field(default="png", max_length=16, description='png or webp (Stability remove-background)')
     return_b64: bool = False
 
 
@@ -33,20 +33,20 @@ class RemoveBackgroundResponse(StrictBaseModel):
 
 class ReplaceBgRelightStartRequest(StrictBaseModel):
     subject_image: StabilityImageInput
-    background_prompt: str | None = None
+    background_prompt: str | None = Field(default=None, max_length=10000)
     background_reference: StabilityImageInput | None = None
 
     light_reference: StabilityImageInput | None = None
-    light_source_direction: str | None = None
-    light_source_strength: float | None = None
+    light_source_direction: str | None = Field(default=None, max_length=64)
+    light_source_strength: float | None = Field(default=None, ge=0, le=1)
 
-    foreground_prompt: str | None = None
-    negative_prompt: str | None = None
+    foreground_prompt: str | None = Field(default=None, max_length=10000)
+    negative_prompt: str | None = Field(default=None, max_length=10000)
     preserve_original_subject: bool | None = None
-    original_background_depth: float | None = None
+    original_background_depth: float | None = Field(default=None, ge=0, le=1)
     keep_original_background: bool | None = None
-    seed: int | None = None
-    output_format: str = Field(default="png", description="png or webp")
+    seed: int | None = Field(default=None, ge=0, le=4294967295)
+    output_format: str = Field(default="png", max_length=16, description="png or webp")
 
 
 class ReplaceBgRelightStartResponse(StrictBaseModel):
@@ -60,9 +60,9 @@ class AsyncResultStatusResponse(StrictBaseModel):
 
 
 class ReplaceBgRelightDownloadAndStoreRequest(StrictBaseModel):
-    job_id: str
+    job_id: str = Field(max_length=128)
     agent_id: int | None = Field(default=None, description="Optional agent id to associate the stored asset")
-    output_format: str = Field(default="png", description="png or webp")
+    output_format: str = Field(default="png", max_length=16, description="png or webp")
     return_b64: bool = False
 
 

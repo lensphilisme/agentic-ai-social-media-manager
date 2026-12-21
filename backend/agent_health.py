@@ -11,8 +11,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy import case, func
+from sqlalchemy.orm import Session, load_only, selectinload
 
 from backend.models.agent import Agent
 from backend.models.agent_action_log import AgentActionLog
@@ -79,79 +79,133 @@ def _quota(db: Session, user: User, now: datetime) -> dict:
 
 
 def agent_health(db: Session, *, user_id: int,
-                 now: datetime | None = None) -> dict:
+                 now: datetime | None = None, summary: bool = False,
+                 quota_only: bool = False) -> dict:
     now = now or datetime.now(timezone.utc)
     user = db.get(User, user_id)
     quota = _quota(db, user, now) if user else {
         "scope": "account", "day": now.date().isoformat(), "timezone": "UTC",
         "text_used": 0, "text_limit": 0, "image_used": 0, "image_limit": 0,
     }
+    if quota_only:
+        # Wave 50: QuotaBar (dashboard) needs only the account quota;
+        # it used to download every agent's health to read one dict.
+        return {"generated_at": now.isoformat(), "quota": quota}
     quota_exhausted = (
         quota["text_limit"] <= 0 or quota["text_used"] >= quota["text_limit"]
     )
     week_ago = now - timedelta(days=7)
+    # Wave 14: batch every per-agent aggregate. This was 7+ queries
+    # per agent plus a lazy pages load each (183 SQL for 20 agents);
+    # now a fixed ~9 queries however many agents the account has.
+    # Wave 50: column-only rows. Health reads identity/status/schedule
+    # off the agent and name/platform/credential state off its Pages;
+    # the full config (instructions, mixes, hashtag bank) and Page
+    # credential columns never leave the database for this endpoint.
     agents = (
-        db.query(Agent).filter(Agent.user_id == user_id)
+        db.query(Agent).options(
+            load_only(Agent.id, Agent.user_id, Agent.page_id, Agent.name,
+                      Agent.status, Agent.posting_frequency,
+                      Agent.posting_schedule),
+            selectinload(Agent.pages).load_only(
+                Page.id, Page.user_id, Page.page_name, Page.platform,
+                Page.credential_issue_at))
+        .filter(Agent.user_id == user_id)
         .order_by(Agent.name).all()
     )
-    items: list[dict] = []
-    for agent in agents:
-        last_run = (
-            db.query(OrchestratorRun)
-            .filter(OrchestratorRun.agent_id == agent.id,
+    agent_ids = [int(a.id) for a in agents]
+    last_runs: dict[int, OrchestratorRun] = {}
+    last_action: dict[int, datetime] = {}
+    counts_by_agent: dict[int, dict[str, int]] = {}
+    overdue_by_agent: dict[int, int] = {}
+    next_by_agent: dict[int, datetime] = {}
+    failed_runs_by_agent: dict[int, int] = {}
+    last_failed_error: dict[int, str] = {}
+    primary_map: dict[int, Page] = {}
+    if agent_ids:
+        latest_run_ids = (
+            db.query(func.max(OrchestratorRun.id))
+            .filter(OrchestratorRun.agent_id.in_(agent_ids),
                     OrchestratorRun.user_id == user_id)
-            .order_by(OrchestratorRun.id.desc()).first()
-        )
-        last_action_at = (
-            db.query(func.max(AgentActionLog.created_at))
-            .filter(AgentActionLog.agent_id == agent.id).scalar()
-        )
-        last_run_at = _aware(last_run.created_at) if last_run else _aware(last_action_at)
-
-        counts = {
-            status: int(count)
-            for status, count in db.query(Post.post_status, func.count(Post.id))
-            .filter(Post.agent_id == agent.id)
-            .group_by(Post.post_status).all()
+            .group_by(OrchestratorRun.agent_id))
+        for run in db.query(OrchestratorRun).filter(
+                OrchestratorRun.id.in_(latest_run_ids)).all():
+            last_runs[int(run.agent_id)] = run
+        last_action = {
+            int(agent_id): created
+            for agent_id, created in db.query(
+                AgentActionLog.agent_id, func.max(AgentActionLog.created_at))
+            .filter(AgentActionLog.agent_id.in_(agent_ids))
+            .group_by(AgentActionLog.agent_id).all()
         }
-        queue_depth = counts.get("scheduled", 0) + counts.get("queued", 0)
-        overdue = int(
-            db.query(func.count(Post.id))
-            .filter(Post.agent_id == agent.id,
-                    Post.post_status.in_(("scheduled", "queued")),
-                    Post.scheduled_time.isnot(None),
-                    Post.scheduled_time < now)
-            .scalar() or 0
-        )
-        next_scheduled = (
-            db.query(func.min(Post.scheduled_time))
-            .filter(Post.agent_id == agent.id,
-                    Post.post_status.in_(("scheduled", "queued")),
-                    Post.scheduled_time.isnot(None),
-                    Post.scheduled_time >= now)
-            .scalar()
-        )
-        failed_runs_7d = int(
-            db.query(func.count(OrchestratorRun.id))
-            .filter(OrchestratorRun.agent_id == agent.id,
+        queued = Post.post_status.in_(("scheduled", "queued"))
+        for agent_id, status, count in (
+                db.query(Post.agent_id, Post.post_status, func.count(Post.id))
+                .filter(Post.agent_id.in_(agent_ids))
+                .group_by(Post.agent_id, Post.post_status).all()):
+            counts_by_agent.setdefault(int(agent_id), {})[status] = int(count)
+        for agent_id, overdue, next_scheduled in (
+                db.query(
+                    Post.agent_id,
+                    func.coalesce(func.sum(case(
+                        (queued & Post.scheduled_time.isnot(None)
+                         & (Post.scheduled_time < now), 1), else_=0)), 0),
+                    func.min(case(
+                        (queued & Post.scheduled_time.isnot(None)
+                         & (Post.scheduled_time >= now),
+                         Post.scheduled_time))))
+                .filter(Post.agent_id.in_(agent_ids))
+                .group_by(Post.agent_id).all()):
+            overdue_by_agent[int(agent_id)] = int(overdue or 0)
+            if next_scheduled is not None:
+                next_by_agent[int(agent_id)] = next_scheduled
+        failed_runs_by_agent = {
+            int(agent_id): int(count)
+            for agent_id, count in db.query(
+                OrchestratorRun.agent_id, func.count(OrchestratorRun.id))
+            .filter(OrchestratorRun.agent_id.in_(agent_ids),
                     OrchestratorRun.user_id == user_id,
                     OrchestratorRun.status == "failed",
                     OrchestratorRun.created_at >= week_ago)
-            .scalar() or 0
-        )
-        last_failed_post = (
-            db.query(Post)
-            .filter(Post.agent_id == agent.id, Post.post_status == "failed")
-            .order_by(Post.id.desc()).first()
-        )
+            .group_by(OrchestratorRun.agent_id).all()
+        }
+        latest_failed_ids = (
+            db.query(func.max(Post.id))
+            .filter(Post.agent_id.in_(agent_ids),
+                    Post.post_status == "failed")
+            .group_by(Post.agent_id))
+        for post_id, agent_id, error in (
+                db.query(Post.id, Post.agent_id, Post.error_message)
+                .filter(Post.id.in_(latest_failed_ids)).all()):
+            if error:
+                last_failed_error[int(agent_id)] = str(error)[:300]
+        primary_ids = {int(a.page_id) for a in agents if a.page_id}
+        if primary_ids:
+            primary_map = {
+                int(page.id): page
+                for page in db.query(Page).options(load_only(
+                    Page.id, Page.user_id, Page.page_name, Page.platform,
+                    Page.credential_issue_at))
+                .filter(Page.id.in_(primary_ids)).all()
+            }
+    items: list[dict] = []
+    for agent in agents:
+        last_run = last_runs.get(int(agent.id))
+        last_run_at = (_aware(last_run.created_at) if last_run
+                       else _aware(last_action.get(int(agent.id))))
+        counts = counts_by_agent.get(int(agent.id), {})
+        queue_depth = counts.get("scheduled", 0) + counts.get("queued", 0)
+        overdue = overdue_by_agent.get(int(agent.id), 0)
+        next_scheduled = next_by_agent.get(int(agent.id))
+        failed_runs_7d = failed_runs_by_agent.get(int(agent.id), 0)
         last_error = None
         if last_run is not None and last_run.status == "failed" and last_run.error:
             last_error = str(last_run.error)[:300]
-        elif last_failed_post is not None and last_failed_post.error_message:
-            last_error = str(last_failed_post.error_message)[:300]
+        elif last_failed_error.get(int(agent.id)):
+            last_error = last_failed_error[int(agent.id)]
 
         pages = []
-        for page in selected_pages(db, agent):
+        for page in selected_pages(db, agent, primary_map=primary_map):
             if page.user_id != user_id:
                 continue
             pages.append({
@@ -187,7 +241,7 @@ def agent_health(db: Session, *, user_id: int,
         else:
             plain, detail = "idle", "Running, with nothing queued right now."
 
-        items.append({
+        item = {
             "agent_id": int(agent.id),
             "name": agent.name,
             "status": agent.status,
@@ -215,7 +269,28 @@ def agent_health(db: Session, *, user_id: int,
             "next_scheduled_post_at": _iso(_aware(next_scheduled)),
             "next_posting_slot_at": _iso(
                 _next_slot(agent, now, quota["timezone"] or "UTC")),
-        })
+        }
+        if summary:
+            # Wave 50 summary=true: the dashboard reads the account
+            # quota once from the top level (the per-agent copy was
+            # the single biggest chunk), queue draft/published and
+            # Page id/platform are never rendered, token_status is
+            # derivable from pages, and nulls are omitted. The
+            # default shape above is unchanged.
+            item["queue"] = {k: item["queue"][k]
+                             for k in ("scheduled", "queued", "overdue")}
+            item["pages"] = [{"name": p["name"],
+                              "token_status": p["token_status"]}
+                             for p in pages]
+            if last_error is None:
+                del item["failures"]["last_error"]
+            for gone in ("quota", "token_status"):
+                del item[gone]
+            for key in ("last_run_at", "last_run_status",
+                        "next_scheduled_post_at", "next_posting_slot_at"):
+                if item[key] is None:
+                    del item[key]
+        items.append(item)
     summary = {
         "agents": len(items),
         "healthy": sum(1 for i in items if i["plain_status"] == "healthy"),

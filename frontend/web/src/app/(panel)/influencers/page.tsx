@@ -1,7 +1,11 @@
 import Link from "next/link";
 import { TopBar } from "@/components/TopBar";
-import { EmptyState } from "@/components/EmptyState";
+import { InfluencerListClient } from "@/components/InfluencerListClient";
+import { DT } from "@/components/LocalizedDeep";
 import { apiGetJson } from "@/lib/server-api";
+
+/** Wave 13A per-route tab/history title. */
+export const metadata = { title: "Influencers · Agentic Panel" };
 
 type Influencer = {
   id: number;
@@ -25,75 +29,32 @@ export default async function InfluencersPage() {
   return (
     <div className="space-y-7">
       <TopBar
-        title="Influencers"
+        title={<DT k="influencersTitle" en={"Influencers"} />}
         right={
           pages.length ? (
             <Link className="action action-primary" href="/influencers/new">
-              Create influencer
+              <DT k="createInfluencer" en={"Create influencer"} />
             </Link>
           ) : (
             <span className="flex flex-col items-end gap-1">
-              <span aria-disabled="true" title="Connect a Facebook Page first" className="action action-primary cursor-not-allowed opacity-50">
-                Create influencer
+              <span aria-disabled="true" className="action action-primary cursor-not-allowed opacity-50">
+                <DT k="createInfluencer" en={"Create influencer"} />
               </span>
               <span className="text-xs text-muted">
-                Connect a Page first — <Link href="/pages/connect" className="underline">connect now</Link>
+                <DT k="connectPageFirstLink" en={"Connect a Page first —"} /> <Link href="/pages/connect" className="underline"><DT k="connectNow" en={"connect now"} /></Link>
               </span>
             </span>
           )
         }
       />
       <p className="text-sm text-muted">
-        An influencer is a persona with its own niche. Pick the pages it feeds — the same
-        brand can run on Facebook, Instagram and TikTok at once — and the AI adapts every
-        post to each channel&apos;s own form. New influencers begin paused.
+        <DT k="influencersIntro" en={"An influencer is a persona with its own niche. Pick the pages it feeds — the same brand can run on Facebook, Instagram and TikTok at once — and the AI adapts every post to each channel's own form. New influencers begin paused."} />
       </p>
-      <div className="grid gap-4 xl:grid-cols-2">
-        {influencers.map((inf) => (
-          <article className="panel space-y-4" key={inf.id}>
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h2 className="break-words text-lg font-semibold">{inf.name}</h2>
-                <p className="mt-1 text-sm text-muted">
-                  {inf.niche ? `Niche: ${inf.niche}` : "No niche set yet"}
-                </p>
-              </div>
-              <span className="status-pill">{inf.status}</span>
-            </div>
-            <p className="break-words text-sm text-foreground/70">{inf.description}</p>
-            <dl className="grid grid-cols-2 gap-3 text-sm">
-              <div>
-                <dt className="text-xs text-muted">Feeds</dt>
-                <dd>
-                  {inf.pages.length
-                    ? inf.pages.map((p) => names.get(p.id) || `${p.platform} #${p.id}`).join(", ")
-                    : "No pages selected"}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted">Posting</dt>
-                <dd>{inf.posting_frequency} per day</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted">Templates</dt>
-                <dd>{inf.preferred_templates.length ? inf.preferred_templates.join(", ") : "Defaults"}</dd>
-              </div>
-            </dl>
-            <Link className="action" href={`/influencers/${inf.id}`}>
-              Open influencer
-            </Link>
-          </article>
-        ))}
-      </div>
-      {!influencers.length ? (
-        <EmptyState
-          icon="influencer"
-          title="No influencers yet"
-          message="An influencer is a persona with its own niche that feeds the Pages you pick. Connect a Page, then create your first one."
-          ctaHref={pages.length ? "/influencers/new" : "/pages/connect"}
-          ctaLabel={pages.length ? "Create influencer" : "Connect a Page"}
-        />
-      ) : null}
+      <InfluencerListClient
+        influencers={influencers}
+        pageNames={Object.fromEntries(names)}
+        hasPages={pages.length > 0}
+      />
     </div>
   );
 }

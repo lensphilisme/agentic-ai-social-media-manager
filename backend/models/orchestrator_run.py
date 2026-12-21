@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.models.base import Base
@@ -17,6 +17,11 @@ class OrchestratorRun(Base):
     """
 
     __tablename__ = "orchestrator_runs"
+    __table_args__ = (
+        Index("idx_orchestrator_runs_agent", "agent_id", "id"),
+        Index("idx_orchestrator_runs_user_agent_status",
+              "user_id", "agent_id", "status", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     agent_id: Mapped[int] = mapped_column(ForeignKey("agents.id"), index=True, nullable=False)

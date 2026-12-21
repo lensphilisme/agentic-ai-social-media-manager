@@ -6,7 +6,7 @@ from backend.validation import StrictBaseModel
 
 class BrowserCaptureRequest(StrictBaseModel):
     agent_id: int = Field(..., description="Agent requesting the capture (used for storage scoping)")
-    url: str
+    url: str = Field(max_length=2048)
     full_page: bool = True
     wait_ms: int = Field(default=1200, ge=0, le=5000)
     viewport_width: int = Field(default=1280, ge=320, le=2560)

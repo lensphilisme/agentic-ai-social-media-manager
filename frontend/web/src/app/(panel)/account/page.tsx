@@ -4,10 +4,28 @@ import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { SectionTabs } from "@/components/SectionTabs";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { AiSettingsPanel } from "@/components/AiSettingsPanel";
-import { BackupPanel } from "@/components/BackupPanel";
-import { ApiKeysPanel } from "@/components/ApiKeysPanel";
+import { LanguageToggle } from "@/components/LanguageToggle";
+import dynamic from "next/dynamic";
+import { ListSkeleton } from "@/components/Skeleton";
+
+// Wave 21: these panels live behind tabs; their code (and their
+// mount fetches) load only when the tab is first opened.
+const PanelLoading = () => <ListSkeleton label="Loading panel…" rows={2} />;
+const AiSettingsPanel = dynamic(
+  () => import("@/components/AiSettingsPanel").then((m) => m.AiSettingsPanel),
+  { loading: PanelLoading },
+);
+const BackupPanel = dynamic(
+  () => import("@/components/BackupPanel").then((m) => m.BackupPanel),
+  { loading: PanelLoading },
+);
+const ApiKeysPanel = dynamic(
+  () => import("@/components/ApiKeysPanel").then((m) => m.ApiKeysPanel),
+  { loading: PanelLoading },
+);
 import { apiDeleteJson, apiGetJson, apiPatchJson, apiPostJson, clearSessionCache } from "@/lib/api";
+import { copyText, passwordStrength, relativeExpiry, searchSettings, securityEventLabel, type SettingsEntry } from "@/lib/account-ux";
+import { bool, cleanRows, droppedNote, idNum, isRec, num, str } from "@/lib/api-shape";
 
 type Settings = {
   timezone: string; daily_text_limit: number; daily_image_limit: number;
@@ -17,17 +35,54 @@ type Session = { id: string; label: string; created_at: string; expires_at: stri
 type SecurityEvent = { id: number; event_type: string; created_at: string };
 
 const input = "mt-2 min-h-11 w-full rounded-lg border border-stroke-2 bg-inset-2 px-3";
-const action = "min-h-11 rounded-lg bg-emerald-400 px-4 font-semibold text-slate-950 disabled:opacity-50";
+const action = "action-solid disabled:opacity-50";
 const secondary = "min-h-11 rounded-lg border border-stroke-2 px-4 disabled:opacity-50";
 const card = "min-w-0 space-y-4 rounded-2xl border border-stroke bg-surface p-4 sm:p-6";
 
 async function loadAccount() {
-  const [settings, sessions, events] = await Promise.all([
-    apiGetJson<Settings>("/account"),
-    apiGetJson<{ items: Session[] }>("/account/sessions"),
-    apiGetJson<{ items: SecurityEvent[] }>("/account/security-events"),
+  const [rawSettings, rawSessions, rawEvents] = await Promise.all([
+    apiGetJson<unknown>("/account"),
+    apiGetJson<unknown>("/account/sessions"),
+    apiGetJson<unknown>("/account/security-events"),
   ]);
-  return { settings, sessions: sessions.items, events: events.items };
+  // Wave 69: whole payload wrong = honest error + Retry; bad
+  // session/event rows drop + count, good rows render.
+  if (!isRec(rawSettings)
+    || !isRec(rawSessions) || !Array.isArray(rawSessions.items)
+    || !isRec(rawEvents) || !Array.isArray(rawEvents.items)) {
+    throw new Error("Account settings could not be loaded — the server sent an incomplete answer. Try again in a moment.");
+  }
+  const settings: Settings = {
+    timezone: str(rawSettings.timezone, "America/New_York", 64),
+    daily_text_limit: num(rawSettings.daily_text_limit),
+    daily_image_limit: num(rawSettings.daily_image_limit),
+    daily_text_used: num(rawSettings.daily_text_used),
+    daily_image_used: num(rawSettings.daily_image_used),
+    totp_enabled: bool(rawSettings.totp_enabled),
+    is_admin: bool(rawSettings.is_admin),
+  };
+  const sessions = cleanRows(rawSessions.items, (row) => {
+    const id = typeof row.id === "string" || typeof row.id === "number"
+      ? String(row.id) : "";
+    if (!id) return null;
+    return {
+      id, label: str(row.label, "Unknown device", 500),
+      created_at: str(row.created_at, "", 100),
+      expires_at: str(row.expires_at, "", 100),
+      current: bool(row.current),
+    } satisfies Session;
+  }, (row) => row.id);
+  const events = cleanRows(rawEvents.items, (row) => {
+    const id = idNum(row.id);
+    return id === null ? null : {
+      id, event_type: str(row.event_type, "event", 100),
+      created_at: str(row.created_at, "", 100),
+    } satisfies SecurityEvent;
+  }, (row) => row.id);
+  return {
+    settings, sessions: sessions.rows, events: events.rows,
+    dropped: sessions.dropped + events.dropped,
+  };
 }
 
 function displayError(error: unknown) {
@@ -77,9 +132,72 @@ const SESSIONS_PER_PAGE = 20;
 
 function SessionRow({ session, timeZone, busy, onRevoke }: { session: Session; timeZone: string; busy: boolean; onRevoke: (id: string) => void }) {
   return <li className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
-    <div className="min-w-0"><p className="break-words text-sm font-medium">{session.current ? "This device" : friendlyDevice(session.label)}</p><p className="text-sm text-muted">{session.current ? `${friendlyDevice(session.label)} · ` : ""}Signed in {dateLabel(session.created_at, timeZone)} · expires {dateLabel(session.expires_at, timeZone)}</p></div>
+    <div className="min-w-0"><p className="break-words text-sm font-medium">{session.current ? "This device" : friendlyDevice(session.label)}</p><p className="text-sm text-muted">{session.current ? `${friendlyDevice(session.label)} · ` : ""}Signed in {dateLabel(session.created_at, timeZone)} · {relativeExpiry(session.expires_at)} ({dateLabel(session.expires_at, timeZone)})</p></div>
     {!session.current && <button className={secondary} disabled={busy} onClick={() => onRevoke(session.id)}>Revoke session</button>}
   </li>;
+}
+
+
+/** Wave 13B settings finder, completed wave 31: multi-term search
+ *  ("AI key", "sign out", "team role") over every account-adjacent
+ *  setting — including webhooks/team/legal, which live on other
+ *  pages and were previously unfindable from here. */
+function SettingsFinder() {
+  const [query, setQuery] = useState("");
+  const matches = searchSettings(query);
+  function jump(entry: SettingsEntry) {
+    setQuery("");
+    if (entry.href) { window.location.href = entry.href; return; }
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", entry.tab ?? "profile");
+    window.history.pushState(null, "", url);
+    // SectionTabs listens for popstate to sync the visible tab.
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    // Tab ids are uid-prefixed (Wave 40); focus the now-selected tab
+    // after SectionTabs has synced from the URL.
+    window.requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+    });
+  }
+  return (
+    <div className="space-y-2">
+      <label className="sr-only" htmlFor="settings-finder">Find a setting</label>
+      <input
+        id="settings-finder"
+        className="field min-h-11 w-full"
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && matches.length) { e.preventDefault(); jump(matches[0]); }
+          if (e.key === "Escape") setQuery("");
+        }}
+        placeholder="Find a setting — try “password”, “AI key”, “team”, “webhook”, “backup”…"
+        aria-describedby="settings-finder-hint"
+      />
+      <p id="settings-finder-hint" className="sr-only">Type to filter settings, Enter jumps to the first match.</p>
+      {query.trim() ? (
+        matches.length ? (
+          <>
+          <p className="text-sm text-muted" role="status">{matches.length} matching setting{matches.length === 1 ? "" : "s"} — Enter opens the first.</p>
+          <ul className="flex flex-wrap gap-2" aria-label="Matching settings">
+            {matches.map((entry) => (
+              <li key={entry.label}>
+                <button type="button" className="action min-h-11" onClick={() => jump(entry)}>
+                  {entry.label} <span className="text-muted">· {entry.where}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          </>
+        ) : (
+          <p className="text-sm text-muted" role="status">
+            No setting matches “{query}”. Try “password”, “key”, “team”, “webhook” or “backup”.
+          </p>
+        )
+      ) : null}
+    </div>
+  );
 }
 
 export default function AccountPage() {
@@ -90,6 +208,9 @@ export default function AccountPage() {
   const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null);
   const [recovery, setRecovery] = useState<string[]>([]);
   const [sessionPage, setSessionPage] = useState(0);
+  const [confirmRevokeOthers, setConfirmRevokeOthers] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [copied, setCopied] = useState("");
 
   /* Sessions are paginated in the UI (20 per page, newest first — the API
      already returns them newest first). The current session is pinned above
@@ -137,10 +258,14 @@ export default function AccountPage() {
     event.preventDefault();
     const form = event.currentTarget;
     const fields = new FormData(form);
+    if (fields.get("new_password") !== fields.get("confirm_password")) {
+      setError("The new password and its confirmation do not match.");
+      return;
+    }
     const ok = await run(() => apiPostJson("/account/password", {
       password: fields.get("password"), new_password: fields.get("new_password"), code: fields.get("code") || "",
     }), "Password changed. Your other sessions have been signed out.");
-    if (ok) form.reset();
+    if (ok) { form.reset(); setNewPassword(""); }
   }
 
   async function changeAuthenticator(event: FormEvent<HTMLFormElement>) {
@@ -155,20 +280,38 @@ export default function AccountPage() {
       }
     } else if (setup) {
       if (await run(async () => {
-        const result = await apiPostJson<{ recovery_codes: string[] }>("/account/totp/confirm", body);
-        setRecovery(result.recovery_codes);
+        const result: unknown = await apiPostJson("/account/totp/confirm", body);
+        const codes = isRec(result) && Array.isArray(result.recovery_codes)
+          ? result.recovery_codes.filter((c): c is string => typeof c === "string")
+          : [];
+        if (!codes.length) {
+          throw new Error("The authenticator was enabled but no recovery codes came back — check Security before relying on it.");
+        }
+        setRecovery(codes);
         setSetup(null);
       }, "Authenticator enabled. Save the recovery codes below.")) form.reset();
     } else {
-      if (await run(async () => setSetup(await apiPostJson<{ secret: string; uri: string }>("/account/totp/setup", body)), "Add the setup key to your authenticator.")) form.reset();
+      if (await run(async () => {
+        const result: unknown = await apiPostJson("/account/totp/setup", body);
+        if (!isRec(result) || typeof result.secret !== "string" || !result.secret) {
+          throw new Error("Authenticator setup could not start — try again in a moment.");
+        }
+        setSetup({
+          secret: result.secret.slice(0, 500),
+          uri: typeof result.uri === "string" ? result.uri.slice(0, 1000) : "",
+        });
+      }, "Add the setup key to your authenticator.")) form.reset();
     }
   }
 
   return <div className="min-w-0 space-y-5">
     <h1 className="text-2xl font-semibold">Account</h1>
-    {notice && <p className="rounded-lg bg-emerald-400/10 p-3 text-sm text-success" role="status">{notice}</p>}
-    {error && <p className="rounded-lg bg-rose-400/10 p-3 text-sm text-danger" role="alert">{error}</p>}
-    {!data ? <div className={card}>{error ? <button className={secondary} onClick={() => void run(async () => {}, "Account loaded.")}>Retry</button> : <p role="status">Loading account settings…</p>}</div> : (
+    <SettingsFinder />
+    {notice && <p className="rounded-lg bg-[color-mix(in_srgb,var(--success)_10%,transparent)] p-3 text-sm text-success" role="status">{notice}</p>}
+    {data && data.dropped > 0 && <p className="rounded-lg bg-[color-mix(in_srgb,var(--warning)_8%,transparent)] p-3 text-sm text-warning" role="alert">{droppedNote(data.dropped, "account record")}</p>}
+    {copied && <p className="text-sm text-muted" role="status">{copied}</p>}
+    {error && <p className="rounded-lg bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] p-3 text-sm text-danger" role="alert">{error}</p>}
+    {!data ? <div className={card}>{error ? <button className={secondary} onClick={() => void run(async () => {}, "Account loaded.")}>Retry</button> : <ListSkeleton label="Loading account settings…" rows={3} />}</div> : (
       /* One tab at a time: the page used to stack all five account sections
          into one long scroll. Tabs group them as Profile & usage / Security /
          Sessions & activity; keepMounted keeps every form mounted so
@@ -208,6 +351,9 @@ export default function AccountPage() {
           <h2 id="appearance-heading" className="text-lg font-semibold">Appearance</h2>
           <p className="text-sm text-muted">Choose light, dark, or follow your device. Your choice is saved on this device.</p>
           <ThemeToggle />
+          <div className="mt-4 border-t border-stroke pt-4">
+            <LanguageToggle />
+          </div>
         </section>
         </div>
             ),
@@ -243,18 +389,24 @@ export default function AccountPage() {
         <form onSubmit={savePassword} className={card}>
           <h2 className="text-lg font-semibold">Change password</h2>
           <label className="block text-sm">Current password<input name="password" type="password" autoComplete="current-password" required className={input} /></label>
-          <label className="block text-sm">New password<input name="new_password" type="password" autoComplete="new-password" minLength={12} maxLength={1024} required className={input} /></label>
+          <label className="block text-sm">New password<input name="new_password" type="password" autoComplete="new-password" minLength={12} maxLength={1024} required className={input} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} aria-describedby="password-strength" /></label>
+          {newPassword ? <p id="password-strength" className="text-sm text-muted" role="status">{passwordStrength(newPassword).label} · {newPassword.length} characters. Changing it signs out your other sessions.</p> : <p id="password-strength" className="text-sm text-muted">At least 12 characters. Changing it signs out your other sessions.</p>}
+          <label className="block text-sm">Confirm new password<input name="confirm_password" type="password" autoComplete="new-password" minLength={12} maxLength={1024} required className={input} /></label>
           {data.settings.totp_enabled && <label className="block text-sm">Authenticator or recovery code<input name="code" autoComplete="one-time-code" required className={input} /></label>}
           <button disabled={busy} className={action}>Change password</button>
         </form>
         <form onSubmit={changeAuthenticator} className={card}>
         <h2 className="text-lg font-semibold">Two-step verification</h2>
         <p className="text-sm text-muted">{data.settings.totp_enabled ? "Your account uses an authenticator code at sign-in." : "Use an authenticator app to require a code at sign-in."}</p>
-        {setup && <div className="rounded-xl bg-inset p-3 text-sm">Enter this key in your authenticator app, then enter its six-digit code.<code className="mt-2 block break-all rounded bg-inset-2 p-2">{setup.secret}</code></div>}
-        {recovery.length > 0 && <div className="rounded-xl bg-amber-400/10 p-3 text-sm text-warning">
+        {setup && <div className="rounded-xl bg-inset p-3 text-sm">Enter this key in your authenticator app, then enter its six-digit code.<code className="mt-2 block break-all rounded bg-inset-2 p-2">{setup.secret}</code><button type="button" className={`${secondary} mt-2`} onClick={() => void copyText(setup.secret).then((ok) => setCopied(ok ? "Setup key copied." : "Copy failed — select the key and copy it manually."))}>Copy setup key</button></div>}
+        {recovery.length > 0 && <div className="rounded-xl bg-[color-mix(in_srgb,var(--warning)_8%,transparent)] p-3 text-sm text-warning">
           <p>Save these single-use recovery codes somewhere private. You can see them here only once.</p>
           <ul className="my-3 grid gap-2 sm:grid-cols-2">{recovery.map(code => <li key={code}><code>{code}</code></li>)}</ul>
-          <button type="button" className={secondary} onClick={() => setRecovery([])}>Hide codes</button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={secondary} onClick={() => void copyText(recovery.join("\n")).then((ok) => setCopied(ok ? "Recovery codes copied." : "Copy failed — save them manually."))}>Copy all codes</button>
+            <button type="button" className={secondary} onClick={() => { const url = URL.createObjectURL(new Blob([recovery.join("\n") + "\n"], { type: "text/plain" })); const a = document.createElement("a"); a.href = url; a.download = "agentic-panel-recovery-codes.txt"; a.click(); URL.revokeObjectURL(url); }}>Download codes (.txt)</button>
+            <button type="button" className={secondary} onClick={() => setRecovery([])}>Hide codes</button>
+          </div>
         </div>}
         <label className="block max-w-md text-sm">Current password<input name="password" type="password" autoComplete="current-password" required className={input} /></label>
         {(setup || data.settings.totp_enabled) && <label className="block max-w-md text-sm">{setup ? "Authenticator code" : "Authenticator or recovery code"}<input name="code" autoComplete="one-time-code" required className={input} /></label>}
@@ -270,6 +422,16 @@ export default function AccountPage() {
         <div className="grid items-start gap-4 lg:grid-cols-[3fr_2fr]">
       <section className={card} aria-labelledby="sessions-heading">
         <h2 id="sessions-heading" className="text-lg font-semibold">Active sessions</h2>
+        <p className="text-sm text-muted">{otherSessions.length === 0 ? "Only this device is signed in." : `${otherSessions.length} other session${otherSessions.length === 1 ? "" : "s"} signed in. Revoking one signs that device out immediately.`}</p>
+        {otherSessions.length > 0 && (confirmRevokeOthers ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg bg-[color-mix(in_srgb,var(--warning)_8%,transparent)] p-3 text-sm">
+            <span>Sign out all {otherSessions.length} other session{otherSessions.length === 1 ? "" : "s"}? This device stays signed in.</span>
+            <button type="button" className={action} disabled={busy} onClick={() => { setConfirmRevokeOthers(false); void run(() => apiPostJson("/account/sessions/revoke-others", {}), "All other sessions signed out."); }}>Yes, sign them out</button>
+            <button type="button" className={secondary} disabled={busy} onClick={() => setConfirmRevokeOthers(false)}>Cancel</button>
+          </div>
+        ) : (
+          <button type="button" className={secondary} disabled={busy} onClick={() => setConfirmRevokeOthers(true)}>Sign out all other devices</button>
+        ))}
         {currentSession && <ul className="divide-y divide-stroke"><SessionRow session={currentSession} timeZone={data.settings.timezone} busy={busy} onRevoke={id => void run(() => apiDeleteJson(`/account/sessions/${id}`), "Session revoked.")} /></ul>}
         <ul className="divide-y divide-stroke">{pageSessions.map(session => <SessionRow key={session.id} session={session} timeZone={data.settings.timezone} busy={busy} onRevoke={id => void run(() => apiDeleteJson(`/account/sessions/${id}`), "Session revoked.")} />)}</ul>
         <div className="flex items-center justify-between gap-3 pt-1">
@@ -280,7 +442,7 @@ export default function AccountPage() {
       </section>
       <section className={card} aria-labelledby="security-heading">
         <h2 id="security-heading" className="text-lg font-semibold">Recent security activity</h2>
-        {data.events.length ? <ul className="divide-y divide-stroke">{data.events.slice(0, 12).map(event => <li key={event.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm"><span className="capitalize">{event.event_type.replaceAll("_", " ")}</span><time className="text-muted" dateTime={event.created_at}>{dateLabel(event.created_at, data.settings.timezone)}</time></li>)}</ul> : <p className="text-sm text-muted">No security events yet. Sign-ins and account changes will be listed here.</p>}
+        {data.events.length ? <ul className="divide-y divide-stroke">{data.events.slice(0, 12).map(event => <li key={event.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm"><span>{securityEventLabel(event.event_type)}</span><time className="text-muted" dateTime={event.created_at}>{dateLabel(event.created_at, data.settings.timezone)}</time></li>)}</ul> : <p className="text-sm text-muted">No security events yet. Sign-ins and account changes will be listed here.</p>}
       </section>
         </div>
             ),

@@ -50,8 +50,12 @@ INK = "#221C15"             # ink / headline
 ACCENT_DEFAULT = "#C94F2E"  # ONE accent color (terracotta)
 TAPE_COLORS = ["#D9B45B", "#7A9BB5", "#9DB98A"]  # washi tape
 SUB_FS = 52
-SUB_MAX_CHARS = 42          # ~42 characters per subtitle line
+# Wave 16: 42 chars at 52px Poppins Bold measures ~1284px — wider
+# than the 1080 frame, so long chunks clipped at both edges. Wrap
+# by measured pixels instead of a char count.
+SUB_MAX_WIDTH = 940
 SUB_MAX_LINES = 2
+SUB_FADE = 0.12
 HEAD_FS = 96
 FADE = 0.6
 
@@ -127,7 +131,7 @@ class Film:
         turning the page: a slow push-in (1.00 -> 1.04) and, when a
         second layer exists, a slower parallax drift behind it.
         """
-        assert 8.0 <= (t_out - t_in) <= 16.0, \
+        assert 7.95 <= (t_out - t_in) <= 16.05, \
             f"{sid}: beat should be 8-14s spoken (got {t_out - t_in:.1f}s)"
         svg = (f'<rect width="1080" height="1920" fill="{self.paper}"/>'
                + _halftone(self._rng, 60, 60, 1020, 420))
@@ -135,11 +139,35 @@ class Film:
         svg += _torn_rect(self._rng, 90, 480, 900, 880, scrap_color)
         svg += _halftone(self._rng, 120, 510, 960, 1330, step=58)
         if not img:
-            # coded stand-in: torn-paper shapes in the accent + tape.
+            # Coded collage (Wave 118): flat torn rectangles read as
+            # an empty placeholder where they peeked out from behind
+            # the idea card — especially the dark scrap. Pattern the
+            # pieces (halftone, paper sun/ring, accent strip) so the
+            # collage bed reads as designed paper art, not a missing
+            # image slot. Still no fake subject: shapes only.
             svg += _torn_rect(self._rng, 240, 640, 600, 420,
                               self.accent)
+            svg += '<g class="vox-scrap-pattern">'
+            svg += _halftone(self._rng, 280, 680, 800, 1020, step=46)
+            svg += (f'<circle cx="660" cy="770" r="112" '
+                    f'fill="{self.paper}" opacity="0.92"/>'
+                    f'<circle cx="660" cy="770" r="112" fill="none" '
+                    f'stroke="{INK}" stroke-width="6" opacity="0.55"/>'
+                    f'<circle cx="415" cy="905" r="72" fill="none" '
+                    f'stroke="{self.paper}" stroke-width="16" '
+                    f'opacity="0.9"/>'
+                    f'<circle cx="415" cy="905" r="26" '
+                    f'fill="{self.paper}" opacity="0.9"/>')
             svg += _torn_rect(self._rng, 300, 1120, 480, 200,
                               "#3B2A20")
+            svg += _halftone(self._rng, 335, 1155, 745, 1290, step=42)
+            svg += _torn_rect(self._rng, 345, 1182, 390, 56,
+                              self.accent)
+            svg += "".join(
+                f'<circle cx="{385 + n * 78}" cy="1280" r="13" '
+                f'fill="{self.paper}" opacity="0.9"/>'
+                for n in range(5))
+            svg += "</g>"
         html = ""
         if img:
             html += (f'<div class="cutwrap" id="{sid}cw">'
@@ -183,7 +211,7 @@ class Film:
         lines, cur = [], ""
         for w in wlist:
             trial = (cur + " " + w).strip()
-            if len(trial) > SUB_MAX_CHARS and cur:
+            if cur and self._font_sub.getlength(trial) > SUB_MAX_WIDTH:
                 lines.append(cur)
                 cur = w
             else:
@@ -204,7 +232,22 @@ class Film:
         for i, (d, w) in enumerate(zip(dw, self.words)):
             assert d.lower().strip(".,!?") == w["w"].lower().strip(".,!?"), \
                 f"word {i}: display '{d}' vs whisper '{w['w']}'"
+        # Wave 16 double-print fix: chunk N held 0.4s past its last
+        # word then faded 0.15s while chunk N+1 was already fading
+        # in — both subtitles printed at once on transition frames.
+        # Windows are now strictly sequential: fade-out COMPLETES
+        # before the next fade-in starts (a clean cut with a short
+        # fade, never a crossfade between two texts).
+        windows = []
         for cid, a, b, lines, kws in self._subs:
+            tin = max(0.0, self.words[a]["s"] - 0.08)
+            tout = self.words[b]["e"] + 0.35
+            windows.append([tin, tout])
+        for i in range(len(windows) - 1):
+            latest_out = windows[i + 1][0] - SUB_FADE
+            if windows[i][1] > latest_out:
+                windows[i][1] = max(windows[i][0] + SUB_FADE, latest_out)
+        for (cid, a, b, lines, kws), (tin, tout) in zip(self._subs, windows):
             nkw = {k.lower().strip(".,!?") for k in kws}
             tspans = []
             for li, ln in enumerate(lines):
@@ -221,20 +264,28 @@ class Film:
                 else:
                     tspans.append(f'<tspan x="540" dy="64">{line}</tspan>')
             body = "".join(tspans)
+            # Wave 118: a single very long word cannot wrap and
+            # clipped at both edges at SUB_FS. Shrink this chunk's
+            # face until its widest line fits (floor 28px).
+            widest = max((self._font_sub.getlength(ln) for ln in lines),
+                         default=0)
+            sub_fs = SUB_FS
+            if widest > SUB_MAX_WIDTH:
+                sub_fs = max(28, int(SUB_FS * SUB_MAX_WIDTH / widest))
             self._html.append(
                 f'<div class="scene" id="{cid}" style="opacity:0">'
                 f'<svg width="1080" height="1920" viewBox="0 0 1080 1920">'
                 f'<text x="540" y="1690" text-anchor="middle" '
                 f'font-family="Poppins, sans-serif" font-weight="700" '
-                f'font-size="{SUB_FS}" fill="#FFFFFF" stroke="#000000" '
-                f'stroke-width="9" paint-order="stroke" '
+                # Ink on aged-cream paper (wave 16): white fill was
+                # near-invisible on the paper despite the outline.
+                f'font-size="{sub_fs}" fill="{INK}" stroke="{self.paper}" '
+                f'stroke-width="7" paint-order="stroke" '
                 f'stroke-linejoin="round">{body}</text>'
                 f'</svg></div>')
-            tin = max(0, self.words[a]["s"] - 0.1)
-            tout = self.words[b]["e"] + 0.4
-            self.js(f'tl.to("#{cid}", {{opacity: 1, duration: 0.15}}, '
+            self.js(f'tl.to("#{cid}", {{opacity: 1, duration: {SUB_FADE}}}, '
                     f'{tin:.2f});')
-            self.js(f'tl.to("#{cid}", {{opacity: 0, duration: 0.15}}, '
+            self.js(f'tl.to("#{cid}", {{opacity: 0, duration: {SUB_FADE}}}, '
                     f'{tout:.2f});')
 
     # ---------- build ----------

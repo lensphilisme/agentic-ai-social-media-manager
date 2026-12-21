@@ -48,3 +48,7 @@ class AiSettingsTestOut(StrictBaseModel):
     provider: str
     detail: str
     latency_ms: int | None = None
+    # Wave 36: structured failure class for UI copy/retry guidance.
+    kind: str | None = None
+    retryable: bool | None = None
+    retry_after_s: int | None = None

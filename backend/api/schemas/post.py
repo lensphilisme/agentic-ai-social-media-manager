@@ -18,7 +18,7 @@ class PostCreateRequest(StrictBaseModel):
     content: str = Field(max_length=63206)
     media_url: str | None = None
     media_urls: list[str] = Field(default_factory=list, max_length=10)
-    content_type: str | None = None
+    content_type: str | None = Field(default=None, max_length=50)
     scheduled_time: datetime | None = None
     publish_now: bool = Field(default=False, description="If true, enqueue immediate publish via workers")
     approved: bool = Field(default=False, description="If true, this post is approved for publishing when due")
@@ -70,9 +70,9 @@ class PostUpdateRequest(StrictBaseModel):
     content: str | None = Field(default=None, max_length=63206)
     media_url: str | None = None
     media_urls: list[str] | None = Field(default=None, max_length=10)
-    content_type: str | None = None
+    content_type: str | None = Field(default=None, max_length=50)
     scheduled_time: datetime | None = None
-    post_status: str | None = None
+    post_status: str | None = Field(default=None, max_length=50)
     approved: bool | None = None
 
     _scheduled = field_validator('scheduled_time')(validate_scheduled_time)

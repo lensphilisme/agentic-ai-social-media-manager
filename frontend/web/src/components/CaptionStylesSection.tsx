@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { apiGetJson } from "@/lib/api";
 import { CaptionStylesPanel } from "@/components/CaptionStylesPanel";
 import { apiErrorDetail } from "@/lib/caption-styles";
+import { SearchableSelect } from "@/components/FormKit";
+import { cleanRows, droppedNote, idNum, str } from "@/lib/api-shape";
 
 type Influencer = { id: number; name: string };
 
@@ -16,12 +18,26 @@ export function CaptionStylesSection() {
   const [influencers, setInfluencers] = useState<Influencer[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [error, setError] = useState("");
+  const [dropped, setDropped] = useState(0);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    apiGetJson<Influencer[]>("/influencers")
+    apiGetJson<unknown>("/influencers")
       .then((data) => {
-        if (!cancelled) setInfluencers(data || []);
+        if (cancelled) return;
+        if (!Array.isArray(data)) {
+          setError("The influencer list came back in an unexpected shape, so none are shown. Try again in a moment.");
+          return;
+        }
+        const cleaned = cleanRows<Influencer>(data, (row) => {
+          const id = idNum(row.id);
+          const name = str(row.name, "", 200);
+          return id === null || !name ? null : { id, name };
+        }, (inf) => inf.id);
+        setInfluencers(cleaned.rows);
+        setDropped(cleaned.dropped);
+        setError("");
       })
       .catch((e) => {
         if (!cancelled) setError(apiErrorDetail(e, "Could not load influencers."));
@@ -29,7 +45,7 @@ export function CaptionStylesSection() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [retryNonce]);
 
   const selected = influencers.find((i) => i.id === selectedId) ?? null;
 
@@ -41,32 +57,30 @@ export function CaptionStylesSection() {
         picks them by default — change any of them here and your choice wins for that influencer.
         Gradients work for the fill and the stroke.
       </p>
-      {error ? (
-        <p role="alert" className="panel text-sm text-danger">
-          {error}
+      {dropped > 0 ? (
+        <p role="alert" className="panel text-sm text-warning">
+          {droppedNote(dropped, "influencer")}{" "}
+          <button type="button" className="underline" onClick={() => setRetryNonce((n) => n + 1)}>Try again</button>
         </p>
       ) : null}
-      <label className="block max-w-md text-sm">
-        <span className="text-foreground/80">Influencer</span>
-        <select
-          className="field mt-1"
-          value={selectedId ?? ""}
-          onChange={(e) => setSelectedId(e.target.value ? Number(e.target.value) : null)}
-        >
-          <option value="">Preview only — no influencer selected</option>
-          {influencers.map((inf) => (
-            <option key={inf.id} value={inf.id}>
-              {inf.name}
-            </option>
-          ))}
-        </select>
-      </label>
+      {error ? (
+        <p role="alert" className="panel text-sm text-danger">
+          {error}{" "}
+          <button type="button" className="underline" onClick={() => setRetryNonce((n) => n + 1)}>Try again</button>
+        </p>
+      ) : null}
+      <div className="max-w-md">
+        <SearchableSelect label="Influencer" value={selectedId ? String(selectedId) : ""}
+          allowEmptyLabel="Preview only — no influencer selected"
+          options={influencers.map((inf) => ({ value: String(inf.id), label: inf.name }))}
+          onChange={(v) => setSelectedId(v ? Number(v) : null)} />
+      </div>
       {selected ? (
         <p className="text-sm text-muted">
           Editing caption styles for <strong className="text-foreground/85">{selected.name}</strong>.
         </p>
       ) : null}
-      <CaptionStylesPanel influencerId={selectedId} />
+      <CaptionStylesPanel key={retryNonce} influencerId={selectedId} />
     </section>
   );
 }

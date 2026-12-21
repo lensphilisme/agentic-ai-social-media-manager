@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import re
 import secrets
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -41,11 +42,19 @@ def token_digest(token: str) -> str:
 
 
 def request_token(request: Request) -> str | None:
-    authorization = request.headers.get("authorization", "")
-    if authorization.startswith("Bearer "):
-        return authorization[7:].strip()
-    api_key = request.headers.get("x-api-key")
-    if api_key:
+    # Wave 19: the auth scheme is case-insensitive (RFC 9110) and may be
+    # separated by any whitespace run. Previously "bearer agk_..." was
+    # not recognised as an API key at all and silently fell through to
+    # the cookie session — a scope/identity confusion for clients that
+    # also carry a cookie. A present-but-empty Bearer credential stays
+    # fail-closed ("") instead of falling back to another credential.
+    authorization = request.headers.get("authorization") or ""
+    match = re.match(r"\s*bearer(?:\s+(.*))?\s*$", authorization,
+                     re.IGNORECASE | re.DOTALL)
+    if match:
+        return (match.group(1) or "").strip()
+    api_key = request.headers.get("x-api-key") or ""
+    if api_key.strip():
         return api_key.strip()
     return request.cookies.get(COOKIE_NAME)
 
@@ -82,18 +91,36 @@ def _require_api_key_user(request: Request, token: str) -> User:
         if row is None:
             raise HTTPException(401, "API key is invalid, expired, or revoked",
                                 headers={"WWW-Authenticate": "Bearer"})
-        path = request.url.path or "/"
-        for marker in ("/api/backend", "/api"):
-            if path.startswith(marker + "/"):
-                path = path[len(marker):]
-                break
-        if (path == "/account" or path.startswith("/account/")
-                or path == "/team" or path.startswith("/team/")
-                or path == "/notifications/webhooks"
-                or path.startswith("/notifications/webhooks/")):
+        # Wave 18: normalise like roles.enforce_workspace_role —
+        # "//team", "/api/./team" and friends slipped past the raw
+        # prefix checks while a normalising proxy/router could still
+        # route them. Also block surfaces a leaked key must never
+        # reach regardless of role/scope: full workspace export/import
+        # (backup exfiltration / overwrite), operations CSV export,
+        # and the DM-automation safety toggle.
+        from backend.security.roles import normalize_route_path
+
+        path = normalize_route_path(request.url.path)
+
+        def _under(prefix: str) -> bool:
+            return path == prefix or path.startswith(prefix + "/")
+
+        if (_under("/account") or _under("/team")
+                or _under("/notifications/webhooks")
+                or _under("/dm-automation")
+                or path in {"/workspace/export", "/workspace/import",
+                            "/operations/export.csv"}):
             raise HTTPException(
                 403, "API keys cannot manage account settings, API keys, webhooks, or the team")
-        scopes = set(row.scopes or [])
+        # Wave 19: never trust stored role/scopes blindly — a corrupt or
+        # legacy row with role="owner" (creation forbids it) or scopes
+        # stored as a bare string must fail closed, not escalate.
+        from backend.external_access import KEY_ROLES, SCOPES
+
+        if row.role not in KEY_ROLES:
+            raise HTTPException(403, "This API key has an invalid role; revoke and recreate it")
+        raw_scopes = row.scopes if isinstance(row.scopes, (list, tuple, set)) else []
+        scopes = {s for s in raw_scopes if s in SCOPES}
         needed = "read" if request.method in {"GET", "HEAD", "OPTIONS"} else "write"
         if needed not in scopes:
             raise HTTPException(403, f"This API key does not have the '{needed}' scope")

@@ -33,7 +33,7 @@ export function PageMultiSelect({
   };
   return (
     <div
-      className={`rounded-xl border bg-inset p-2 ${invalid ? "border-rose-400/70 ring-2 ring-rose-400/30" : "border-stroke"}`}
+      className={`rounded-xl border bg-inset p-2 ${invalid ? "border-[color-mix(in_srgb,var(--danger)_70%,transparent)] ring-2 ring-[color-mix(in_srgb,var(--danger)_30%,transparent)]" : "border-stroke"}`}
       role="group"
       aria-label="Pages this agent feeds"
       aria-describedby={invalid ? describedBy : undefined}
@@ -83,7 +83,7 @@ export function PageMultiSelect({
                 <span className="block truncate font-medium text-foreground">
                   {p.page_name || "Unnamed Page"}
                   {isPrimary ? (
-                    <span className="ml-2 rounded-full bg-emerald-400/15 px-2 py-0.5 text-[11px] font-semibold text-success">
+                    <span className="ml-2 rounded-full bg-[color-mix(in_srgb,var(--success)_14%,transparent)] px-2 py-0.5 text-[11px] font-semibold text-success">
                       Primary
                     </span>
                   ) : null}

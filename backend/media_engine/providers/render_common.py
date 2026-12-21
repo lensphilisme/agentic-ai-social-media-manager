@@ -202,7 +202,32 @@ def draw_watermark(
     logo_img = None
     if logo_path:
         try:
-            logo_img = Image.open(str(logo_path)).convert("RGBA")
+            # Wave 114: never Image.open a caller-supplied filesystem
+            # path — a stored watermark_logo was an arbitrary local
+            # file read (another tenant's media pasted into the
+            # attacker's render). Bytes come from the owner-checked
+            # media store (style_kwargs_for_agent); a string is a media
+            # KEY confined under the media root. File/pixel caps stop
+            # a decompression bomb being decoded at full size just to
+            # shrink it to ~150px.
+            if isinstance(logo_path, (bytes, bytearray)):
+                if len(logo_path) > 10 * 1024 * 1024:
+                    raise ValueError("logo too large")
+                import io as _io
+                source = _io.BytesIO(bytes(logo_path))
+            else:
+                from config.settings import settings as _settings
+                root = Path(_settings.media_local_dir).resolve()
+                candidate = (root / str(logo_path)).resolve()
+                if root not in candidate.parents or not candidate.is_file() \
+                        or candidate.stat().st_size > 10 * 1024 * 1024:
+                    raise ValueError("logo outside media storage")
+                source = candidate
+            with Image.open(source) as _opened:
+                if _opened.width * _opened.height > 16_777_216:
+                    raise ValueError("logo dimensions too large")
+                _opened.load()
+                logo_img = _opened.convert("RGBA")
             target_w = max(120, min(180, int(w * 0.15)))
             scale = target_w / logo_img.width
             logo_img = logo_img.resize((target_w, max(1, int(logo_img.height * scale))))
@@ -288,8 +313,13 @@ _SYMBOL_GLYPHS = re.compile("[\u2600-\u27BF]")
 _RTL_FONT_CANDIDATES = {
     "arabic": ("NotoSansArabic", "NotoNaskhArabic", "NotoKufiArabic"),
     "hebrew": ("NotoSansHebrew", "NotoSerifHebrew", "NotoRashiHebrew"),
+    # Wave 39: CJK copy was stripped to nothing (no script, bundled
+    # faces lack the glyphs). Same runtime-discovered system-font
+    # path as RTL; .ttc collections included.
+    "cjk": ("NotoSansCJK", "NotoSerifCJK", "NotoSansSC", "NotoSansJP",
+            "NotoSansKR", "NotoSansTC"),
 }
-_RTL_SAMPLE = {"arabic": "\u0645", "hebrew": "\u05E9"}  # م / ש
+_RTL_SAMPLE = {"arabic": "\u0645", "hebrew": "\u05E9", "cjk": "\u6c49"}  # م / ש
 _rtl_font_path_cache: dict = {}
 _rtl_font_cache: dict = {}
 
@@ -302,6 +332,10 @@ def _script_of(ch: str) -> str | None:
             or 0x08A0 <= o <= 0x08FF or 0xFB50 <= o <= 0xFDFF
             or 0xFE70 <= o <= 0xFEFF):
         return "arabic"
+    if (0x3040 <= o <= 0x30FF or 0x3400 <= o <= 0x4DBF
+            or 0x4E00 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF
+            or 0xF900 <= o <= 0xFAFF):
+        return "cjk"
     return None
 
 
@@ -356,7 +390,9 @@ def _find_system_font(script: str, bold: bool = False) -> Path | None:
                     continue
                 for pattern in (f"**/{family}-{style}.ttf",
                                 f"**/{family}-{style}.otf",
-                                f"**/{family}.ttf", f"**/{family}.otf"):
+                                f"**/{family}-{style}.ttc",
+                                f"**/{family}.ttf", f"**/{family}.otf",
+                                f"**/{family}.ttc"):
                     for candidate in sorted(d.glob(pattern)):
                         if _font_has_glyph(candidate, _RTL_SAMPLE[script]):
                             found = candidate
@@ -402,11 +438,19 @@ def _rtl_supported(script: str | None) -> bool:
         return _raqm_available() and _find_system_font("arabic") is not None
     if script == "hebrew":
         return _find_system_font("hebrew") is not None
+    if script == "cjk":
+        return _find_system_font("cjk") is not None
     return False
 
 
+_CJK_GLYPHS = re.compile(
+    "[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]")
+
+
 def _contains_rtl(text: str) -> bool:
-    return bool(_RTL_GLYPHS.search(text or ""))
+    """Text needing per-run script fonts (RTL or CJK)."""
+    return bool(_RTL_GLYPHS.search(text or "")
+                or _CJK_GLYPHS.search(text or ""))
 
 
 def strip_unsupported_glyphs(text: str, font=None, *, keep_rtl: bool = True) -> str:
@@ -484,7 +528,9 @@ def bidi_runs(text: str) -> list[tuple[str, str, str | None]]:
     classes: list[tuple[str | None, str | None]] = []
     for ch in text:
         script = _script_of(ch)
-        if script:
+        if script == "cjk":
+            classes.append(("ltr", script))
+        elif script:
             classes.append(("rtl", script))
         elif ch in _JOINERS or unicodedata.combining(ch):
             classes.append(classes[-1] if classes else (None, None))
@@ -507,6 +553,8 @@ def bidi_runs(text: str) -> list[tuple[str, str, str | None]]:
                     if classes[j][0]), (None, None))
         if prev[0] and prev[0] == nxt[0]:
             resolved.append((prev[0], prev[1] or nxt[1]))
+        elif prev[1] == "cjk" or nxt[1] == "cjk":
+            resolved.append(("ltr", "cjk"))
         elif base == "rtl":
             resolved.append(("rtl", prev[1] or nxt[1] or base_script))
         else:

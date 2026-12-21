@@ -344,8 +344,17 @@ class XPostFontFloorTests(unittest.TestCase):
         font, lines = _fit_block(draw, long_text, "sans", 32, 1080, 400,
                                  min_size=X_POST_BODY_MIN_FONT)
         self.assertGreaterEqual(font.size, X_POST_BODY_MIN_FONT)
-        kept = _truncate_lines(draw, lines, font, 1080, 400)
-        self.assertLess(len(kept), len(lines))
+        # Wave 20: _fit_block itself truncates visibly at the floor
+        # (callers used to draw past the canvas), so its lines already
+        # fit the box and end with "..."; re-truncating is a no-op.
+        self.assertTrue(lines[-1].endswith("..."))
+        self.assertLessEqual(
+            sum(_text_height(draw, ln, font) for ln in lines), 400)
+        self.assertEqual(_truncate_lines(draw, lines, font, 1080, 400),
+                         lines)
+        # _truncate_lines still cuts an over-height block directly.
+        kept = _truncate_lines(draw, lines * 3, font, 1080, 400)
+        self.assertLess(len(kept), len(lines) * 3)
         self.assertTrue(kept[-1].endswith("..."))
         self.assertLessEqual(
             sum(_text_height(draw, ln, font) for ln in kept), 400)

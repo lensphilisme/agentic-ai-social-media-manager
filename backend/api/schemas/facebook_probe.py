@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Annotated
+
 from pydantic import Field
 from backend.validation import StrictBaseModel
 
@@ -14,7 +16,7 @@ class FacebookGroupProbeRequest(StrictBaseModel):
     """
 
     user_id: int = Field(..., description="Owner user id (MVP: no auth yet)")
-    group_id: str = Field(..., description="Facebook Group id")
+    group_id: str = Field(..., max_length=32, description="Facebook Group id")
 
     # Use one of:
     page_internal_id: int | None = Field(
@@ -35,14 +37,14 @@ class FacebookGroupProbeRequest(StrictBaseModel):
         description="Safety guard: must be true to actually attempt the post test.",
     )
     post_message: str | None = Field(
-        default=None,
+        default=None, max_length=5000,
         description="Message to post when include_post_test=true and confirm_post_test=true.",
     )
 
 
 class FacebookListGroupsRequest(StrictBaseModel):
-    user_access_token: str = Field(..., description="User access token (not stored).")
-    limit: int = Field(default=25, description="Max groups to return (best-effort).")
+    user_access_token: str = Field(..., max_length=8192, description="User access token (not stored).")
+    limit: int = Field(default=25, ge=1, le=100, description="Max groups to return (best-effort).")
 
 
 class FacebookGroupInfo(StrictBaseModel):
@@ -60,8 +62,8 @@ class FacebookListGroupsResponse(StrictBaseModel):
 
 class FacebookGroupProbeBatchRequest(StrictBaseModel):
     user_id: int = Field(..., description="Owner user id (MVP: no auth yet)")
-    group_ids: list[str] = Field(..., max_length=50, description="Group IDs to probe")
-    user_access_token: str = Field(..., description="User access token (not stored).")
+    group_ids: list[Annotated[str, Field(max_length=32)]] = Field(..., max_length=50, description="Group IDs to probe")
+    user_access_token: str = Field(..., max_length=8192, description="User access token (not stored).")
     limit: int = Field(default=10, ge=1, le=50, description="Max groups to probe from group_ids")
 
 

@@ -43,8 +43,8 @@ class PacingUpdateRequest(StrictBaseModel):
     chapter_rhythm_s: float | None = Field(
         default=None, ge=BOUNDS["chapter_rhythm_s"][0], le=BOUNDS["chapter_rhythm_s"][1]
     )
-    caption_template_key: str | None = None
-    hook_style: str | None = None
+    caption_template_key: str | None = Field(default=None, max_length=64)
+    hook_style: str | None = Field(default=None, max_length=64)
 
 
 def _log_change(db: Session, niche: str, field: str, old, new, reason: str) -> None:

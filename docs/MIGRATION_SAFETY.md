@@ -145,3 +145,20 @@ things that actually break or silently change behaviour:
 - No running two app versions against one database during a rollback
   window beyond a brief deploy overlap — both run migrations at boot
   and the older one does not know the newer data semantics.
+
+## Upgrade fixtures round 2 (Wave 22)
+
+`backend/tests/test_wave22_backend.py::MigrationFixturesRound2Tests`
+covers the shapes Wave 10's pre-wave fixture did not: a
+**partial/interrupted** schema (some later columns already present,
+only the first `schema_revisions` stamp recorded), legacy
+duplicates in *every* unique-indexed column at once
+(`platform_post_id`, `generation_key`, `request_key`, page ref —
+each index skipped with a named warning, none bricks boot;
+`uq_posts_request_key` was made best-effort in this wave, it
+previously raised), an unknown table/column from another branch
+preserved untouched, whitespace-only scheduled posts failed by the
+safety update, row checksums identical before/after, rerun
+idempotent, and a file-backed DB upgraded, closed, reopened and
+re-migrated. Still SQLite-proven only; live Postgres remains the
+unproven leg (see POSTGRES_VERIFICATION.md).

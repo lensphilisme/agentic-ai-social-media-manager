@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiDeleteJson, apiGetJson, apiPostJson, apiPutJson } from "@/lib/api";
 import { GatewayHealthPanel } from "@/components/GatewayHealth";
+import { providerKeyWarning } from "@/lib/account-ux";
+import { bool, isRec, numOrNull, str } from "@/lib/api-shape";
 
 type ProviderId = "env" | "muse" | "gemini" | "groq" | "openai" | "anthropic";
 
@@ -54,18 +56,59 @@ function displayError(error: unknown) {
   return "That could not be completed. Check your inputs and try again.";
 }
 
+const PROVIDER_IDS: ProviderId[] = ["env", "muse", "gemini", "groq", "openai", "anthropic"];
+
+/** Wave 69: whole settings payload wrong = honest error + Retry;
+ * unknown provider ids fall back to the server default. */
+function cleanAiSettings(raw: unknown): AiSettings {
+  if (!isRec(raw)) {
+    throw new Error("AI provider settings could not be loaded — try again in a moment.");
+  }
+  const provider = PROVIDER_IDS.includes(raw.provider as ProviderId)
+    ? (raw.provider as ProviderId) : "env";
+  const savedProvider = PROVIDER_IDS.includes(raw.saved_key_provider as ProviderId)
+    ? (raw.saved_key_provider as ProviderId) : null;
+  const envKeys: Record<string, boolean> = {};
+  if (isRec(raw.env_keys_configured)) {
+    for (const [k, v] of Object.entries(raw.env_keys_configured)) envKeys[k] = bool(v);
+  }
+  return {
+    provider,
+    has_saved_key: bool(raw.has_saved_key),
+    saved_key_masked: typeof raw.saved_key_masked === "string"
+      ? raw.saved_key_masked.slice(0, 100) : null,
+    saved_key_provider: savedProvider,
+    saved_key_active: bool(raw.saved_key_active),
+    env_provider: str(raw.env_provider, "env", 50),
+    env_keys_configured: envKeys,
+    updated_at: typeof raw.updated_at === "string" ? raw.updated_at : null,
+  };
+}
+
+function cleanTestResult(raw: unknown): TestResult {
+  if (!isRec(raw)) {
+    throw new Error("The provider test could not be confirmed — try again in a moment.");
+  }
+  return {
+    ok: bool(raw.ok), provider: str(raw.provider, "", 50),
+    detail: str(raw.detail, "The provider test finished.", 1000),
+    latency_ms: numOrNull(raw.latency_ms),
+  };
+}
+
 export function AiSettingsPanel() {
   const [settings, setSettings] = useState<AiSettings | null>(null);
   const [provider, setProvider] = useState<ProviderId>("env");
   const [apiKey, setApiKey] = useState("");
   const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState<"save" | "test" | "clear" | null>(null);
+  const [busy, setBusy] = useState<"save" | "test" | "clear" | "test-save" | null>(null);
+  const [showKey, setShowKey] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [testResult, setTestResult] = useState<TestResult | null>(null);
 
   const load = useCallback(async () => {
-    const value = await apiGetJson<AiSettings>("/account/ai-settings");
+    const value = cleanAiSettings(await apiGetJson<unknown>("/account/ai-settings"));
     setSettings(value);
     setProvider(value.provider);
     return value;
@@ -73,13 +116,15 @@ export function AiSettingsPanel() {
 
   useEffect(() => {
     let mounted = true;
-    load()
-      .catch((err) => { if (mounted) setError(displayError(err)); })
-      .finally(() => { if (mounted) setLoading(false); });
-    return () => { mounted = false; };
+    const kickoff = window.setTimeout(() => {
+      load()
+        .catch((err) => { if (mounted) setError(displayError(err)); })
+        .finally(() => { if (mounted) setLoading(false); });
+    }, 0);
+    return () => { mounted = false; window.clearTimeout(kickoff); };
   }, [load]);
 
-  async function run(kind: "save" | "test" | "clear", work: () => Promise<void>) {
+  async function run(kind: "save" | "test" | "clear" | "test-save", work: () => Promise<void>) {
     setBusy(kind);
     setError("");
     setNotice("");
@@ -94,10 +139,10 @@ export function AiSettingsPanel() {
 
   const save = () => void run("save", async () => {
     const typed = apiKey.trim();
-    const value = await apiPutJson<AiSettings>("/account/ai-settings", {
+    const value = cleanAiSettings(await apiPutJson<unknown>("/account/ai-settings", {
       provider,
       ...(typed ? { api_key: typed } : {}),
-    });
+    }));
     setSettings(value);
     setProvider(value.provider);
     setApiKey("");
@@ -111,15 +156,34 @@ export function AiSettingsPanel() {
 
   const test = () => void run("test", async () => {
     const typed = apiKey.trim();
-    const result = await apiPostJson<TestResult>("/account/ai-settings/test", {
+    const result = cleanTestResult(await apiPostJson<unknown>("/account/ai-settings/test", {
       provider,
       ...(typed ? { api_key: typed } : {}),
-    });
+    }));
     setTestResult(result);
   });
 
+  // Wave 31 speed path: test first, save only if the test passes —
+  // one click instead of test-wait-save, and a bad key is never saved.
+  const testAndSave = () => void run("test-save", async () => {
+    const typed = apiKey.trim();
+    const result = cleanTestResult(await apiPostJson<unknown>("/account/ai-settings/test", {
+      provider, ...(typed ? { api_key: typed } : {}),
+    }));
+    setTestResult(result);
+    if (!result.ok) {
+      setError("Test failed, so nothing was saved. Fix the key or provider and try again.");
+      return;
+    }
+    const value = cleanAiSettings(await apiPutJson<unknown>("/account/ai-settings", {
+      provider, ...(typed ? { api_key: typed } : {}),
+    }));
+    setSettings(value); setProvider(value.provider); setApiKey("");
+    setNotice(`Test passed and saved. Your agents will use ${labelOf(value.provider)}${value.saved_key_active ? " with your saved key" : ""}.`);
+  });
+
   const clearKey = () => void run("clear", async () => {
-    const value = await apiDeleteJson<AiSettings>("/account/ai-settings/key");
+    const value = cleanAiSettings(await apiDeleteJson<unknown>("/account/ai-settings/key"));
     setSettings(value);
     setApiKey("");
     setTestResult(null);
@@ -133,7 +197,7 @@ export function AiSettingsPanel() {
     return (
       <section className={card}>
         <h2 className="text-lg font-semibold">AI provider</h2>
-        {error && <p className="rounded-lg bg-rose-400/10 p-3 text-sm text-danger" role="alert">{error}</p>}
+        {error && <p className="rounded-lg bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] p-3 text-sm text-danger" role="alert">{error}</p>}
         <button type="button" className={secondary} onClick={() => { setLoading(true); setError(""); void load().catch((err) => setError(displayError(err))).finally(() => setLoading(false)); }}>
           Retry
         </button>
@@ -156,8 +220,9 @@ export function AiSettingsPanel() {
         </p>
       </div>
 
-      {notice && <p className="rounded-lg bg-emerald-400/10 p-3 text-sm text-success" role="status">{notice}</p>}
-      {error && <p className="rounded-lg bg-rose-400/10 p-3 text-sm text-danger" role="alert">{error}</p>}
+      {settings.updated_at ? <p className="text-sm text-muted">Last changed {settings.updated_at.slice(0, 16).replace("T", " ")} UTC · currently using {labelOf(settings.provider)}{settings.saved_key_active ? " with your saved key" : ""}.</p> : <p className="text-sm text-muted">Currently using {labelOf(settings.provider)} (never changed).</p>}
+      {notice && <p className="rounded-lg bg-[color-mix(in_srgb,var(--success)_10%,transparent)] p-3 text-sm text-success" role="status">{notice}</p>}
+      {error && <p className="rounded-lg bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] p-3 text-sm text-danger" role="alert">{error}</p>}
 
       <label className="block min-w-0 text-sm">
         Provider
@@ -174,7 +239,7 @@ export function AiSettingsPanel() {
       {selected.keyUrl && (
         <p className="text-sm">
           <a href={selected.keyUrl} target="_blank" rel="noreferrer" className="break-words text-success underline underline-offset-2">
-            {selected.keyUrlLabel}
+            {selected.keyUrlLabel} <span className="sr-only">(opens in a new tab)</span>
           </a>
           <span className="text-muted"> — create a key there, then paste it below. Free tiers have daily limits; if you hit one, generation pauses until it resets.</span>
         </p>
@@ -186,7 +251,7 @@ export function AiSettingsPanel() {
             {labelOf(provider)} API key
             <input
               className={input}
-              type="password"
+              type={showKey ? "text" : "password"}
               autoComplete="off"
               autoCapitalize="off"
               autoCorrect="off"
@@ -197,6 +262,11 @@ export function AiSettingsPanel() {
               placeholder={savedForSelected ? `Saved: ${settings.saved_key_masked} — paste to replace` : "Paste your API key"}
             />
           </label>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button type="button" className={secondary} disabled={!apiKey} onClick={() => setShowKey((v) => !v)} aria-pressed={showKey}>{showKey ? "Hide key" : "Show key"}</button>
+            {apiKey.trim() ? <span className="text-sm text-muted">{apiKey.trim().length} characters pasted</span> : null}
+          </div>
+          {providerKeyWarning(provider, apiKey) ? <p className="mt-2 text-sm text-warning" role="status">{providerKeyWarning(provider, apiKey)}</p> : null}
           {settings.has_saved_key && !savedForSelected && (
             <p className="mt-2 break-words text-sm text-warning">
               A saved {labelOf(settings.saved_key_provider ?? "")} key ({settings.saved_key_masked}) is stored,
@@ -224,7 +294,7 @@ export function AiSettingsPanel() {
 
       {testResult && (
         <p
-          className={`rounded-lg p-3 text-sm ${testResult.ok ? "bg-emerald-400/10 text-success" : "bg-rose-400/10 text-danger"}`}
+          className={`rounded-lg p-3 text-sm ${testResult.ok ? "bg-[color-mix(in_srgb,var(--success)_10%,transparent)] text-success" : "bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] text-danger"}`}
           role="status"
         >
           {testResult.detail}
@@ -232,9 +302,13 @@ export function AiSettingsPanel() {
         </p>
       )}
 
+      {(provider !== settings.provider || apiKey.trim()) ? <p className="text-sm text-warning" role="status">Unsaved changes — agents keep using {labelOf(settings.provider)} until you save.</p> : null}
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={primary} disabled={busy !== null} onClick={save}>
-          {busy === "save" ? "Saving…" : "Save AI settings"}
+        <button type="button" className={primary} disabled={busy !== null} onClick={testAndSave}>
+          {busy === "test-save" ? "Testing, then saving…" : "Test & save"}
+        </button>
+        <button type="button" className={secondary} disabled={busy !== null} onClick={save}>
+          {busy === "save" ? "Saving…" : "Save without testing"}
         </button>
         <button type="button" className={secondary} disabled={busy !== null} onClick={test}>
           {busy === "test" ? "Testing…" : "Test connection"}
@@ -247,7 +321,7 @@ export function AiSettingsPanel() {
       </div>
       <GatewayHealthPanel />
       <p className="text-sm text-muted">
-        Test connection checks the key with the provider without generating anything.
+        “Test &amp; save” checks the key with the provider first and only saves if it works — a bad key is never stored. Test connection alone checks without generating anything.
         {apiKey.trim() ? " It will test the key you just pasted, even before saving." : ""}
       </p>
     </section>

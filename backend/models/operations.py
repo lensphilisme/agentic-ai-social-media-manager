@@ -1,13 +1,19 @@
 from datetime import datetime, timezone
 from uuid import uuid4
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, JSON, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, JSON, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from backend.models.base import Base
 
 
 class Job(Base):
     __tablename__ = "jobs"
-    __table_args__ = (UniqueConstraint("user_id", "idempotency_key", name="uq_job_user_request"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_key", name="uq_job_user_request"),
+        # Wave 14: per-user list/pending counts + recovery sweeps.
+        Index("idx_jobs_user_status_created", "user_id", "status", "created_at"),
+        Index("idx_jobs_status_started", "status", "started_at"),
+        Index("idx_jobs_status_dispatched", "status", "dispatched_at"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     kind: Mapped[str] = mapped_column(String(48))
@@ -37,6 +43,9 @@ class ReplyAttempt(Base):
 
 class SecurityEvent(Base):
     __tablename__ = "security_events"
+    __table_args__ = (
+        Index("idx_security_events_user_created", "user_id", "created_at"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     event_type: Mapped[str] = mapped_column(String(64))
@@ -69,6 +78,37 @@ class GenerationUsage(Base):
     day: Mapped[str] = mapped_column(String(10))
     kind: Mapped[str] = mapped_column(String(16))
     count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class GenerationReservation(Base):
+    """One quota reservation, refundable exactly once (Wave 61).
+
+    ``reserve_generation`` inserts a row and returns its token;
+    ``refund_generation(token=...)`` CAS-consumes it
+    (``refunded_at`` NULL -> now), so a double refund is a no-op
+    instead of stealing another reservation's unit. Tokenless
+    refunds (stale-job recovery, pre-Wave-61 reservations) consume
+    the oldest matching unrefunded row, or — when none exists — a
+    single ``source='legacy'`` marker row, so a legacy reservation
+    also refunds at most once per user/kind/day. Rows are pruned
+    after a few days; the quota day they belonged to has reset.
+    """
+
+    __tablename__ = "generation_reservations"
+    __table_args__ = (
+        Index("idx_gen_res_user_kind_open", "user_id", "kind", "refunded_at"),
+    )
+    token: Mapped[str] = mapped_column(String(64), primary_key=True,
+                                       default=lambda: str(uuid4()))
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    day: Mapped[str] = mapped_column(String(10))
+    kind: Mapped[str] = mapped_column(String(16))
+    amount: Mapped[int] = mapped_column(Integer, default=1)
+    source: Mapped[str] = mapped_column(String(16), default="reserve")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    refunded_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True)
 
 
 class GenerationLease(Base):

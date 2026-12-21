@@ -60,7 +60,11 @@ def signed_media_url(url: str, *, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> str
     signing_key = _signing_key()
     if not key or not base or signing_key is None:
         return None
-    expires = int(time.time()) + max(60, int(ttl_seconds))
+    # Cap TTL (wave 19): a caller asking for a year-long public link
+    # gets 24h — signed links are bearer credentials for one file.
+    if int(ttl_seconds) <= 0:
+        return None  # a non-positive TTL must not mint a live link
+    expires = int(time.time()) + max(60, min(int(ttl_seconds), 24 * 3600))
     sig = _signature(key, expires, signing_key)
     return f"{base}/media-files/{quote(key)}?expires={expires}&sig={sig}"
 
@@ -73,7 +77,14 @@ def verify_signed_media(key: str, expires: str | int | None, sig: str | None) ->
         expiry = int(expires)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return False
-    if expiry < int(time.time()):
+    now = int(time.time())
+    if expiry < now or expiry > now + 25 * 3600:
+        return False
+    if not isinstance(sig, str) or len(sig) != 64:
+        return False
+    try:
+        int(sig, 16)
+    except ValueError:
         return False
     return hmac.compare_digest(sig, _signature(key, expiry, signing_key))
 

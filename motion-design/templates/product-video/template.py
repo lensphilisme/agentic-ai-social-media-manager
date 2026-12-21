@@ -89,6 +89,31 @@ class Film:
                 f'style="top:{y}px;font-size:{size}px;color:{color}">'
                 f'{self.esc(text)}</div>')
 
+    def _caption(self, sid, title, sub=None, color=None):
+        """Wave 16 caption-overlap fix. Titles used to sit at fixed
+        y over the full-bleed screenshot — straight on top of the
+        product's own UI boxes, and a wrapping headline collided
+        with the fixed-y sub. Now: a bottom scrim band (screenshot
+        stays visible above it) and title+sub in normal flow inside
+        safe margins, bottom-anchored, long titles shrink."""
+        if not title and not sub:
+            return ""
+        color = color or self.spec["cream"]
+        size = TITLE_FS
+        if title and len(title) > 24:
+            size = 62
+        if title and len(title) > 34:
+            size = 52
+        inner = ""
+        if title:
+            inner += (f'<div class="ptitle" style="font-size:{size}px;'
+                      f'color:{color}">{self.esc(title)}</div>')
+        if sub:
+            inner += (f'<div class="psub" style="color:'
+                      f'{self.spec["gold"]}">{self.esc(sub)}</div>')
+        return (f'<div class="scrim"></div>'
+                f'<div class="caption" id="{sid}cap">{inner}</div>')
+
     # ---------- shots ----------
     def hero(self, sid, img, t0, t1, title=None, sub=None):
         """Opening hero: ONE complete action arc — spotlight -> push in
@@ -99,11 +124,7 @@ class Film:
         inner = (f'<div class="shot" id="{sid}cam">'
                  f'<img src="{img}" alt=""></div>'
                  f'<div class="spot" id="{sid}spot"></div>')
-        if title:
-            inner += self._title(sid, title, 1500)
-        if sub:
-            inner += self._title(sid + "s", sub, 1620, size=SUB_FS,
-                                 color=self.spec["gold"])
+        inner += self._caption(sid, title, sub)
         self._scene(sid, inner, t0, t1)
         # spotlight: bright center that opens over the first second
         self.js(f'tl.fromTo("#{sid}spot", {{opacity: 0.85}}, '
@@ -124,8 +145,7 @@ class Film:
         self._claim_fx("orbit-closeup", sid)
         inner = (f'<div class="shot" id="{sid}cam">'
                  f'<img src="{img}" class="cut" alt=""></div>')
-        if title:
-            inner += self._title(sid, title, 1500)
+        inner += self._caption(sid, title)
         self._scene(sid, inner, t0, t1)
         self.js(f'tl.fromTo("#{sid}cam", {{scale: 1.35, x: -60}}, '
                 f'{{scale: 1.35, x: 60, duration: {t1 - t0:.2f}, '
@@ -138,9 +158,8 @@ class Film:
         self._claim_fx("feature-settle", sid)
         inner = (f'<div class="shot" id="{sid}cam">'
                  f'<img src="{img}" class="cut" alt=""></div>'
-                 + self._title(sid, headline, 1450, color=self.spec["gold"]))
-        if sub:
-            inner += self._title(sid + "s", sub, 1580, size=SUB_FS)
+                 + self._caption(sid, headline, sub,
+                                 color=self.spec["gold"]))
         self._scene(sid, inner, t0, t1)
         # settle: drop 40px and stop — tail 0.5s still by construction
         self.js(f'tl.fromTo("#{sid}cam", {{y: -40, opacity: 0}}, '
@@ -185,11 +204,18 @@ html,body {{ margin: 0; padding: 0; background: {s["felt"]}; }}
 .shot img.cut {{ object-fit: contain; background: {s["card"]}; }}
 .spot {{ position: absolute; left: 0; top: 0; width: 1080px; height: 1920px;
   background: radial-gradient(ellipse 62% 42% at 50% 38%, rgba(0,0,0,0) 30%, rgba(0,0,0,0.85) 78%); }}
-.ptitle {{ position: absolute; left: 0; width: 1080px; text-align: center;
-  font-family: Poppins, sans-serif; font-weight: 700; line-height: 1.15; }}
-.lockup {{ position: absolute; left: 0; top: 760px; width: 1080px; text-align: center; }}
-.brand {{ font-family: Poppins, sans-serif; font-weight: 700; font-size: {LOCKUP_FS}px; letter-spacing: 6px; }}
-.tag {{ font-family: Poppins, sans-serif; font-weight: 400; font-size: {SUB_FS}px; margin-top: 24px; }}
+.ptitle {{ text-align: center; font-family: Poppins, sans-serif;
+  font-weight: 700; line-height: 1.15; text-shadow: 0 3px 18px rgba(0,0,0,0.55); }}
+.scrim {{ position: absolute; left: 0; bottom: 0; width: 1080px; height: 560px;
+  background: linear-gradient(to bottom, rgba(5,10,8,0) 0%, rgba(5,10,8,0.72) 45%, rgba(5,10,8,0.92) 100%); }}
+.caption {{ position: absolute; left: 70px; right: 70px; bottom: 130px;
+  text-align: center; }}
+.psub {{ font-family: Poppins, sans-serif; font-weight: 700;
+  font-size: {SUB_FS}px; line-height: 1.25; margin-top: 18px;
+  text-shadow: 0 2px 14px rgba(0,0,0,0.6); }}
+.lockup {{ position: absolute; left: 0; top: 760px; width: 1080px; text-align: center; padding: 0 70px; box-sizing: border-box; }}
+.brand {{ font-family: Poppins, sans-serif; font-weight: 700; font-size: {LOCKUP_FS}px; letter-spacing: 6px; overflow-wrap: break-word; }}
+.tag {{ font-family: Poppins, sans-serif; font-weight: 400; font-size: {SUB_FS}px; margin-top: 24px; overflow-wrap: break-word; }}
 </style></head>
 <body>
 <div id="stage" data-composition-id="main" data-width="1080" data-height="1920" data-duration="{self.duration}">

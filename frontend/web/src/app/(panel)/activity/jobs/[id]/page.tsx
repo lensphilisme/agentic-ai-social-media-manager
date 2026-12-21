@@ -3,6 +3,9 @@ import { notFound } from "next/navigation";
 import { TopBar } from "@/components/TopBar";
 import { JobResult } from "./JobResult";
 
+/** Wave 13A per-route tab/history title. */
+export const metadata = { title: "Generation job · Agentic Panel" };
+
 export default async function JobPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id)) notFound();

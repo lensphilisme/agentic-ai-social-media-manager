@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from backend import provider_resilience
 from backend.content_engine.providers.base import LLMProvider
 from backend.db.session import SessionLocal
 from backend.gateway import service as gateway
@@ -43,13 +44,29 @@ class MuseGatewayProvider(LLMProvider):
             )
             done = gateway.wait_for_result(db, request_id=row.id)
         except gateway.GatewayError as exc:
-            raise RuntimeError(str(exc)) from exc
+            # Structured kind for the fallback chain/metrics, keeping
+            # the gateway's authored plain copy verbatim (incl. the
+            # "(timeout)" marker legacy callers match on).
+            if isinstance(exc, gateway.GatewayQueueFull):
+                kind = "rate_limit"
+            elif "(timeout)" in str(exc):
+                kind = "timeout"
+            else:
+                kind = "unavailable"
+            raise provider_resilience.ProviderError(
+                self.name, kind, message=str(exc)) from exc
         finally:
             db.close()
 
         text = (done.response_text or "").strip()
         if not text:
-            raise RuntimeError(gateway.USER_MESSAGES["failed"] + " (timeout)")
+            # Honest error (wave 101): an empty answer is an invalid
+            # response, not a timeout -- the "(timeout)" marker made
+            # the fallback chain/metrics treat it as a transient
+            # wait expiry that never happened.
+            raise provider_resilience.ProviderError(
+                self.name, "invalid_response",
+                message=gateway.USER_MESSAGES["failed"])
         # Muse is instructed to return a JSON object; tolerate code fences.
         if text.startswith("```"):
             text = text.strip("`")
@@ -60,7 +77,11 @@ class MuseGatewayProvider(LLMProvider):
             parsed = json.loads(text)
         except ValueError as exc:
             # Never echo the raw answer: it can carry prompt content.
-            raise RuntimeError(gateway.USER_MESSAGES["failed"]) from exc
+            raise provider_resilience.ProviderError(
+                self.name, "invalid_response",
+                message=gateway.USER_MESSAGES["failed"]) from exc
         if not isinstance(parsed, dict):
-            raise RuntimeError(gateway.USER_MESSAGES["failed"])
+            raise provider_resilience.ProviderError(
+                self.name, "invalid_response",
+                message=gateway.USER_MESSAGES["failed"])
         return parsed

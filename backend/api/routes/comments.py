@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field
 from backend.validation import StrictBaseModel
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.api.schemas.comment import (
@@ -20,13 +21,14 @@ from backend.api.schemas.comment import (
     ReplyReconcileRequest,
     SuggestRepliesBatchRequest,
     SuggestRepliesBatchResponse,
+    SuggestReplyFailure,
     SuggestReplyResponse,
 )
 from backend.content_engine.engine import ContentGenerationEngine
 from backend.content_engine.models import ContentRequest, ViralPostSpec
 from backend.db.session import get_db
 from backend.engagement.comment_intelligence.auto_reply import (
-    audit, normalize_rules, rules_for_agent,
+    audit, normalize_rules, rules_for_agent, rules_warnings,
 )
 from backend.engagement.comment_intelligence.publishing import publish_comment_reply
 from backend.engagement.comment_intelligence.sentiment import (
@@ -98,7 +100,14 @@ def edit_reply(comment_internal_id: int, payload: ReplyDraftRequest, db: Session
     row = _owned_comment(db, comment_internal_id)
     if not row:
         raise HTTPException(404, 'Comment not found')
-    changed = db.query(Comment).filter(Comment.id == row.id, Comment.reply_status.in_(EDITABLE)).update({Comment.suggested_reply: payload.suggested_reply}, synchronize_session=False)
+    # Clearing a draft is a real editor flow (Save stays enabled on
+    # an emptied textarea), so empty is allowed — but a whitespace-
+    # only draft stored verbatim was truthy in the API/UI while
+    # draft_ready and approve treat it as no draft (wave 109).
+    # Normalise it to the same cleared state; real drafts keep
+    # their exact spacing.
+    draft = payload.suggested_reply if payload.suggested_reply.strip() else ""
+    changed = db.query(Comment).filter(Comment.id == row.id, Comment.reply_status.in_(EDITABLE)).update({Comment.suggested_reply: draft}, synchronize_session=False)
     if not changed:
         raise HTTPException(409, 'Reply is no longer editable')
     db.commit()
@@ -306,9 +315,14 @@ def ignore_comment(comment_internal_id: int, db: Session = Depends(get_db)) -> d
     c = _owned_comment(db, comment_internal_id)
     if not c:
         raise HTTPException(status_code=404, detail="Comment not found")
-    if c.reply_status in {"replying", "uncertain"}:
-        raise HTTPException(status_code=409, detail="Cannot ignore a reply already being sent")
-    changed = db.query(Comment).filter(Comment.id == c.id, Comment.reply_status == c.reply_status).update({Comment.reply_status: "skipped"}, synchronize_session=False)
+    if c.reply_status in {"replying", "uncertain", "replied"}:
+        # Match bulk ignore: a sent reply must not be overwritten with
+        # "skipped" (Wave 108; bulk already refused replied comments).
+        raise HTTPException(status_code=409, detail=f"Cannot ignore a {c.reply_status} comment")
+    # CAS on the blocked set, not the read value: a status that moved
+    # pending->review is still ignorable, and re-ignoring a skipped
+    # comment stays idempotent even on a stale read.
+    changed = db.query(Comment).filter(Comment.id == c.id, Comment.reply_status.notin_(["replying", "uncertain", "replied"])).update({Comment.reply_status: "skipped"}, synchronize_session=False)
     if not changed:
         db.rollback()
         raise HTTPException(status_code=409, detail="Comment changed while ignoring; refresh")
@@ -338,7 +352,8 @@ def bulk_action(payload: BulkCommentActionRequest, db: Session = Depends(get_db)
                 # underneath the sender.
                 changed = db.query(Comment).filter(
                     Comment.id == c.id,
-                    Comment.reply_status == c.reply_status,
+                    Comment.reply_status.notin_(
+                        ["replying", "uncertain", "replied"]),
                 ).update({Comment.reply_status: "skipped"},
                          synchronize_session=False)
                 if not changed:
@@ -368,9 +383,11 @@ def get_auto_reply_rules(agent_id: int, db: Session = Depends(get_db)) -> AutoRe
     agent = _owned_agent(db, agent_id)
     if not agent:
         raise HTTPException(404, 'Agent not found')
+    rules = rules_for_agent(agent)
     return AutoReplyRulesResponse(agent_id=agent.id,
                                   auto_reply_enabled=bool(agent.auto_reply_enabled),
-                                  rules=AutoReplyRules(**rules_for_agent(agent)))
+                                  rules=AutoReplyRules(**rules),
+                                  warnings=rules_warnings(agent, rules))
 
 
 @router.put("/agents/{agent_id}/auto-reply-rules", response_model=AutoReplyRulesResponse)
@@ -392,7 +409,8 @@ def put_auto_reply_rules(agent_id: int, payload: AutoReplyRules,
     db.commit()
     return AutoReplyRulesResponse(agent_id=agent.id,
                                   auto_reply_enabled=bool(agent.auto_reply_enabled),
-                                  rules=AutoReplyRules(**rules))
+                                  rules=AutoReplyRules(**rules),
+                                  warnings=rules_warnings(agent, rules))
 
 
 @router.get("/audit", response_model=list[CommentAuditEntry])
@@ -419,20 +437,97 @@ def list_audit(agent_id: int | None = None, comment_id: int | None = None,
 
 @router.post("/suggest-batch", response_model=SuggestRepliesBatchResponse)
 def suggest_batch(payload: SuggestRepliesBatchRequest, db: Session = Depends(get_db)) -> SuggestRepliesBatchResponse:
-    ids = [int(x) for x in (payload.comment_ids or []) if str(x).isdigit()]
-    ids = ids[:25]
+    """Bulk drafts with per-item outcomes (Wave 30).
+
+    Previously the first failure (not found was silently skipped; a
+    no-longer-editable comment or a provider error raised) aborted the
+    whole batch, discarding drafts already generated and leaving the
+    caller unable to tell which comments got one. Duplicate ids also
+    generated (and billed) twice. Now: dedupe in order, report every
+    failure, keep every success.
+    """
     results: list[SuggestReplyResponse] = []
-    for cid in ids:
+    failures: list[SuggestReplyFailure] = []
+    for cid in dict.fromkeys(payload.comment_ids):
         c = _owned_comment(db, cid)
         if not c:
+            failures.append(SuggestReplyFailure(
+                comment_id=cid, detail="Comment not found"))
             continue
         if c.suggested_reply and not payload.regenerate:
-            results.append(SuggestReplyResponse(comment_id=c.id, suggested_reply=c.suggested_reply))
+            results.append(SuggestReplyResponse(
+                comment_id=c.id, suggested_reply=c.suggested_reply))
             continue
-        # Reuse the single-item logic.
-        r = suggest_reply(comment_internal_id=c.id, db=db)
-        results.append(r)
-    return SuggestRepliesBatchResponse(results=results)
+        try:
+            results.append(suggest_reply(comment_internal_id=c.id, db=db))
+        except HTTPException as exc:
+            db.rollback()
+            failures.append(SuggestReplyFailure(
+                comment_id=cid, detail=str(exc.detail)))
+    return SuggestRepliesBatchResponse(results=results, failures=failures)
+
+
+@router.get("/triage-summary")
+def triage_summary(agent_id: int | None = None,
+                   db: Session = Depends(get_db)) -> dict:
+    """True inbox counts for triage chips (Wave 30).
+
+    The inbox list is paginated/filtered, so counts derived from the
+    loaded page understate the queue. One grouped query per dimension,
+    owner-scoped exactly like list_comments. ``needs_attention`` is the
+    work-first number: failed + uncertain sends, plus review comments
+    in the never-auto categories (criticism/complaint/spam).
+    """
+    base = db.query(Comment).join(Post, Post.id == Comment.post_id)
+    uid = db.info.get("tenant_id")
+    if uid is not None:
+        base = base.join(Agent, Agent.id == Post.agent_id).filter(
+            Agent.user_id == uid)
+    if agent_id is not None:
+        base = base.filter(Post.agent_id == agent_id)
+
+    def grouped(column) -> dict:
+        rows = (base.with_entities(column, func.count(Comment.id))
+                .group_by(column).all())
+        return {str(k): int(v) for k, v in rows if k is not None}
+
+    by_status = grouped(Comment.reply_status)
+    # Legacy rows keep the category in `sentiment` (see list_comments).
+    by_category: dict[str, int] = {}
+    cat_rows = (base.with_entities(Comment.category, Comment.sentiment,
+                                   func.count(Comment.id))
+                .group_by(Comment.category, Comment.sentiment).all())
+    for category, sentiment, count in cat_rows:
+        key = category or (sentiment if sentiment in CATEGORIES else None)
+        if key:
+            by_category[key] = by_category.get(key, 0) + int(count)
+    review_hard = (base.filter(Comment.reply_status == "review")
+                   .filter(or_(Comment.category.in_(
+                       ["criticism", "complaint", "spam"]),
+                       and_(Comment.category.is_(None),
+                            Comment.sentiment.in_(
+                                ["criticism", "complaint", "spam"]))))
+                   .count())
+    draft_ready = (base.filter(Comment.reply_status.in_(EDITABLE))
+                   .filter(Comment.suggested_reply.isnot(None),
+                           func.length(func.trim(Comment.suggested_reply)) > 0)
+                   .count())
+    oldest_open = (base.with_entities(func.min(Comment.created_at))
+                   .filter(Comment.reply_status.in_(
+                       ["pending", "review", "failed", "uncertain"]))
+                   .scalar())
+    return {
+        "by_status": by_status,
+        "by_category": by_category,
+        "needs_attention": int(by_status.get("failed", 0)
+                               + by_status.get("uncertain", 0)
+                               + review_hard),
+        "draft_ready": int(draft_ready),
+        "open": int(sum(by_status.get(s, 0) for s in
+                        ("pending", "review", "failed", "uncertain"))),
+        "oldest_open_at": (oldest_open.isoformat()
+                           if oldest_open is not None else None),
+    }
 
 
 @router.post("/{comment_internal_id}/pin")
@@ -440,10 +535,19 @@ def pin_comment(comment_internal_id: int, db: Session = Depends(get_db)) -> dict
     c = _owned_comment(db, comment_internal_id)
     if not c:
         raise HTTPException(status_code=404, detail="Comment not found")
-    # Unpin others for this post (single-pin behavior)
+    # Single-pin behavior, enforced (wave 109): lock the post row so
+    # concurrent pin/unpin serialise (last one wins) instead of both
+    # unpinning the old pin and both landing. The partial unique
+    # index uq_comments_one_pinned_per_post is the backstop where
+    # the lock cannot apply; losing that race is a clean 409.
+    db.query(Post.id).filter(Post.id == c.post_id).with_for_update().first()
     db.query(Comment).filter(Comment.post_id == c.post_id).filter(Comment.pinned.is_(True)).update({"pinned": False})
     c.pinned = True
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Another comment was just pinned; refresh") from None
     return {"ok": True}
 
 
@@ -452,6 +556,8 @@ def unpin_comment(comment_internal_id: int, db: Session = Depends(get_db)) -> di
     c = _owned_comment(db, comment_internal_id)
     if not c:
         raise HTTPException(status_code=404, detail="Comment not found")
+    # Same post-row lock as pin, so a pin/unpin pair serialises.
+    db.query(Post.id).filter(Post.id == c.post_id).with_for_update().first()
     c.pinned = False
     db.commit()
     return {"ok": True}

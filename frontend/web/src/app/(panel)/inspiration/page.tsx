@@ -4,6 +4,9 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { TopBar } from "@/components/TopBar";
 import { apiGetJson, apiPostJson } from "@/lib/api";
+import { SearchableSelect } from "@/components/FormKit";
+import { EmptyState } from "@/components/EmptyState";
+import { sortInspiration, type InspirationSort } from "@/lib/idea-ux";
 
 type Entry = {
   id: string; platform: string; category: string; format: string;
@@ -47,6 +50,10 @@ export default function InspirationPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [inspiringId, setInspiringId] = useState("");
+  const [sort, setSort] = useState<InspirationSort>("bank");
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
+  const [bulkBusy, setBulkBusy] = useState(false);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
@@ -75,9 +82,21 @@ export default function InspirationPage() {
     return () => { window.clearTimeout(timer); request.abort(); };
   }, [load]);
 
+  // Live search: typing searches after a short pause (Search button
+  // still works for an immediate submit).
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSearch((prev) => {
+        if (prev !== query.trim()) setOffset(0);
+        return query.trim();
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
   useEffect(() => {
     let cancelled = false;
-    apiGetJson<AgentRow[]>("/agents?user_id=1")
+    apiGetJson<AgentRow[]>("/agents?user_id=1&summary=true")
       .then((rows) => {
         if (cancelled) return;
         setAgents(rows || []);
@@ -102,11 +121,70 @@ export default function InspirationPage() {
         niche: entry.category || "",
         agent_id: agentId ? Number(agentId) : null,
       });
+      setSavedIds((cur) => ({ ...cur, [entry.id]: true }));
       setNotice("Saved to your Ideas board — convert it there when you are ready.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save that idea.");
     } finally {
       setInspiringId("");
+    }
+  }
+
+  function ideaPayload(entry: Entry) {
+    return {
+      title: entry.title || "Viral bank idea",
+      body: [entry.why_it_worked, entry.hook ? `Hook pattern: ${entry.hook}` : "",
+             entry.credit].filter(Boolean).join("\n\n"),
+      source_type: "viral",
+      source_url: entry.url,
+      transcript: "",
+      tags: [entry.category, entry.format].filter(Boolean),
+      niche: entry.category || "",
+      agent_id: agentId ? Number(agentId) : null,
+    };
+  }
+
+  async function draftPostFrom(entry: Entry) {
+    if (!agentId) {
+      setError("Create an agent first, then turn inspiration into a draft post.");
+      return;
+    }
+    setInspiringId(entry.id);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await apiPostJson<{ idea: { id: number } }>("/ideas", ideaPayload(entry));
+      setSavedIds((cur) => ({ ...cur, [entry.id]: true }));
+      const converted = await apiPostJson<{ note?: string }>(
+        `/ideas/${saved.idea.id}/convert`,
+        { kind: "draft_post", agent_id: Number(agentId) });
+      setNotice(converted.note || "Draft post saved in Studio — review it before publishing.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not create that draft post.");
+    } finally {
+      setInspiringId("");
+    }
+  }
+
+  async function saveSelectedToIdeas() {
+    const entries = (data?.items || []).filter((entry) => selected[entry.id]);
+    if (!entries.length) return;
+    setBulkBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await apiPostJson<{ created: number; duplicates: number; errors: number }>(
+        "/ideas/bulk", { items: entries.slice(0, 50).map(ideaPayload) });
+      setSavedIds((cur) => ({
+        ...cur,
+        ...Object.fromEntries(entries.map((entry) => [entry.id, true])),
+      }));
+      setSelected({});
+      setNotice(`Saved ${res.created} to Ideas${res.duplicates ? `, ${res.duplicates} already there` : ""}${res.errors ? `, ${res.errors} could not be saved` : ""}.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not save those entries.");
+    } finally {
+      setBulkBusy(false);
     }
   }
 
@@ -137,19 +215,11 @@ export default function InspirationPage() {
   const filterSelect = (
     label: string, value: string, setValue: (v: string) => void, facets: Facet[] | undefined,
   ) => (
-    <label className="min-w-0 flex-1 text-xs text-muted">
-      {label}
-      <select
-        className="field mt-1 min-h-11"
-        value={value}
-        onChange={(e) => { setValue(e.target.value); setOffset(0); }}
-      >
-        <option value="">All</option>
-        {(facets || []).map((f) => (
-          <option key={f.value} value={f.value}>{f.value} ({f.count})</option>
-        ))}
-      </select>
-    </label>
+    <div className="min-w-0 flex-1">
+      <SearchableSelect label={label} value={value} allowEmptyLabel="All"
+        options={(facets || []).map((f) => ({ value: f.value, label: `${f.value} (${f.count})` }))}
+        onChange={(v) => { setValue(v); setOffset(0); }} />
+    </div>
   );
 
   return (
@@ -176,19 +246,54 @@ export default function InspirationPage() {
               placeholder="e.g. money, carousel, Zach King…"
             />
           </label>
-          <button type="submit" className="action action-primary min-h-11 self-end">Search</button>
+          <button type="submit" disabled={loading} className="action action-primary min-h-11 self-end disabled:opacity-50">{loading ? "Searching…" : "Search"}</button>
         </form>
         <div className="flex flex-col gap-2 sm:flex-row">
           {filterSelect("Platform", platform, setPlatform, data?.facets.platform)}
           {filterSelect("Category", category, setCategory, data?.facets.category)}
           {filterSelect("Format", format, setFormat, data?.facets.format)}
-          <label className="min-w-0 flex-1 text-xs text-muted">
-            Agent for new topics
-            <select className="field mt-1 min-h-11" value={agentId} onChange={(e) => setAgentId(e.target.value)}>
-              {agents.length === 0 ? <option value="">No agents yet</option> : null}
-              {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          <div className="min-w-0 flex-1">
+            <SearchableSelect label="Agent for new topics" value={agentId}
+              options={agents.map((a) => ({ value: String(a.id), label: a.name }))}
+              placeholder={agents.length ? "Type to search agents…" : "No agents yet"}
+              onChange={setAgentId} />
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="text-xs text-muted">
+            Sort this page
+            <select aria-label="Sort this page" value={sort}
+              onChange={(e) => setSort(e.target.value as InspirationSort)}
+              className="ml-1 min-h-11 rounded-lg border border-stroke bg-inset px-2 py-1 text-xs text-foreground">
+              <option value="bank">Bank order</option>
+              <option value="views">Most views</option>
+              <option value="likes">Most likes</option>
+              <option value="title">Title</option>
             </select>
           </label>
+          {(query || platform || category || format) ? (
+            <button type="button" className="action min-h-11"
+              onClick={() => { setQuery(""); setSearch(""); setPlatform(""); setCategory(""); setFormat(""); setOffset(0); }}>
+              Clear search and filters
+            </button>
+          ) : null}
+          <button type="button" className="action min-h-11" disabled={!data?.items.length}
+            onClick={() => setSelected(Object.fromEntries((data?.items || []).map((entry) => [entry.id, true])))}>
+            Select page
+          </button>
+          {Object.values(selected).filter(Boolean).length ? (
+            <>
+              <span className="text-xs text-muted" role="status">
+                {Object.values(selected).filter(Boolean).length} selected
+              </span>
+              <button type="button" className="action action-primary min-h-11"
+                disabled={bulkBusy} onClick={() => void saveSelectedToIdeas()}>
+                {bulkBusy ? "Saving…" : "Save selected to Ideas"}
+              </button>
+              <button type="button" className="min-h-11 px-2 text-xs text-muted underline"
+                onClick={() => setSelected({})}>Clear</button>
+            </>
+          ) : null}
         </div>
         {agents.length === 0 ? (
           <p className="text-xs text-warning">
@@ -209,18 +314,27 @@ export default function InspirationPage() {
       </p>
 
       {data && !loading && data.items.length === 0 ? (
-        <div className="panel text-sm text-muted">
-          Nothing matches that search. Try fewer words or clear a filter.
-        </div>
+        <EmptyState
+          icon="inbox"
+          title="Nothing matches that search"
+          message="Try fewer words, or clear the search and filters to see the whole bank again."
+          ctaLabel="Clear search and filters"
+          ctaOnClick={() => { setQuery(""); setSearch(""); setPlatform(""); setCategory(""); setFormat(""); setOffset(0); }}
+        />
       ) : null}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {(data?.items || []).map((entry) => {
+        {sortInspiration(data?.items || [], sort).map((entry) => {
           const views = compactCount(entry.view_count);
           const likes = compactCount(entry.like_count);
           return (
             <article key={entry.id} className="panel flex min-w-0 flex-col gap-2">
-              <div className="flex flex-wrap gap-1.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <label className="-my-2.5 flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center">
+                  <input type="checkbox" aria-label={`Select entry: ${entry.title || entry.id}`}
+                    checked={Boolean(selected[entry.id])}
+                    onChange={() => setSelected((cur) => ({ ...cur, [entry.id]: !cur[entry.id] }))} />
+                </label>
                 <span className="status-pill">{entry.platform}</span>
                 <span className="status-pill">{entry.category}</span>
                 <span className="status-pill">{entry.format}</span>
@@ -255,10 +369,19 @@ export default function InspirationPage() {
                 <button
                   type="button"
                   className="action min-h-11"
-                  disabled={inspiringId === entry.id}
+                  disabled={!agentId || inspiringId === entry.id}
+                  title="Save to Ideas and convert to a Studio draft in one click (nothing publishes)"
+                  onClick={() => void draftPostFrom(entry)}
+                >
+                  Draft post
+                </button>
+                <button
+                  type="button"
+                  className="action min-h-11"
+                  disabled={inspiringId === entry.id || savedIds[entry.id]}
                   onClick={() => void saveToIdeas(entry)}
                 >
-                  Save to Ideas
+                  {savedIds[entry.id] ? "Saved to Ideas" : "Save to Ideas"}
                 </button>
                 {entry.url ? (
                   <a
@@ -267,7 +390,7 @@ export default function InspirationPage() {
                     rel="noopener noreferrer"
                     className="action min-h-11"
                   >
-                    View original
+                    View original <span className="sr-only">(opens in a new tab)</span>
                   </a>
                 ) : null}
               </div>

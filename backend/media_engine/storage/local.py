@@ -4,7 +4,8 @@ from pathlib import Path
 
 from config.settings import settings
 
-from backend.media_engine.storage.base import MediaStorage, sanitize_key
+from backend.media_engine.storage.base import (
+    MediaStorage, check_media_write, sanitize_key)
 
 
 class LocalMediaStorage(MediaStorage):
@@ -16,13 +17,24 @@ class LocalMediaStorage(MediaStorage):
         # key should be a relative path without traversal.
         # content_type is currently unused for local storage but kept for parity with S3/CDN storage.
         _ = content_type
-        safe = sanitize_key(key)
+        safe = check_media_write(key, data)
         path = (self._root / safe).resolve()
         # Ensure inside root
         if self._root.resolve() not in path.parents and path != self._root.resolve():
             raise RuntimeError("Invalid storage key")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        # Atomic publish (wave 14): write to a sibling temp file and
+        # rename, so a crash/concurrent reader never sees a torn
+        # half-written file at the served path.
+        import os
+        import uuid
+
+        tmp = path.with_name(f".{path.name}.tmp-{uuid.uuid4().hex[:12]}")
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
         rel = safe
         return f"/media-files/{rel}"
 

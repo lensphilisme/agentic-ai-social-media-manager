@@ -2,6 +2,9 @@ import { TopBar } from "@/components/TopBar";
 import { AgentHealthDashboard } from "@/components/AgentHealthDashboard";
 import { currentSessionUser } from "@/lib/server-api";
 
+/** Wave 13A per-route tab/history title. */
+export const metadata = { title: "Agent health · Agentic Panel" };
+
 export default async function AgentHealthPage() {
   const user = await currentSessionUser();
   return (

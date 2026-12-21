@@ -149,7 +149,7 @@ class GatewayTests(unittest.TestCase):
                 res = client.post(
                     "/internal/gateway/respond",
                     data={"id": row.id},
-                    files={"file": ("cat.png", b"\x89PNG-fake", "image/png")},
+                    files={"file": ("cat.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
                     headers={"x-cron-secret": SECRET},
                 )
         self.assertEqual(res.status_code, 200)
@@ -171,6 +171,11 @@ class GatewayTests(unittest.TestCase):
             stored.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
             db.commit()
             self.assertEqual(service.pending_count(db), 0)
+            # Wave 14: pending_count is read-only (public hook poll);
+            # the expiry transition happens on write paths.
+            self.assertEqual(db.get(GatewayRequest, row.id).status, "pending")
+            service.sweep_expired(db)
+            db.expire_all()
             self.assertEqual(db.get(GatewayRequest, row.id).status, "expired")
         finally:
             db.close()
@@ -262,7 +267,7 @@ class GatewayTests(unittest.TestCase):
                 res = client.post(
                     "/internal/gateway/respond",
                     data={"id": row.id},
-                    files={"file": ("cat.png", b"\x89PNG-fake", "image/png")},
+                    files={"file": ("cat.png", b"\x89PNG\r\n\x1a\nfake", "image/png")},
                     headers={"x-cron-secret": SECRET},
                 )
                 self.assertEqual(res.status_code, 409, res.text)

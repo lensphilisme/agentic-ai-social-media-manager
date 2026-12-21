@@ -53,6 +53,19 @@ def render_quote_image_v2(
 ) -> RenderResult:
     w, h = size
     tpl = (template or "quote_8_black_center").strip().lower()
+    # Wave 54: twitter_* are legacy quote ids but render through the
+    # twitter card renderer. Falling through here paired the white
+    # default background with quote_8's white text — an invisible
+    # post. Delegate; any other unknown id normalises to quote_8 so
+    # background and text colour always agree.
+    if tpl in {"twitter_light", "twitter_dark", "text_only"}:
+        from backend.media_engine.providers.twitter_renderer import (
+            render_twitter_style_v4,
+        )
+        return render_twitter_style_v4(
+            text=text, title=None, template=tpl, size=size)
+    if tpl not in _LAYOUTS:
+        tpl = "quote_8_black_center"
     paper = None
 
     if tpl in {"quote_3_photo_bold_center", "quote_4_photo_bottom_center", "quote_6_sunset_serif"}:
@@ -143,12 +156,24 @@ def render_quote_image_v2(
     if attribution:
         draw = ImageDraw.Draw(img)
         attr_font = _bundled_font("sans", 28)
-        attr = strip_unsupported_glyphs(attribution, attr_font)
+        attr = strip_unsupported_glyphs(attribution, attr_font).strip()
+        # Wave 39: a long attribution ran off BOTH edges (right-aligned
+        # past the left margin). Ellipsize to the margin box, and keep
+        # one dash whoever supplied it.
+        import re as _re
+        attr = _re.sub(r"^[\s\-—–·]+", "", attr)
         if attr:
+            attr = "— " + attr
+            max_attr_w = w - 2 * margin
+            while attr and text_length_mixed(draw, attr, font=attr_font) > max_attr_w:
+                attr = attr[:-2].rstrip() + "…" if len(attr) > 2 else ""
             bbox = text_bbox_mixed(draw, (0, 0), attr, font=attr_font)
             dark_bg = img.getpixel((10, 10))[0] < 80
-            draw_text_mixed(draw, 
-                (w - margin - bbox[2], h - margin - bbox[3]),
+            # quote_7's decorative dots live bottom-left at h-120; the
+            # attribution sits above them instead of through them.
+            attr_y = h - margin - bbox[3] - (56 if tpl == "quote_7_handdrawn" else 0)
+            draw_text_mixed(draw,
+                (w - margin - bbox[2], attr_y),
                 attr,
                 font=attr_font,
                 fill=(200, 200, 200) if dark_bg else (80, 80, 80),

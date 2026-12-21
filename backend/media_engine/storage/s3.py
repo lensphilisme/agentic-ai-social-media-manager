@@ -7,7 +7,8 @@ from botocore.config import Config
 
 from config.settings import settings
 
-from backend.media_engine.storage.base import MediaStorage, sanitize_key
+from backend.media_engine.storage.base import (
+    MediaStorage, check_media_write, sanitize_key)
 
 
 @dataclass(frozen=True)
@@ -33,7 +34,7 @@ class S3MediaStorage(MediaStorage):
         )
 
     def put_bytes(self, *, key: str, data: bytes, content_type: str) -> str:
-        safe = sanitize_key(key)
+        safe = check_media_write(key, data)
         ct = (content_type or "application/octet-stream").split(";", 1)[0].strip() or "application/octet-stream"
         self._client.put_object(
             Bucket=self._cfg.bucket,

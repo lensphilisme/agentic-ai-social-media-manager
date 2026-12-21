@@ -199,6 +199,11 @@ class BackupRestoreDrillTests(unittest.TestCase):
         self.assertNotIn("their-bytes", blob)
         self.assertEqual(export["manifest"], {
             "agents": 2, "pages": 2, "posts": 4, "comments": 3,
+            "keyword_actions": 0, "topic_sources": 0,
+            # Wave 88 sections (empty in this fixture).
+            "content_series": 0, "content_ideas": 0,
+            "template_preferences": 0, "user_template_styles": 0,
+            "topics": 0, "media_pool_items": 0, "media_assets": 0,
             "media_entries": 3,
             "media_bytes_included": sum(len(d) for d in self.media.values()),
             "media_omitted": 0,

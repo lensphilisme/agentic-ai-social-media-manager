@@ -42,6 +42,11 @@ def render_twitter_style_v4(
 
     Guard: refuse to render if body wraps beyond 5 lines or collides with footer.
     """
+    # Wave 111: empty text rendered a blank story/card (text_only was
+    # a fully blank frame). The engine guards its kinds; refuse here
+    # too so no caller can produce a blank post image.
+    if not (text or "").strip():
+        raise ValueError("twitter/text_only rendering requires text")
     w, h = size
     theme = (template or "").strip().lower()
     dark = "dark" in theme
@@ -74,6 +79,9 @@ def render_twitter_style_v4(
                    fill=(247, 244, 236))
             y += line_h
         handle_text = strip_unsupported_glyphs(handle or "")
+        _hf_tmp = _bundled_font("sans", max(28, w // 34))
+        while handle_text and text_length_mixed(d, handle_text, font=_hf_tmp) > w - 2 * pad:
+            handle_text = handle_text[:-2].rstrip() + "…" if len(handle_text) > 2 else ""
         if handle_text:
             hf = _bundled_font("sans", max(28, w // 34))
             hb = text_bbox_mixed(d, (0, 0), handle_text, font=hf)
@@ -88,7 +96,10 @@ def render_twitter_style_v4(
     # twitter card, so we render a standard landscape snapshot first, then scale/center it
     # into a portrait canvas (no reflow).
     if _embed_story and h > int(w * 1.15):
-        base_w, base_h = 1200, 675
+        # Wave 39: a 16:9 snapshot scaled to story width left a tiny
+        # unreadable card in a sea of slate. A square snapshot keeps
+        # the same card layout and fills ~45% of the story height.
+        base_w, base_h = 1200, 1200
         base = render_twitter_style_v4(
             text=text,
             title=title,
@@ -229,6 +240,17 @@ def render_twitter_style_v4(
 
     header_x = av_x + avatar_d + int(pad_x * 0.6)
     name_y = av_y + int(avatar_d * 0.05)
+    # Wave 39: long names/handles ran past the card edge (verified
+    # check off-card). Ellipsize both to the header box.
+    _tmp = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    def _ellipsize(text, font, max_w):
+        if text_length_mixed(_tmp, text, font=font) <= max_w:
+            return text
+        while text and text_length_mixed(_tmp, text + "…", font=font) > max_w:
+            text = text[:-1]
+        return (text.rstrip() + "…") if text else "…"
+    dn = _ellipsize(dn, name_font, x1 - header_x - int(pad_x * 1.2))
+    hdl = _ellipsize(hdl, handle_font, x1 - header_x)
     draw_text_mixed(draw, (header_x, name_y), dn, font=name_font, fill=text_primary)
     name_bbox = text_bbox_mixed(draw, (0, 0), dn, font=name_font)
 

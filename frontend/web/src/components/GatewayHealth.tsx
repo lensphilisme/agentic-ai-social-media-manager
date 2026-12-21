@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiGetJson } from "@/lib/api";
+import { bool, isRec, num, numOrNull, str } from "@/lib/api-shape";
 
 /**
  * Wave 10-C: batch limits + generation-hook health, in plain language.
@@ -55,8 +56,24 @@ function useLimits(): GatewayLimits {
   const [limits, setLimits] = useState<GatewayLimits>(FALLBACK_LIMITS);
   useEffect(() => {
     let mounted = true;
-    apiGetJson<{ limits: GatewayLimits }>("/gateway/limits")
-      .then((value) => { if (mounted && value?.limits) setLimits({ ...FALLBACK_LIMITS, ...value.limits }); })
+    apiGetJson<unknown>("/gateway/limits")
+      .then((value) => {
+        // Wave 69: only real numbers override the fallbacks — an
+        // object limit must never render as "[object Object]".
+        if (!mounted || !isRec(value) || !isRec(value.limits)) return;
+        const raw = value.limits;
+        const pick = (key: keyof GatewayLimits) =>
+          numOrNull(raw[key]) ?? FALLBACK_LIMITS[key];
+        setLimits({
+          images_per_batch: pick("images_per_batch"),
+          art_images_per_video: pick("art_images_per_video"),
+          clips_per_video: pick("clips_per_video"),
+          active_per_user: pick("active_per_user"),
+          active_total: pick("active_total"),
+          generations_at_once_per_user: pick("generations_at_once_per_user"),
+          wait_timeout_s: pick("wait_timeout_s"),
+        });
+      })
       .catch(() => { /* keep the code-mirroring fallbacks */ });
     return () => { mounted = false; };
   }, []);
@@ -80,7 +97,7 @@ export function BatchLimitsNote({ kind }: { kind?: "image" | "video" }) {
 }
 
 function ago(iso: string | null): string | null {
-  if (!iso) return null;
+  if (!iso || typeof iso !== "string") return null;
   const seconds = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
   if (seconds < 60) return "just now";
   const minutes = Math.floor(seconds / 60);
@@ -113,8 +130,28 @@ export function GatewayHealthPanel() {
   const load = useCallback(async () => {
     setChecking(true);
     try {
-      const value = await apiGetJson<{ health: GatewayHealth }>("/gateway/health");
-      setHealth(value.health);
+      const value: unknown = await apiGetJson("/gateway/health");
+      // Wave 69: wrong-shape health = "could not check" + Check
+      // again, never STATUS_LABEL[object] / counts as objects.
+      if (!isRec(value) || !isRec(value.health)) {
+        throw new Error("health");
+      }
+      const h = value.health;
+      const status = h.status === "idle" || h.status === "waiting"
+        || h.status === "stale" ? h.status : "unknown";
+      const when = (v: unknown) => (typeof v === "string" ? v : null);
+      setHealth({
+        status, message: str(h.message, "", 500),
+        pending: num(h.pending), processing: num(h.processing),
+        checked_at: str(h.checked_at, "", 100),
+        detail_available: bool(h.detail_available),
+        oldest_pending_age_s: numOrNull(h.oldest_pending_age_s),
+        oldest_processing_age_s: numOrNull(h.oldest_processing_age_s),
+        last_claimed_at: when(h.last_claimed_at),
+        last_answered_at: when(h.last_answered_at),
+        last_activity_at: when(h.last_activity_at),
+        stale_after_s: numOrNull(h.stale_after_s) ?? undefined,
+      });
       setCheckFailed(false);
     } catch {
       setHealth(null);

@@ -7,6 +7,8 @@ through the LangGraph orchestrator + judge gate, never through these routes.
 """
 from __future__ import annotations
 
+from typing import Annotated
+
 from fastapi import APIRouter, HTTPException, Request
 from backend.errors import safe_error_message
 from pydantic import Field
@@ -57,7 +59,7 @@ def status(request: Request) -> dict:
 
 
 class CrawlRequest(StrictBaseModel):
-    urls: list[str] = Field(min_length=1, max_length=20)
+    urls: list[Annotated[str, Field(max_length=2048)]] = Field(min_length=1, max_length=20)
     max_requests: int = Field(default=10, ge=1, le=100)
 
 
@@ -72,7 +74,7 @@ def discover_crawl(payload: CrawlRequest, request: Request) -> dict:
 
 
 class TrendsRequest(StrictBaseModel):
-    keywords: list[str] = Field(min_length=1, max_length=10)
+    keywords: list[Annotated[str, Field(max_length=200)]] = Field(min_length=1, max_length=10)
 
 
 @router.post("/trends", status_code=202)
@@ -87,7 +89,7 @@ def trends(payload: TrendsRequest, request: Request) -> dict:
 
 class XPostRequest(StrictBaseModel):
     text: str = Field(min_length=1, max_length=280)
-    media_paths: list[str] | None = Field(default=None, max_length=4)
+    media_paths: list[Annotated[str, Field(max_length=2048)]] | None = Field(default=None, max_length=4)
 
 
 @router.post("/x/post")
@@ -103,11 +105,11 @@ def x_post(payload: XPostRequest, request: Request) -> dict:
 
 
 class YouTubeUploadRequest(StrictBaseModel):
-    video_path: str = Field(min_length=1)
+    video_path: str = Field(min_length=1, max_length=2048)
     title: str = Field(min_length=1, max_length=100)
-    description: str = ""
-    tags: list[str] | None = Field(default=None, max_length=30)
-    privacy: str = "private"
+    description: str = Field(default="", max_length=5000)
+    tags: list[Annotated[str, Field(max_length=100)]] | None = Field(default=None, max_length=30)
+    privacy: str = Field(default="private", max_length=16)
 
 
 @router.post("/youtube/upload")
@@ -129,9 +131,9 @@ def youtube_upload(payload: YouTubeUploadRequest, request: Request) -> dict:
 
 
 class PostizScheduleRequest(StrictBaseModel):
-    integration_id: str = Field(min_length=1)
+    integration_id: str = Field(min_length=1, max_length=128)
     value: list[dict] = Field(min_length=1, max_length=10)
-    date: str | None = None
+    date: str | None = Field(default=None, max_length=64)
     draft: bool = False
 
 

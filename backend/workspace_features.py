@@ -595,7 +595,22 @@ _AGENT_EXPORT_FIELDS = (
     "instagram_crosspost_enabled", "story_share_all_posts",
     "story_delay_seconds", "story_template", "recent_headlines_days",
     "status",
+    # Wave 18 completeness: these were silently dropped by export.
+    "caption_language", "auto_reply_rules", "dm_automation_enabled",
+    "watermark_logo", "recent_headlines",
 )
+
+IMPORT_KEYWORD_LIMIT = 500
+IMPORT_TOPIC_SOURCE_LIMIT = 500
+# Wave 88 roundtrip fidelity: sections that existed in the workspace
+# but were silently absent from every backup.
+IMPORT_SERIES_LIMIT = 200
+IMPORT_IDEA_LIMIT = 1000
+IMPORT_TEMPLATE_PREF_LIMIT = 1000
+IMPORT_TEMPLATE_STYLE_LIMIT = 200
+IMPORT_TOPIC_LIMIT = 5000
+IMPORT_MEDIA_POOL_LIMIT = 500
+IMPORT_MEDIA_ASSET_LIMIT = 5000
 
 
 def _iso(value) -> str | None:
@@ -681,7 +696,12 @@ def _export_media(db: Session, user: User, agents: list[Agent],
             data = db.query(MediaBlob.data).filter(
                 MediaBlob.id == blob_id).scalar()
             data = bytes(data or b"")
-            if hashlib.sha256(data).hexdigest() != sha:
+            if len(data) != int(size):
+                # size_bytes understated the blob: including it would
+                # breach the export cap while claiming otherwise.
+                entry["omitted_reason"] = "stored bytes failed size check"
+                omitted += 1
+            elif hashlib.sha256(data).hexdigest() != sha:
                 entry["omitted_reason"] = "stored bytes failed sha256 check"
                 omitted += 1
             else:
@@ -752,6 +772,55 @@ def export_workspace(db: Session, user: User, *,
     media, media_info = _export_media(db, user, agents,
                                       media_offset=media_offset)
     comments, comments_truncated = _export_comments(db, user)
+    # Wave 18: keyword actions + topic sources round-trip too (they
+    # were lost on restore). Health/backoff state does not travel.
+    from backend.models.keyword_action import KeywordAction
+    from backend.models.topic_source import TopicSource
+
+    agent_ids = [a.id for a in agents]
+    keyword_actions = (
+        db.query(KeywordAction).filter(KeywordAction.agent_id.in_(agent_ids))
+        .order_by(KeywordAction.id).limit(IMPORT_KEYWORD_LIMIT + 1).all()
+        if agent_ids else [])
+    topic_sources = (
+        db.query(TopicSource).filter(TopicSource.agent_id.in_(agent_ids))
+        .order_by(TopicSource.id).limit(IMPORT_TOPIC_SOURCE_LIMIT + 1).all()
+        if agent_ids else [])
+    # Wave 88: series/ideas/template prefs+styles/topics/media
+    # metadata were silently dropped from backups entirely.
+    from backend.models.content_series import ContentSeries
+    from backend.models.media_asset import MediaAsset
+    from backend.models.media_pool import MediaPoolItem
+    from backend.models.wave4 import (ContentIdea, TemplatePreference,
+                                      UserTemplateStyle)
+
+    def _capped(query, limit):
+        rows = query.limit(limit + 1).all()
+        return rows[:limit], len(rows) > limit
+
+    series_rows, series_trunc = _capped(
+        db.query(ContentSeries).filter(ContentSeries.user_id == user.id)
+        .order_by(ContentSeries.id), IMPORT_SERIES_LIMIT)
+    idea_rows, ideas_trunc = _capped(
+        db.query(ContentIdea).filter(ContentIdea.user_id == user.id)
+        .order_by(ContentIdea.id), IMPORT_IDEA_LIMIT)
+    pref_rows, prefs_trunc = _capped(
+        db.query(TemplatePreference)
+        .filter(TemplatePreference.user_id == user.id)
+        .order_by(TemplatePreference.id), IMPORT_TEMPLATE_PREF_LIMIT)
+    style_rows, styles_trunc = _capped(
+        db.query(UserTemplateStyle)
+        .filter(UserTemplateStyle.user_id == user.id)
+        .order_by(UserTemplateStyle.id), IMPORT_TEMPLATE_STYLE_LIMIT)
+    topic_rows, topics_trunc = _capped(
+        db.query(Topic).filter(Topic.agent_id.in_(agent_ids))
+        .order_by(Topic.id), IMPORT_TOPIC_LIMIT) if agent_ids else ([], False)
+    pool_rows, pool_trunc = _capped(
+        db.query(MediaPoolItem).filter(MediaPoolItem.user_id == user.id)
+        .order_by(MediaPoolItem.id), IMPORT_MEDIA_POOL_LIMIT)
+    asset_rows, assets_trunc = _capped(
+        db.query(MediaAsset).filter(MediaAsset.agent_id.in_(agent_ids))
+        .order_by(MediaAsset.id), IMPORT_MEDIA_ASSET_LIMIT) if agent_ids else ([], False)
 
     return {
         "schema_version": EXPORT_SCHEMA_VERSION,
@@ -779,6 +848,7 @@ def export_workspace(db: Session, user: User, *,
                 "page_id": page.page_id, "page_name": page.page_name,
                 "instagram_id": page.instagram_id,
                 "instagram_username": page.instagram_username,
+                "caption_language": page.caption_language,
                 "created_at": _iso(page.created_at),
             }
             for page in pages
@@ -805,10 +875,103 @@ def export_workspace(db: Session, user: User, *,
                 "template_key": post.template_key,
                 "generation_key": post.generation_key,
                 "error_message": post.error_message,
+                # Wave 18: story/evergreen/IG-truncation state.
+                "story_share": post.story_share,
+                "instagram_caption_truncated": bool(
+                    post.instagram_caption_truncated),
+                "evergreen": bool(post.evergreen),
+                "evergreen_cooldown_days": post.evergreen_cooldown_days,
+                "evergreen_max_recycles": post.evergreen_max_recycles,
+                "evergreen_recycle_count": post.evergreen_recycle_count,
+                "evergreen_vary_caption": bool(post.evergreen_vary_caption),
+                "evergreen_source_id": post.evergreen_source_id,
+                # Wave 88: history fields that were silently dropped.
+                # request_key/fingerprint/publish_started_at stay out:
+                # live idempotency slots, restoring them could collide
+                # with (or replay) a publish in this account.
+                "approved_at": _iso(post.approved_at),
+                "created_at": _iso(post.created_at),
+                "engagement_score": post.engagement_score,
+                "engagement_points": post.engagement_points,
+                "revision": post.revision,
+                "evergreen_last_recycled_at": _iso(
+                    post.evergreen_last_recycled_at),
             }
             for post in posts
         ],
         "posts_truncated": truncated,
+        "keyword_actions": [
+            {"id": k.id, "agent_id": k.agent_id, "keyword": k.keyword,
+             "action": k.action, "reply_text": k.reply_text,
+             "dm_text": k.dm_text, "post_id": k.post_id,
+             "active": bool(k.active)}
+            for k in keyword_actions[:IMPORT_KEYWORD_LIMIT]
+        ],
+        "keyword_actions_truncated": len(keyword_actions) > IMPORT_KEYWORD_LIMIT,
+        "topic_sources": [
+            {"id": t.id, "agent_id": t.agent_id, "kind": t.kind,
+             "config": t.config or {}, "enabled": bool(t.enabled)}
+            for t in topic_sources[:IMPORT_TOPIC_SOURCE_LIMIT]
+        ],
+        "topic_sources_truncated": len(topic_sources) > IMPORT_TOPIC_SOURCE_LIMIT,
+        "content_series": [
+            {"id": r.id, "agent_id": r.agent_id, "page_id": r.page_id,
+             "page_ref": ({"platform": page_by_id[r.page_id].platform,
+                           "page_id": page_by_id[r.page_id].page_id}
+                          if r.page_id in page_by_id else None),
+             "title": r.title, "brief": r.brief, "status": r.status,
+             "part_count": r.part_count, "cadence_hours": r.cadence_hours,
+             "start_at": _iso(r.start_at), "created_at": _iso(r.created_at),
+             "parts": [
+                 {"part_number": part.part_number, "title": part.title,
+                  "body": part.body,
+                  "scheduled_time": _iso(part.scheduled_time),
+                  "post_id": part.post_id}
+                 for part in sorted(r.parts, key=lambda x: x.part_number)]}
+            for r in series_rows],
+        "content_series_truncated": series_trunc,
+        "content_ideas": [
+            {"id": r.id, "agent_id": r.agent_id, "title": r.title,
+             "body": r.body, "source_type": r.source_type,
+             "source_url": r.source_url, "transcript": r.transcript,
+             "tags": r.tags or [], "niche": r.niche, "status": r.status,
+             "converted_kind": r.converted_kind,
+             "converted_id": r.converted_id,
+             "archived_at": _iso(r.archived_at),
+             "created_at": _iso(r.created_at)} for r in idea_rows],
+        "content_ideas_truncated": ideas_trunc,
+        "template_preferences": [
+            {"template_key": r.template_key,
+             "is_favorite": bool(r.is_favorite), "use_count": r.use_count,
+             "last_used_at": _iso(r.last_used_at)} for r in pref_rows],
+        "template_preferences_truncated": prefs_trunc,
+        "user_template_styles": [
+            {"name": r.name, "base_template_id": r.base_template_id,
+             "style": r.style or {}} for r in style_rows],
+        "user_template_styles_truncated": styles_trunc,
+        "topics": [
+            {"id": r.id, "agent_id": r.agent_id, "source_id": r.source_id,
+             "title": r.title, "url": r.url,
+             "published_at": _iso(r.published_at),
+             "claimed_at": _iso(r.claimed_at), "status": r.status,
+             "created_at": _iso(r.created_at)} for r in topic_rows],
+        "topics_truncated": topics_trunc,
+        "media_pool_items": [
+            {"pool_kind": r.pool_kind, "label": r.label,
+             "filename": r.filename, "content_type": r.content_type,
+             "size_bytes": r.size_bytes, "storage_key": r.storage_key,
+             "media_url": r.media_url, "width": r.width,
+             "height": r.height, "duration_seconds": r.duration_seconds,
+             "use_count": r.use_count,
+             "last_used_at": _iso(r.last_used_at),
+             "created_at": _iso(r.created_at)} for r in pool_rows],
+        "media_pool_items_truncated": pool_trunc,
+        "media_assets": [
+            {"agent_id": r.agent_id, "kind": r.kind,
+             "provider": r.provider, "prompt": r.prompt,
+             "storage_url": r.storage_url,
+             "created_at": _iso(r.created_at)} for r in asset_rows],
+        "media_assets_truncated": assets_trunc,
         "comments": comments,
         "comments_truncated": comments_truncated,
         "media": media,
@@ -819,6 +982,15 @@ def export_workspace(db: Session, user: User, *,
         "manifest": {
             "agents": len(agents), "pages": len(pages),
             "posts": len(posts), "comments": len(comments),
+            "keyword_actions": min(len(keyword_actions), IMPORT_KEYWORD_LIMIT),
+            "topic_sources": min(len(topic_sources), IMPORT_TOPIC_SOURCE_LIMIT),
+            "content_series": len(series_rows),
+            "content_ideas": len(idea_rows),
+            "template_preferences": len(pref_rows),
+            "user_template_styles": len(style_rows),
+            "topics": len(topic_rows),
+            "media_pool_items": len(pool_rows),
+            "media_assets": len(asset_rows),
             "media_entries": len(media),
             "media_bytes_included": media_info["included_bytes"],
             "media_omitted": media_info["omitted"],
@@ -843,6 +1015,21 @@ def export_workspace(db: Session, user: User, *,
     }
 
 
+def _bounded_json(value: object, cap: int) -> bool:
+    """Wave 68: a JSON value from an import file is storable only when
+    shallow and small. ``json.dumps`` alone RecursionErrors on a
+    deeply nested value (a 500), and storing a deep ``content_json``
+    poisoned the row: every later list/export serialization 500'd."""
+    from backend.validation import json_depth
+
+    if json_depth(value) > 32:
+        return False
+    try:
+        return len(json.dumps(value, default=str)) <= cap
+    except (RecursionError, ValueError, TypeError):
+        return False
+
+
 def _validate_import_agent(raw: object, *, user: User, pages: list[Page],
                            existing_names: set[str],
                            duplicate_policy: str) -> tuple[Agent | None, str | None]:
@@ -856,19 +1043,24 @@ def _validate_import_agent(raw: object, *, user: User, pages: list[Page],
 
     if not isinstance(raw, dict):
         return None, "Agent entry is not an object."
-    if len(json.dumps(raw, default=str)) > 128_000:
+    if not _bounded_json(raw, 128_000):
         return None, "Agent entry is too large to import."
     name = str(raw.get("name") or "").strip()
     if not name:
         return None, "Agent entry has no name."
     if duplicate_policy == "skip" and name.lower() in existing_names:
-        return None, f"Skipped “{name}”: an agent with that name already exists."
+        return None, f"Skipped “{name[:80]}”: an agent with that name already exists."
 
     # Re-link pages by portable ref first, then by internal id when the
     # export came from this same account. Only owned pages can match.
     owned_by_ref = {(p.platform, str(p.page_id)): p for p in pages}
     owned_by_id = {p.id: p for p in pages}
     matched: list[Page] = []
+    # Wave 68: wrong-typed list fields (page_refs: 5) raised TypeError
+    # out of the import -> bare 500. They are a skippable bad agent.
+    for field in ("page_refs", "page_ids", "preferred_templates"):
+        if raw.get(field) is not None and not isinstance(raw.get(field), list):
+            return None, f"Skipped “{name[:80]}”: {field} must be a list."
     for ref in (raw.get("page_refs") or []):
         if isinstance(ref, dict):
             page = owned_by_ref.get((str(ref.get("platform") or ""),
@@ -880,26 +1072,26 @@ def _validate_import_agent(raw: object, *, user: User, pages: list[Page],
             if isinstance(pid, int) and pid in owned_by_id:
                 matched.append(owned_by_id[pid])
     if not matched:
-        return None, (f"Skipped “{name}”: none of its pages are connected "
+        return None, (f"Skipped “{name[:80]}”: none of its pages are connected "
                       "to this account. Connect the Page first, then import again.")
 
     preferred = [str(t) for t in (raw.get("preferred_templates") or [])]
     unknown = unknown_template_ids(preferred)
     if unknown:
-        return None, f"Skipped “{name}”: unknown templates {', '.join(unknown[:5])}."
+        return None, f"Skipped “{name[:80]}”: unknown templates {', '.join(unknown[:5])}."
     caption_styles = raw.get("caption_styles") or {}
     if not isinstance(caption_styles, dict):
-        return None, f"Skipped “{name}”: caption_styles must be an object."
+        return None, f"Skipped “{name[:80]}”: caption_styles must be an object."
     try:
         resolve_caption_styles(caption_styles)
     except ValueError as exc:
-        return None, f"Skipped “{name}”: invalid caption style ({exc})."
+        return None, f"Skipped “{name[:80]}”: invalid caption style ({exc})."
     persona = raw.get("persona") or {}
     template_colors = raw.get("template_colors") or {}
     if not isinstance(persona, dict) or not isinstance(template_colors, dict):
-        return None, f"Skipped “{name}”: persona/template_colors must be objects."
-    if len(json.dumps(persona, default=str)) > 32_000:
-        return None, f"Skipped “{name}”: persona is too large."
+        return None, f"Skipped “{name[:80]}”: persona/template_colors must be objects."
+    if not _bounded_json(persona, 32_000):
+        return None, f"Skipped “{name[:80]}”: persona is too large."
 
     create_fields = {
         field: raw[field] for field in _AGENT_EXPORT_FIELDS
@@ -907,6 +1099,14 @@ def _validate_import_agent(raw: object, *, user: User, pages: list[Page],
             "persona", "template_colors", "caption_styles",
             "watermark_enabled", "watermark_text", "watermark_position",
             "status",
+            # Wave 18: applied manually below (not create-schema fields,
+            # and DM automation must never switch itself on via import).
+            "auto_reply_rules", "dm_automation_enabled", "watermark_logo",
+            "recent_headlines",
+            # Wave 88: create schema pins pin_top_n to 1, but the
+            # column/engine support more; a legacy value >1 made the
+            # whole agent unimportable. Restored manually below.
+            "pin_top_n",
         } and raw[field] is not None
     }
     try:
@@ -914,7 +1114,7 @@ def _validate_import_agent(raw: object, *, user: User, pages: list[Page],
             user_id=user.id, page_ids=[p.id for p in matched], **create_fields)
     except ValidationError as exc:
         first = exc.errors()[0] if exc.errors() else {}
-        return None, f"Skipped “{name}”: {first.get('msg', 'invalid agent settings')}."
+        return None, f"Skipped “{name[:80]}”: {first.get('msg', 'invalid agent settings')}."
     schedule = dict(payload.posting_schedule or {})
     if "timezone" not in schedule:
         schedule["timezone_mode"] = "account"
@@ -968,6 +1168,33 @@ def _validate_import_agent(raw: object, *, user: User, pages: list[Page],
         # Python-side default (True) would otherwise replace an explicit
         # None on INSERT.
         agent._import_instagram_crosspost = value if isinstance(value, bool) else None
+    # Wave 18 restored fields, validated/capped by hand.
+    agent.caption_language = getattr(payload, "caption_language", None) or "en"
+    rules = raw.get("auto_reply_rules")
+    agent.auto_reply_rules = (
+        rules if isinstance(rules, dict)
+        and _bounded_json(rules, 32_000) else {})
+    pin_top_n = raw.get("pin_top_n")
+    agent.pin_top_n = pin_top_n if isinstance(pin_top_n, int) \
+        and not isinstance(pin_top_n, bool) \
+        and 1 <= pin_top_n <= 10 else 1
+    headlines = raw.get("recent_headlines")
+    agent.recent_headlines = (
+        [str(h)[:500] for h in headlines[:200]
+         if isinstance(h, str)] if isinstance(headlines, list) else [])
+    # Wave 114: a logo is an own-media key, never a server path or
+    # another account's file — an imported value that is not the
+    # importing user's own media drops to text-only watermark.
+    from backend.security.media import validate_watermark_logo
+    try:
+        agent.watermark_logo = validate_watermark_logo(
+            raw.get("watermark_logo"), user_id=user.id)
+    except ValueError:
+        agent.watermark_logo = ""
+    # DM automation stays OFF after import (default-off safety
+    # contract); import_workspace warns when the export had it on.
+    agent.dm_automation_enabled = False
+    agent._import_dm_was_enabled = raw.get("dm_automation_enabled") is True
     set_agent_pages(agent, matched)
     return agent, None
 
@@ -1044,7 +1271,9 @@ def _import_media(db: Session, user: User, raw_media: object,
             omitted += 1
             continue
         key = sanitize_key(str(raw.get("key") or ""))
-        if not key or key.startswith("/") or "\\" in str(raw.get("key")):
+        if (not key or len(key) > 512 or key.startswith("/")
+                or "\\" in str(raw.get("key"))
+                or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in key)):
             skipped += 1
             warnings.append("Skipped a media entry with an unsafe key.")
             continue
@@ -1128,7 +1357,7 @@ def _rewrite_media_url(url: object, key_map: dict[str, str]) -> str | None:
 def _import_posts(db: Session, user: User, data: dict,
                   agent_map: dict[int, Agent], pages: list[Page],
                   key_map: dict[str, str],
-                  warnings: list[str]) -> tuple[int, int, int, int, int, int]:
+                  warnings: list[str]) -> tuple[int, int, int, int, int, int, dict]:
     """Opt-in post/comment restore (backup drill path).
 
     Safety: published posts restore as published (platform id kept,
@@ -1145,7 +1374,7 @@ def _import_posts(db: Session, user: User, data: dict,
     raw_posts = data.get("posts") or []
     if not isinstance(raw_posts, list):
         warnings.append("Posts section was not a list; no posts restored.")
-        return 0, 0, 0, 0, 0, 0
+        return 0, 0, 0, 0, 0, 0, {}
     if len(raw_posts) > IMPORT_POST_LIMIT:
         warnings.append(f"Only the first {IMPORT_POST_LIMIT} posts restored.")
         raw_posts = raw_posts[:IMPORT_POST_LIMIT]
@@ -1238,7 +1467,11 @@ def _import_posts(db: Session, user: User, data: dict,
         if status == "published":
             restored_status, approved = "published", True
         elif status in {"draft", "failed"}:
-            restored_status, approved = status, False
+            # Wave 88: an approved draft stays approved (it is not
+            # scheduled, so nothing can fire); only demoted
+            # scheduled/in-flight posts lose approval below.
+            restored_status = status
+            approved = raw.get("approved") is True
         else:  # scheduled/queued/publishing/generating/unknown
             restored_status, approved = "draft", False
             demoted += 1
@@ -1252,7 +1485,8 @@ def _import_posts(db: Session, user: User, data: dict,
             generation_key=gen_key,
             content_type=str(raw.get("content_type") or "text")[:50],
             content_json=raw.get("content_json")
-            if isinstance(raw.get("content_json"), dict) else None,
+            if isinstance(raw.get("content_json"), dict)
+            and _bounded_json(raw.get("content_json"), 64_000) else None,
             platform_post_id=platform_id,
             instagram_media_id=(str(raw["instagram_media_id"])[:128]
                                 if raw.get("instagram_media_id") else None),
@@ -1265,7 +1499,49 @@ def _import_posts(db: Session, user: User, data: dict,
             published_time=_parse_iso(raw.get("published_time")),
             template_key=(str(raw["template_key"])[:128]
                           if raw.get("template_key") else None),
+            story_share=(raw.get("story_share")
+                         if isinstance(raw.get("story_share"), bool) else None),
+            instagram_caption_truncated=bool(
+                raw.get("instagram_caption_truncated")),
+            evergreen=bool(raw.get("evergreen")),
+            evergreen_cooldown_days=(
+                raw["evergreen_cooldown_days"]
+                if isinstance(raw.get("evergreen_cooldown_days"), int)
+                and not isinstance(raw.get("evergreen_cooldown_days"), bool)
+                and 0 <= raw["evergreen_cooldown_days"] <= 3650 else 30),
+            evergreen_max_recycles=(
+                raw["evergreen_max_recycles"]
+                if isinstance(raw.get("evergreen_max_recycles"), int)
+                and not isinstance(raw.get("evergreen_max_recycles"), bool)
+                and 0 <= raw["evergreen_max_recycles"] <= 1000 else 0),
+            evergreen_recycle_count=(
+                raw["evergreen_recycle_count"]
+                if isinstance(raw.get("evergreen_recycle_count"), int)
+                and not isinstance(raw.get("evergreen_recycle_count"), bool)
+                and 0 <= raw["evergreen_recycle_count"] <= 100000 else 0),
+            evergreen_vary_caption=bool(raw.get("evergreen_vary_caption")),
+            approved_at=_parse_iso(raw.get("approved_at")) if approved else None,
+            engagement_score=(
+                float(raw["engagement_score"])
+                if isinstance(raw.get("engagement_score"), (int, float))
+                and not isinstance(raw.get("engagement_score"), bool)
+                and abs(float(raw["engagement_score"])) < 1e15 else 0.0),
+            engagement_points=(
+                raw["engagement_points"]
+                if isinstance(raw.get("engagement_points"), int)
+                and not isinstance(raw.get("engagement_points"), bool)
+                and 0 <= raw["engagement_points"] <= 2_147_483_647 else 0),
+            revision=(
+                raw["revision"]
+                if isinstance(raw.get("revision"), int)
+                and not isinstance(raw.get("revision"), bool)
+                and 1 <= raw["revision"] <= 1_000_000 else 1),
+            evergreen_last_recycled_at=_parse_iso(
+                raw.get("evergreen_last_recycled_at")),
         )
+        created_at = _parse_iso(raw.get("created_at"))
+        if created_at is not None:
+            post.created_at = created_at
         db.add(post)
         db.flush()
         created += 1
@@ -1276,6 +1552,16 @@ def _import_posts(db: Session, user: User, data: dict,
         if gen_key:
             existing_gen[gen_key] = agent.id
         existing_fingerprints[fingerprint] = post
+    # Wave 18: remap evergreen source links through the restored ids
+    # (second pass: the source post may restore after its recycle).
+    for raw in raw_posts:
+        if not isinstance(raw, dict):
+            continue
+        restored = post_map.get(raw.get("id"))
+        source = post_map.get(raw.get("evergreen_source_id"))
+        if restored is not None and source is not None \
+                and restored.id != source.id:
+            restored.evergreen_source_id = source.id
     if demoted:
         warnings.append(
             f"{demoted} scheduled/in-flight post(s) restored as "
@@ -1304,7 +1590,15 @@ def _import_posts(db: Session, user: User, data: dict,
             status = str(raw.get("reply_status") or "review")
             if status not in {"replied", "skipped"}:
                 status = "review"  # never auto-reply a restored comment
-            db.add(Comment(
+            # Wave 109: one pinned comment per post is DB-enforced;
+            # a legacy backup carrying two pins (or a pin for a post
+            # that already has one) restores the first and unpins
+            # the rest instead of failing the whole import.
+            pinned = bool(raw.get("pinned")) and not (
+                db.query(Comment.id)
+                .filter(Comment.post_id == post.id,
+                        Comment.pinned.is_(True)).first())
+            comment = Comment(
                 post_id=post.id, comment_id=comment_id,
                 parent_comment_id=(str(raw["parent_comment_id"])[:128]
                                    if raw.get("parent_comment_id") else None),
@@ -1317,13 +1611,21 @@ def _import_posts(db: Session, user: User, data: dict,
                           if raw.get("category") else None),
                 sentiment_label=(str(raw["sentiment_label"])[:50]
                                  if raw.get("sentiment_label") else None),
-                classification_confidence=raw.get("classification_confidence")
-                if isinstance(raw.get("classification_confidence"),
-                              (int, float)) else None,
+                # Wave 68: NaN confidence stored fine on SQLite and
+                # then poisoned every JSON response carrying the row.
+                classification_confidence=(
+                    float(raw["classification_confidence"])
+                    if isinstance(raw.get("classification_confidence"),
+                                  (int, float))
+                    and not isinstance(raw.get("classification_confidence"), bool)
+                    and 0.0 <= float(raw["classification_confidence"]) <= 1.0
+                    else None),
                 reply_status=status,
-                like_count=int(raw["like_count"])
-                if isinstance(raw.get("like_count"), int) else 0,
-                pinned=bool(raw.get("pinned")),
+                like_count=raw["like_count"]
+                if isinstance(raw.get("like_count"), int)
+                and not isinstance(raw.get("like_count"), bool)
+                and 0 <= raw["like_count"] <= 2_147_483_647 else 0,
+                pinned=pinned,
                 suggested_reply=(str(raw["suggested_reply"])[:5000]
                                  if raw.get("suggested_reply") else None),
                 approved_reply=(str(raw["approved_reply"])[:5000]
@@ -1331,9 +1633,428 @@ def _import_posts(db: Session, user: User, data: dict,
                 platform_reply_id=(str(raw["platform_reply_id"])[:128]
                                    if raw.get("platform_reply_id") else None),
                 replied_at=_parse_iso(raw.get("replied_at")),
-            ))
+            )
+            c_created_at = _parse_iso(raw.get("created_at"))
+            if c_created_at is not None:
+                comment.created_at = c_created_at
+            db.add(comment)
             c_created += 1
-    return created, skipped, c_created, c_skipped, deduped, c_deduped
+    return created, skipped, c_created, c_skipped, deduped, c_deduped, post_map
+
+
+def _import_keyword_and_sources(db: Session, data: dict,
+                                agent_map: dict[int, Agent],
+                                warnings: list[str],
+                                post_map: dict | None = None
+                                ) -> tuple[int, int, dict[int, int]]:
+    """Wave 18: restore keyword actions + topic sources, deduped so
+    re-importing the same backup is a no-op. Only agents resolved in
+    this account receive rows; RSS configs must carry http(s) URLs;
+    source health/backoff starts clean."""
+    from backend.models.keyword_action import KeywordAction
+    from backend.models.topic_source import TopicSource
+
+    keywords_created = sources_created = 0
+    source_map: dict[int, int] = {}
+    post_map = post_map or {}
+    raw_keywords = data.get("keyword_actions")
+    if raw_keywords is not None and not isinstance(raw_keywords, list):
+        warnings.append("Keyword actions section was not a list; none restored.")
+    if isinstance(raw_keywords, list):
+        for raw in raw_keywords[:IMPORT_KEYWORD_LIMIT]:
+            if not isinstance(raw, dict):
+                continue
+            agent = agent_map.get(raw.get("agent_id"))
+            keyword = str(raw.get("keyword") or "").strip()[:32]
+            if agent is None or not keyword:
+                continue
+            scoped_post = None
+            if raw.get("post_id") is not None:
+                # Wave 88: remap through restored posts when available;
+                # widening a post-scoped DM/reply action to agent-wide
+                # would fire it on every post — skip, never widen.
+                scoped_post = post_map.get(raw.get("post_id"))
+                if scoped_post is None or scoped_post.agent_id != agent.id:
+                    warnings.append(
+                        f"Keyword “{keyword}” was scoped to a post in the "
+                        "export and was skipped; recreate it on the post.")
+                    continue
+            exists = (db.query(KeywordAction.id)
+                      .filter(KeywordAction.agent_id == agent.id,
+                              KeywordAction.keyword == keyword,
+                              KeywordAction.post_id == (
+                                  scoped_post.id if scoped_post else None)).first())
+            if exists:
+                continue
+            db.add(KeywordAction(
+                agent_id=agent.id, keyword=keyword,
+                action=str(raw.get("action") or "reply")[:50],
+                reply_text=str(raw.get("reply_text") or "")[:5000],
+                dm_text=str(raw.get("dm_text") or "")[:5000],
+                post_id=scoped_post.id if scoped_post else None,
+                active=bool(raw.get("active", True))))
+            keywords_created += 1
+    raw_sources = data.get("topic_sources")
+    if raw_sources is not None and not isinstance(raw_sources, list):
+        warnings.append("Topic sources section was not a list; none restored.")
+    if isinstance(raw_sources, list):
+        for raw in raw_sources[:IMPORT_TOPIC_SOURCE_LIMIT]:
+            if not isinstance(raw, dict):
+                continue
+            agent = agent_map.get(raw.get("agent_id"))
+            kind = str(raw.get("kind") or "")[:50]
+            config = raw.get("config") if isinstance(raw.get("config"), dict) else {}
+            if agent is None or not kind:
+                continue
+            if not _bounded_json(config, 16_000):
+                warnings.append("Skipped a topic source with an oversized config.")
+                continue
+            url = str(config.get("url") or "")
+            if url:
+                # Wave 68: a bare http(s) prefix check let an imported
+                # backup plant an enabled RSS source pointing at the
+                # cloud metadata address / private IPs. Same validator
+                # as the add-feed routes; store the normalized form.
+                from backend.topics.urls import FeedUrlError, normalize_feed_url
+
+                try:
+                    config = {**config, "url": normalize_feed_url(url)}
+                except FeedUrlError:
+                    warnings.append(
+                        "Skipped a topic source with an unsafe feed URL.")
+                    continue
+            exists = (db.query(TopicSource.id)
+                      .filter(TopicSource.agent_id == agent.id,
+                              TopicSource.kind == kind).all())
+            duplicate = False
+            for (source_id,) in exists:
+                row = db.get(TopicSource, source_id)
+                if row is not None and (row.config or {}) == config:
+                    duplicate = True
+                    break
+            if duplicate:
+                if isinstance(raw.get("id"), int):
+                    for (sid,) in exists:
+                        row = db.get(TopicSource, sid)
+                        if row is not None and (row.config or {}) == config:
+                            source_map[raw["id"]] = sid
+                            break
+                continue
+            source = TopicSource(
+                agent_id=agent.id, kind=kind, config=config,
+                enabled=bool(raw.get("enabled", True)),
+                consecutive_failures=0, last_error=None)
+            db.add(source)
+            db.flush()
+            if isinstance(raw.get("id"), int):
+                source_map[raw["id"]] = source.id
+            sources_created += 1
+    return keywords_created, sources_created, source_map
+
+
+
+def _import_wave88_sections(db: Session, user: User, data: dict,
+                            agent_map: dict[int, Agent],
+                            pages: list[Page], post_map: dict,
+                            source_map: dict[int, int],
+                            key_map: dict[str, str],
+                            warnings: list[str]) -> dict[str, int]:
+    """Wave 88: restore series/ideas/template prefs+styles/topics/
+    media metadata. Every section dedupes on its natural key so a
+    second import is a no-op; a wrong-typed section warns and skips
+    (Wave 68 contract), never 500s. Series parts link to restored
+    posts only; a part whose post did not restore keeps its text and
+    scheduled_time but no post (nothing re-queues)."""
+    from backend.models.content_series import ContentSeries, ContentSeriesPart
+    from backend.models.media_asset import MediaAsset
+    from backend.models.media_pool import MediaPoolItem
+    from backend.models.wave4 import (ContentIdea, TemplatePreference,
+                                      UserTemplateStyle)
+
+    counts = {"content_series_created": 0, "content_ideas_created": 0,
+              "template_preferences_created": 0,
+              "user_template_styles_created": 0, "topics_created": 0,
+              "media_pool_items_created": 0, "media_assets_created": 0}
+
+    def section(name, limit):
+        raw = data.get(name)
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            warnings.append(f"{name} section was not a list; none restored.")
+            return []
+        if len(raw) > limit:
+            warnings.append(f"Only the first {limit} {name} entries restored.")
+            return raw[:limit]
+        return raw
+
+    def bounded_int(value, lo, hi, default):
+        return value if isinstance(value, int) \
+            and not isinstance(value, bool) and lo <= value <= hi else default
+
+    pages_by_ref = {(p.platform, str(p.page_id)): p for p in pages}
+
+    # --- content series + parts -------------------------------------
+    def _fp_dt(value):
+        parsed = _parse_iso(value) if isinstance(value, str) else value
+        if parsed is None:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).isoformat()
+
+    existing_series = {
+        (r.title, r.brief, _fp_dt(r.start_at))
+        for r in db.query(ContentSeries)
+        .filter(ContentSeries.user_id == user.id).all()}
+    for raw in section("content_series", IMPORT_SERIES_LIMIT):
+        if not isinstance(raw, dict):
+            continue
+        title = str(raw.get("title") or "").strip()[:300]
+        if not title:
+            continue
+        brief = str(raw.get("brief") or "")[:10_000]
+        start_at = _parse_iso(raw.get("start_at"))
+        fingerprint = (title, brief, _fp_dt(start_at))
+        if fingerprint in existing_series:
+            continue
+        agent = agent_map.get(raw.get("agent_id"))
+        page = None
+        ref = raw.get("page_ref")
+        if isinstance(ref, dict):
+            page = pages_by_ref.get((str(ref.get("platform") or ""),
+                                     str(ref.get("page_id") or "")))
+        series = ContentSeries(
+            user_id=user.id, agent_id=agent.id if agent else None,
+            page_id=page.id if page else None, title=title, brief=brief,
+            status=raw.get("status") if raw.get("status") in
+            {"planned", "canceled"} else "planned",
+            part_count=bounded_int(raw.get("part_count"), 1, 100, 3),
+            cadence_hours=bounded_int(raw.get("cadence_hours"), 1, 720, 24),
+            start_at=start_at)
+        created_at = _parse_iso(raw.get("created_at"))
+        if created_at is not None:
+            series.created_at = created_at
+        seen_parts: set[int] = set()
+        raw_parts = raw.get("parts")
+        if raw_parts is not None and not isinstance(raw_parts, list):
+            warnings.append(f"Series “{title[:80]}” parts were not a list; "
+                            "series restored without parts.")
+            raw_parts = []
+        for part in (raw_parts or [])[:100]:
+            if not isinstance(part, dict):
+                continue
+            number = bounded_int(part.get("part_number"), 1, 100, None)
+            if number is None or number in seen_parts:
+                continue
+            seen_parts.add(number)
+            linked = post_map.get(part.get("post_id"))
+            series.parts.append(ContentSeriesPart(
+                part_number=number,
+                title=str(part.get("title") or "")[:300],
+                body=str(part.get("body") or "")[:20_000],
+                scheduled_time=_parse_iso(part.get("scheduled_time")),
+                post_id=linked.id if linked is not None else None))
+        db.add(series)
+        db.flush()
+        existing_series.add(fingerprint)
+        counts["content_series_created"] += 1
+
+    # --- content ideas ------------------------------------------------
+    existing_ideas = {
+        (r.title, r.body, r.source_url or "")
+        for r in db.query(ContentIdea)
+        .filter(ContentIdea.user_id == user.id).all()}
+    for raw in section("content_ideas", IMPORT_IDEA_LIMIT):
+        if not isinstance(raw, dict):
+            continue
+        title = str(raw.get("title") or "").strip()[:300]
+        if not title:
+            continue
+        body = str(raw.get("body") or "")[:20_000]
+        source_url = (str(raw["source_url"])[:2000]
+                      if raw.get("source_url") else None)
+        if (title, body, source_url or "") in existing_ideas:
+            continue
+        agent = agent_map.get(raw.get("agent_id"))
+        tags = raw.get("tags")
+        idea = ContentIdea(
+            user_id=user.id, agent_id=agent.id if agent else None,
+            title=title, body=body,
+            source_type=raw.get("source_type") if raw.get("source_type") in
+            {"text", "link", "voice_note", "rss", "viral"} else "text",
+            source_url=source_url,
+            transcript=str(raw.get("transcript") or "")[:20_000],
+            tags=[str(t)[:100] for t in tags[:50] if isinstance(t, str)]
+            if isinstance(tags, list) else [],
+            niche=str(raw.get("niche") or "")[:128],
+            status=raw.get("status") if raw.get("status") in
+            {"active", "archived", "converted"} else "active",
+            # converted_id pointed at the old account's row; the kind
+            # is history, the id is not portable.
+            converted_kind=(str(raw["converted_kind"])[:32]
+                            if raw.get("converted_kind") else None),
+            converted_id=None,
+            archived_at=_parse_iso(raw.get("archived_at")))
+        created_at = _parse_iso(raw.get("created_at"))
+        if created_at is not None:
+            idea.created_at = created_at
+        db.add(idea)
+        existing_ideas.add((title, body, source_url or ""))
+        counts["content_ideas_created"] += 1
+
+    # --- template preferences -----------------------------------------
+    existing_prefs = {
+        r.template_key for r in db.query(TemplatePreference)
+        .filter(TemplatePreference.user_id == user.id).all()}
+    for raw in section("template_preferences", IMPORT_TEMPLATE_PREF_LIMIT):
+        if not isinstance(raw, dict):
+            continue
+        key = str(raw.get("template_key") or "").strip()[:192]
+        if not key or key in existing_prefs:
+            continue
+        db.add(TemplatePreference(
+            user_id=user.id, template_key=key,
+            is_favorite=raw.get("is_favorite") is True,
+            use_count=bounded_int(raw.get("use_count"), 0, 1_000_000, 0),
+            last_used_at=_parse_iso(raw.get("last_used_at"))))
+        existing_prefs.add(key)
+        counts["template_preferences_created"] += 1
+
+    # --- user template styles ------------------------------------------
+    existing_styles = {
+        r.name.strip().lower() for r in db.query(UserTemplateStyle)
+        .filter(UserTemplateStyle.user_id == user.id).all()}
+    for raw in section("user_template_styles", IMPORT_TEMPLATE_STYLE_LIMIT):
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()[:80]
+        base = str(raw.get("base_template_id") or "")[:128]
+        style = raw.get("style")
+        if not name or not base or name.lower() in existing_styles:
+            continue
+        if not isinstance(style, dict) or not _bounded_json(style, 16_000):
+            warnings.append(f"Template style “{name}” had an invalid style "
+                            "object and was skipped.")
+            continue
+        try:
+            from backend.wave4 import registry_allows_user_style, validate_style
+
+            if not registry_allows_user_style(base):
+                warnings.append(f"Template style “{name}” uses a base "
+                                "template that cannot carry user styles; skipped.")
+                continue
+            style = validate_style(style)
+        except (ValueError, KeyError) as exc:
+            warnings.append(f"Template style “{name}” was invalid ({exc}) "
+                            "and was skipped.")
+            continue
+        db.add(UserTemplateStyle(user_id=user.id, name=name,
+                                 base_template_id=base, style=style or {}))
+        existing_styles.add(name.lower())
+        counts["user_template_styles_created"] += 1
+
+    # --- topics (agent queue) -------------------------------------------
+    own_agent_ids = [a.id for a in agent_map.values()]
+    existing_topics = {
+        (r.agent_id, r.title, r.url or "")
+        for r in db.query(Topic).filter(Topic.agent_id.in_(own_agent_ids)).all()
+    } if own_agent_ids else set()
+    for raw in section("topics", IMPORT_TOPIC_LIMIT):
+        if not isinstance(raw, dict):
+            continue
+        agent = agent_map.get(raw.get("agent_id"))
+        title = str(raw.get("title") or "").strip()[:2000]
+        if agent is None or not title:
+            continue
+        url = str(raw["url"])[:2000] if raw.get("url") else None
+        if (agent.id, title, url or "") in existing_topics:
+            continue
+        topic = Topic(
+            agent_id=agent.id,
+            source_id=source_map.get(raw.get("source_id")),
+            title=title, url=url,
+            published_at=_parse_iso(raw.get("published_at")),
+            claimed_at=_parse_iso(raw.get("claimed_at")),
+            status=raw.get("status") if raw.get("status") in
+            {"new", "claimed", "used", "skipped"} else "new")
+        created_at = _parse_iso(raw.get("created_at"))
+        if created_at is not None:
+            topic.created_at = created_at
+        db.add(topic)
+        existing_topics.add((agent.id, title, url or ""))
+        counts["topics_created"] += 1
+
+    # --- media pool metadata (bytes travel in the media section) -------
+    existing_pool = {
+        r.storage_key for r in db.query(MediaPoolItem)
+        .filter(MediaPoolItem.user_id == user.id).all()}
+    for raw in section("media_pool_items", IMPORT_MEDIA_POOL_LIMIT):
+        if not isinstance(raw, dict):
+            continue
+        old_key = str(raw.get("storage_key") or "")[:512]
+        filename = str(raw.get("filename") or "").strip()[:255]
+        if not old_key or not filename:
+            continue
+        new_key = _remap_media_key(old_key, user=user, agent_map=agent_map)
+        if new_key is None or new_key in existing_pool:
+            continue
+        item = MediaPoolItem(
+            user_id=user.id,
+            pool_kind=str(raw.get("pool_kind") or "")[:50],
+            label=str(raw.get("label") or "")[:160], filename=filename,
+            content_type=str(raw.get("content_type")
+                             or "application/octet-stream")[:255],
+            size_bytes=bounded_int(raw.get("size_bytes"), 0, 2**40, 0),
+            storage_key=new_key,
+            media_url=_rewrite_media_url(raw.get("media_url"), key_map)
+            or f"/media-files/{new_key}",
+            width=bounded_int(raw.get("width"), 0, 100_000, None),
+            height=bounded_int(raw.get("height"), 0, 100_000, None),
+            duration_seconds=(
+                float(raw["duration_seconds"])
+                if isinstance(raw.get("duration_seconds"), (int, float))
+                and not isinstance(raw.get("duration_seconds"), bool)
+                and 0 <= float(raw["duration_seconds"]) < 1e7 else None),
+            use_count=bounded_int(raw.get("use_count"), 0, 1_000_000, 0),
+            last_used_at=_parse_iso(raw.get("last_used_at")))
+        created_at = _parse_iso(raw.get("created_at"))
+        if created_at is not None:
+            item.created_at = created_at
+        db.add(item)
+        existing_pool.add(new_key)
+        counts["media_pool_items_created"] += 1
+
+    # --- media asset metadata -------------------------------------------
+    existing_assets = {
+        (r.agent_id, r.kind, r.prompt, r.storage_url or "")
+        for r in db.query(MediaAsset)
+        .filter(MediaAsset.agent_id.in_(own_agent_ids)).all()
+    } if own_agent_ids else set()
+    for raw in section("media_assets", IMPORT_MEDIA_ASSET_LIMIT):
+        if not isinstance(raw, dict):
+            continue
+        agent = agent_map.get(raw.get("agent_id"))
+        prompt = str(raw.get("prompt") or "")[:10_000]
+        if agent is None or not prompt:
+            continue
+        kind = str(raw.get("kind") or "")[:50]
+        storage_url = _rewrite_media_url(raw.get("storage_url"), key_map)
+        fingerprint = (agent.id, kind, prompt, storage_url or "")
+        if fingerprint in existing_assets:
+            continue
+        asset = MediaAsset(
+            agent_id=agent.id, kind=kind,
+            provider=str(raw.get("provider") or "")[:50],
+            prompt=prompt, storage_url=storage_url)
+        created_at = _parse_iso(raw.get("created_at"))
+        if created_at is not None:
+            asset.created_at = created_at
+        db.add(asset)
+        existing_assets.add(fingerprint)
+        counts["media_assets_created"] += 1
+    db.flush()
+    return counts
 
 
 def import_workspace(db: Session, user: User, payload: object, *,
@@ -1356,7 +2077,10 @@ def import_workspace(db: Session, user: User, payload: object, *,
         data = payload
     if not isinstance(data, dict):
         raise ValueError("Import file must be a JSON object from an export.")
-    if data.get("schema_version") != EXPORT_SCHEMA_VERSION:
+    # Strict int: True == 1 and 1.0 == 1 in Python, so a bare !=
+    # check waved through boolean/float "versions" (Wave 22 drill).
+    if type(data.get("schema_version")) is not int \
+            or data.get("schema_version") != EXPORT_SCHEMA_VERSION:
         raise ValueError(
             f"Unsupported export version {data.get('schema_version')!r}; "
             f"expected {EXPORT_SCHEMA_VERSION}.")
@@ -1413,11 +2137,39 @@ def import_workspace(db: Session, user: User, payload: object, *,
     (media_restored, media_skipped, key_map,
      media_deduped, media_omitted) = _import_media(
         db, user, data.get("media"), agent_map, warnings)
+    post_map: dict = {}
     if restore_posts:
         (posts_created, posts_skipped,
          comments_created, comments_skipped,
-         posts_deduped, comments_deduped) = _import_posts(
+         posts_deduped, comments_deduped, post_map) = _import_posts(
             db, user, data, agent_map, pages, key_map, warnings)
+    keywords_created, sources_created, source_map = \
+        _import_keyword_and_sources(db, data, agent_map, warnings,
+                                    post_map=post_map)
+    wave88_counts = _import_wave88_sections(
+        db, user, data, agent_map, pages, post_map, source_map,
+        key_map, warnings)
+    # Wave 88: page caption_language is a user setting that exported
+    # (now) but never re-applied to the reconnected page.
+    raw_pages = data.get("pages")
+    if raw_pages is not None and not isinstance(raw_pages, list):
+        warnings.append("Pages section was not a list; page settings not restored.")
+    elif isinstance(raw_pages, list):
+        owned = {(pg.platform, str(pg.page_id)): pg for pg in pages}
+        for raw in raw_pages[:500]:
+            if not isinstance(raw, dict):
+                continue
+            page = owned.get((str(raw.get("platform") or ""),
+                              str(raw.get("page_id") or "")))
+            language = raw.get("caption_language")
+            if page is not None and isinstance(language, str) \
+                    and 0 < len(language) <= 16:
+                page.caption_language = language
+    for agent in created:
+        if getattr(agent, "_import_dm_was_enabled", False):
+            warnings.append(
+                f"DM automation was ON for “{agent.name}” in the export; "
+                "it stays OFF after import — turn it on deliberately.")
 
     # --- settings -------------------------------------------------------
     applied: list[str] = []
@@ -1426,7 +2178,7 @@ def import_workspace(db: Session, user: User, payload: object, *,
         try:
             ZoneInfo(str(timezone_name))
         except (ZoneInfoNotFoundError, ValueError):
-            warnings.append(f"Timezone {timezone_name!r} is not valid; kept {user.timezone}.")
+            warnings.append(f"Timezone {str(timezone_name)[:80]!r} is not valid; kept {user.timezone}.")
         else:
             user.timezone = str(timezone_name)[:64]
             applied.append("timezone")
@@ -1449,7 +2201,7 @@ def import_workspace(db: Session, user: User, payload: object, *,
         from backend.user_ai import KEY_PROVIDERS, PROVIDERS, get_setting
 
         if provider not in PROVIDERS:
-            warnings.append(f"AI provider {provider!r} is not supported; kept your setting.")
+            warnings.append(f"AI provider {str(provider)[:80]!r} is not supported; kept your setting.")
         elif provider in KEY_PROVIDERS:
             row = get_setting(db, user.id)
             has_key = bool(row and row.api_key_encrypted
@@ -1482,6 +2234,14 @@ def import_workspace(db: Session, user: User, payload: object, *,
             db.add(state)
         state.dismissed = bool(onboarding_in["dismissed"])
         state.dismissed_at = datetime.now(timezone.utc) if state.dismissed else None
+        # Wave 88: completed_steps exported but were never restored.
+        steps = onboarding_in.get("completed_steps")
+        if isinstance(steps, list):
+            state.completed_steps = [
+                str(step)[:100] for step in steps[:100]
+                if isinstance(step, str)]
+        elif steps is not None:
+            warnings.append("Onboarding completed_steps was not a list; kept yours.")
         applied.append("onboarding")
 
     presets_in = settings_in.get("caption_presets") or []
@@ -1506,6 +2266,10 @@ def import_workspace(db: Session, user: User, payload: object, *,
                 warnings.append(f"Caption preset “{name}” was invalid and was skipped.")
                 continue
             if override.is_empty():
+                # Wave 88: was a silent drop (e.g. unknown keys only).
+                warnings.append(
+                    f"Caption preset “{name}” had no recognised style "
+                    "settings and was skipped.")
                 continue
             db.add(CaptionStylePreset(
                 user_id=user.id, name=name,
@@ -1538,6 +2302,9 @@ def import_workspace(db: Session, user: User, payload: object, *,
         "comments_created": comments_created,
         "comments_skipped": comments_skipped,
         "comments_deduped": comments_deduped,
+        "keyword_actions_created": keywords_created,
+        "topic_sources_created": sources_created,
+        **wave88_counts,
         "restore_posts": restore_posts,
         "settings_applied": applied,
         "errors": errors,

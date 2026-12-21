@@ -2,33 +2,26 @@
 
 import { useEffect, useState } from "react";
 import { apiGetJson, apiPatchJson } from "@/lib/api";
-import { CaptionStyleEditor } from "@/components/CaptionStyleEditor";
+import dynamic from "next/dynamic";
+import { ListSkeleton } from "@/components/Skeleton";
+
+// Wave 21: the caption editor is the heaviest component in the app;
+// it loads when a style is actually opened for editing.
+const CaptionStyleEditor = dynamic(
+  () => import("@/components/CaptionStyleEditor").then((m) => m.CaptionStyleEditor),
+  { loading: () => <ListSkeleton label="Loading caption editor…" rows={2} /> },
+);
 import {
   apiErrorDetail,
+  cleanCaptionTemplates,
+  cleanPreviewTemplates,
+  cleanRawStyles,
   isEmptyOverride,
-  type CaptionStyleEffective,
   type CaptionStyleOverride,
   type CaptionTemplateStyle,
 } from "@/lib/caption-styles";
-
-type VideoTemplate = {
-  key: string;
-  name: string;
-  pipeline: { caption_template: string };
-};
-
-type AssTemplate = {
-  key: string;
-  font_file: string;
-  font_name: string;
-  size_ratio: number;
-  primary: string | null;
-  accent: string | null;
-  outline: string | null;
-  outline_width: number;
-  all_caps: boolean;
-  position: string;
-};
+import { droppedNote, isRec } from "@/lib/api-shape";
+import { SearchableSelect } from "@/components/FormKit";
 
 /**
  * Per-template caption styles for one influencer — the template selector
@@ -48,65 +41,53 @@ export function CaptionStylesPanel({ influencerId }: { influencerId: number | nu
   const [retryNonce, setRetryNonce] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [dropped, setDropped] = useState(0);
 
   // Pure data fetch — no setState here, so the effect below can call it
   // and set state only inside promise callbacks (the InfluencerForm pattern).
   async function fetchStyles(id: number | null): Promise<{
     templates: CaptionTemplateStyle[];
     rawStyles: Record<string, CaptionStyleOverride>;
+    dropped: number;
   }> {
+    // Wave 66: never trust the shape. A payload that is not the
+    // documented object/array is an honest load error (retry below);
+    // individual bad rows are dropped and counted, good rows show.
+    const shapeError = () => new Error(
+      "Caption styles came back in an unexpected shape, so nothing is shown rather than guessed. Try again in a moment.");
     if (id === null) {
       // Preview-only: template defaults, joined from the video templates
       // and the ASS caption templates — no influencer involved.
       const [video, ass] = await Promise.all([
-        apiGetJson<{ templates: VideoTemplate[] }>("/templates/video"),
-        apiGetJson<{ templates: AssTemplate[] }>("/captions/templates"),
+        apiGetJson<unknown>("/templates/video"),
+        apiGetJson<unknown>("/captions/templates"),
       ]);
-      const byKey = new Map(ass.templates.map((t) => [t.key, t]));
-      const entries: CaptionTemplateStyle[] = video.templates
-        .map((v): CaptionTemplateStyle | null => {
-          const base = byKey.get(v.pipeline.caption_template);
-          if (!base) return null;
-          const def: CaptionStyleEffective = {
-            font: base.font_name,
-            font_file: base.font_file,
-            size_ratio: base.size_ratio,
-            fill: base.primary,
-            highlight: base.accent,
-            stroke: base.outline,
-            stroke_width: base.outline_width,
-            all_caps: base.all_caps,
-            position: base.position,
-          };
-          return {
-            key: v.key,
-            name: v.name,
-            caption_template: base.key,
-            default: def,
-            override: null,
-            effective: def,
-            overridden: false,
-          };
-        })
-        .filter((t): t is CaptionTemplateStyle => t !== null);
-      return { templates: entries, rawStyles: {} };
+      if (!isRec(video) || !Array.isArray(video.templates)
+          || !isRec(ass) || !Array.isArray(ass.templates)) throw shapeError();
+      const { rows, dropped } = cleanPreviewTemplates(video.templates, ass.templates);
+      return { templates: rows, rawStyles: {}, dropped };
     }
     const [styles, influencer] = await Promise.all([
-      apiGetJson<{ influencer_id: number; templates: CaptionTemplateStyle[] }>(
-        `/influencers/${id}/caption-styles`,
-      ),
-      apiGetJson<{ caption_styles: Record<string, CaptionStyleOverride> }>(`/influencers/${id}`),
+      apiGetJson<unknown>(`/influencers/${id}/caption-styles`),
+      apiGetJson<unknown>(`/influencers/${id}`),
     ]);
-    return { templates: styles.templates, rawStyles: influencer.caption_styles || {} };
+    if (!isRec(styles) || !Array.isArray(styles.templates)) throw shapeError();
+    const { rows, dropped } = cleanCaptionTemplates(styles.templates);
+    return {
+      templates: rows,
+      rawStyles: cleanRawStyles(isRec(influencer) ? influencer.caption_styles : null),
+      dropped,
+    };
   }
 
   useEffect(() => {
     let cancelled = false;
     fetchStyles(influencerId)
-      .then(({ templates: entries, rawStyles: raw }) => {
+      .then(({ templates: entries, rawStyles: raw, dropped: bad }) => {
         if (cancelled) return;
         setTemplates(entries);
         setRawStyles(raw);
+        setDropped(bad);
         setSelectedKey((prev) => (entries.some((t) => t.key === prev) ? prev : (entries[0]?.key ?? "")));
         setError("");
         setLoadedFor(influencerId ?? "preview");
@@ -124,16 +105,20 @@ export function CaptionStylesPanel({ influencerId }: { influencerId: number | nu
 
   async function patchStyles(next: Record<string, CaptionStyleOverride>) {
     if (influencerId === null) return;
-    const updated = await apiPatchJson<{ caption_styles: Record<string, CaptionStyleOverride> }>(
+    const updated = await apiPatchJson<unknown>(
       `/influencers/${influencerId}`,
       { caption_styles: next },
     );
-    setRawStyles(updated.caption_styles || {});
+    setRawStyles(cleanRawStyles(isRec(updated) ? updated.caption_styles : null));
     // Refresh the effective list so badges and defaults follow the save.
-    const styles = await apiGetJson<{ templates: CaptionTemplateStyle[] }>(
+    const styles = await apiGetJson<unknown>(
       `/influencers/${influencerId}/caption-styles`,
     );
-    setTemplates(styles.templates);
+    if (isRec(styles) && Array.isArray(styles.templates)) {
+      const cleaned = cleanCaptionTemplates(styles.templates);
+      setTemplates(cleaned.rows);
+      setDropped(cleaned.dropped);
+    }
   }
 
   async function saveTemplate(key: string, override: CaptionStyleOverride | null) {
@@ -206,6 +191,15 @@ export function CaptionStylesPanel({ influencerId }: { influencerId: number | nu
 
   return (
     <div className="space-y-4">
+      {dropped > 0 ? (
+        <p role="alert" className="panel text-sm text-warning">
+          {droppedNote(dropped, "caption template")}{" "}
+          <button type="button" className="underline" onClick={() => {
+            setLoadedFor(null);
+            setRetryNonce((n) => n + 1);
+          }}>Try again</button>
+        </p>
+      ) : null}
       {error ? (
         <p role="alert" className="panel text-sm text-danger">
           {error}
@@ -222,18 +216,16 @@ export function CaptionStylesPanel({ influencerId }: { influencerId: number | nu
         </p>
       ) : null}
 
-      <label className="block text-sm">
-        <span className="text-foreground/80">Video template</span>
-        <select className="field mt-1" value={selectedKey} onChange={(e) => setSelectedKey(e.target.value)}>
-          {influencerId !== null ? <option value="default">All templates — shared default</option> : null}
-          {templates.map((t) => (
-            <option key={t.key} value={t.key}>
-              {t.name}
-              {t.overridden ? " · customised" : ""}
-            </option>
-          ))}
-        </select>
-      </label>
+      <SearchableSelect label="Video template" value={selectedKey}
+        options={[
+          ...(influencerId !== null
+            ? [{ value: "default", label: "All templates — shared default" }] : []),
+          ...templates.map((t) => ({
+            value: t.key,
+            label: `${t.name}${t.overridden ? " · customised" : ""}`,
+          })),
+        ]}
+        onChange={setSelectedKey} />
 
       {isSharedDefault ? (
         <p className="text-sm text-muted">

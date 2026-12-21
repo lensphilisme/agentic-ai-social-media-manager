@@ -72,6 +72,8 @@ def create_api_key(db: Session, *, user_id: int, name: str,
     name = " ".join((name or "").split())[:120]
     if not name:
         raise ValueError("Give the key a name so you can recognise it later.")
+    if isinstance(scopes, str):
+        scopes = [scopes]
     clean_scopes = sorted({s for s in (scopes or []) if s in SCOPES})
     if not clean_scopes:
         raise ValueError("Pick at least one scope: read and/or write.")
@@ -79,6 +81,8 @@ def create_api_key(db: Session, *, user_id: int, name: str,
         raise ValueError("Role must be viewer, editor, or admin.")
     if expires_at is not None and _aware(expires_at) <= _now():
         raise ValueError("Expiry must be in the future.")
+    if expires_at is not None and _aware(expires_at) > _now() + timedelta(days=3650):
+        raise ValueError("Expiry must be within 10 years.")
     active = (db.query(ApiKey)
               .filter(ApiKey.user_id == user_id, ApiKey.revoked_at.is_(None))
               .count())
@@ -100,7 +104,11 @@ def api_key_dict(row: ApiKey) -> dict:
     """Public shape — never the hash, never the plaintext."""
     return {
         "id": row.id, "name": row.name, "prefix": f"{API_KEY_PREFIX}{row.prefix}_…",
-        "scopes": list(row.scopes or []), "role": row.role,
+        # Normalise corrupt/legacy stored shapes instead of echoing
+        # e.g. a bare string as a list of characters.
+        "scopes": [s for s in (row.scopes if isinstance(
+            row.scopes, (list, tuple, set)) else []) if s in SCOPES],
+        "role": row.role if row.role in KEY_ROLES else "viewer",
         "created_at": _aware(row.created_at).isoformat() if row.created_at else None,
         "expires_at": _aware(row.expires_at).isoformat() if row.expires_at else None,
         "last_used_at": _aware(row.last_used_at).isoformat() if row.last_used_at else None,
@@ -238,6 +246,14 @@ def emit_event(db: Session, *, user_id: int, event_type: str,
     """
     if event_type not in EVENT_TYPES:
         raise ValueError(f"Unknown webhook event type: {event_type}")
+    # Wave 18: payloads are ids/snippets by contract; an unbounded
+    # data dict would bloat every delivery row and retry body.
+    try:
+        if len(json.dumps(data, default=str)) > 32768:
+            data = {"truncated": True,
+                    "note": "event data exceeded the 32 KiB webhook cap"}
+    except (TypeError, ValueError):
+        data = {"truncated": True, "note": "event data was not JSON-safe"}
     endpoints = (db.query(WebhookEndpoint)
                  .filter(WebhookEndpoint.user_id == user_id,
                          WebhookEndpoint.enabled.is_(True))
@@ -290,7 +306,48 @@ def attempt_delivery(db: Session, delivery: WebhookDelivery, *,
     from backend.security.crypto import decrypt_token
 
     now = _aware(now) or _now()
+    if delivery.status != "pending":
+        # Wave 18: terminal rows must never redeliver — a direct call
+        # (or a stale in-memory row) previously re-POSTed delivered/
+        # failed events, breaking receiver-side idempotency promises.
+        return delivery
+    # Claim with a lease before the POST: concurrent cron ticks both
+    # selected the same due row and both delivered it. The CAS moves
+    # next_attempt_at 15 minutes out; only the winner proceeds, and a
+    # crash mid-POST leaves it due again after the lease (at-least-
+    # once, receivers dedupe on X-Agentic-Event-Id). Wave 59: the CAS
+    # must also match the exact next_attempt_at the caller observed —
+    # attempts/status do not change on claim, so without it a second
+    # tick holding a stale snapshot matched the same predicate after
+    # the winner committed its lease and delivered a duplicate.
+    # Matching the observed value (not due-ness) keeps the direct
+    # manual-retry contract: a fresh caller may attempt before the
+    # backoff elapses, a stale one may not.
+    observed_next = _aware(delivery.next_attempt_at)
+    claimed = (db.query(WebhookDelivery)
+               .filter(WebhookDelivery.id == delivery.id,
+                       WebhookDelivery.status == "pending",
+                       WebhookDelivery.attempts == int(delivery.attempts or 0),
+                       WebhookDelivery.next_attempt_at.is_(None)
+                       if observed_next is None
+                       else WebhookDelivery.next_attempt_at == observed_next)
+               .update({WebhookDelivery.next_attempt_at: now + timedelta(minutes=15)},
+                       synchronize_session=False))
+    if not claimed:
+        db.rollback()
+        db.refresh(delivery)
+        return delivery
+    db.commit()
+    db.refresh(delivery)
     endpoint = db.get(WebhookEndpoint, delivery.endpoint_id)
+    if endpoint is not None and endpoint.user_id != delivery.user_id:
+        # Wave 19: a delivery must never be sent to an endpoint owned
+        # by a different tenant (corrupt/reassigned row defence).
+        delivery.status = "failed"
+        delivery.last_error = "endpoint ownership mismatch"
+        delivery.next_attempt_at = None
+        db.commit()
+        return delivery
     if endpoint is None or not endpoint.enabled:
         delivery.status = "failed"
         delivery.last_error = "endpoint deleted or disabled"
@@ -338,7 +395,12 @@ def attempt_delivery(db: Session, delivery: WebhookDelivery, *,
             _schedule_retry(delivery, now)
     except Exception as exc:  # DNS/SSRF block, timeout, connection error
         delivery.last_status_code = None
-        delivery.last_error = str(exc)[:500] or type(exc).__name__
+        # Scrub: transport errors can embed the webhook URL (which may
+        # carry a query-string secret) — never persist it verbatim.
+        from backend.errors import safe_error_message
+
+        delivery.last_error = safe_error_message(
+            exc, f"delivery failed ({type(exc).__name__})")[:500]
         _schedule_retry(delivery, now)
     db.commit()
     return delivery
@@ -358,12 +420,28 @@ def process_due_deliveries(db: Session, *, limit: int = 20, post=None,
                            now: datetime | None = None) -> dict:
     """Attempt due pending deliveries (cron tick). Bounded per run."""
     now = _aware(now) or _now()
-    due = (db.query(WebhookDelivery)
+    cap = max(1, min(int(limit), 100))
+    # Wave 18 fairness: oldest-first alone let one user's failing
+    # endpoint backlog fill every batch. Bounded candidate window,
+    # then round-robin across users (due order kept per user).
+    candidates = (db.query(WebhookDelivery)
            .filter(WebhookDelivery.status == "pending",
                    WebhookDelivery.next_attempt_at.isnot(None),
                    WebhookDelivery.next_attempt_at <= now)
            .order_by(WebhookDelivery.next_attempt_at.asc(), WebhookDelivery.id.asc())
-           .limit(max(1, min(int(limit), 100))).all())
+           .limit(cap * 10).all())
+    by_user: dict[int, list] = {}
+    for row in candidates:
+        by_user.setdefault(row.user_id, []).append(row)
+    due: list = []
+    queues = list(by_user.values())
+    while queues and len(due) < cap:
+        for queue in list(queues):
+            if len(due) >= cap:
+                break
+            due.append(queue.pop(0))
+            if not queue:
+                queues.remove(queue)
     delivered = failed = retried = 0
     for delivery in due:
         attempt_delivery(db, delivery, post=post, now=now)

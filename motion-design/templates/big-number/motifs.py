@@ -122,7 +122,13 @@ def synth_growth(target, n, seed=7):
     vals[-1] = target
     for i in range(n - 2, -1, -1):
         vals[i] = min(vals[i], vals[i + 1] - max(1, target // 500))
-    vals[0] = max(vals[0], 0)
+    # Small targets: the strictly-increasing pass above can push
+    # early values below zero (wave13 frame QA: target 4 showed
+    # -22). Clamp the whole curve, then restore monotonicity.
+    vals = [max(0, v) for v in vals]
+    for i in range(1, n):
+        vals[i] = max(vals[i], vals[i - 1])
+    vals[-1] = target
     return vals
 
 
@@ -166,13 +172,23 @@ def count_up(nid, target, t0, dur, steps=36, start=0, *, tl="tl"):
 
     Returns (js, times, values). times/values let the host place tick SFX.
     """
+    # A range smaller than the step count cannot be strictly
+    # increasing in integers — forcing it drove values below start
+    # (wave13 frame QA: 0 -> 4 in 36 steps showed -22). Cap the
+    # steps to the range so every value stays within [start, target].
+    span = abs(int(target) - int(start))
+    steps = max(2, min(steps, span + 1)) if span else 2
     times = [t0 + dur * i / (steps - 1) for i in range(steps)]
     vals = [round(start + (target - start) * _ease_out_expo(i / (steps - 1)))
             for i in range(steps)]
     vals[-1] = target
-    for i in range(steps - 2, -1, -1):
-        vals[i] = min(vals[i], vals[i + 1] - 1)
-    vals[0] = max(vals[0], start)
+    if target >= start:
+        for i in range(steps - 2, -1, -1):
+            vals[i] = min(vals[i], vals[i + 1] - 1)
+        vals = [max(start, v) for v in vals]
+        for i in range(1, steps):
+            vals[i] = max(vals[i], vals[i - 1])
+    vals[-1] = target
     js = [f'{tl}.set("#{nid}", {{textContent: "{fmt(v)}"}}, {t:.3f});'
           for t, v in zip(times, vals)]
     return js, times, vals

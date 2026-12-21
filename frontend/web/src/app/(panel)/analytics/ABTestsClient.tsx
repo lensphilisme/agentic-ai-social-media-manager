@@ -4,6 +4,8 @@ import { useState, type FormEvent } from "react";
 import { apiGetJson, apiPostJson } from "@/lib/api";
 import { formatWhen } from "@/lib/display-time";
 import { EmptyState } from "@/components/EmptyState";
+import { SearchableSelect } from "@/components/FormKit";
+import { bool, cleanRows, droppedNote, idNum, isRec, num, numOrNull, str } from "@/lib/api-shape";
 
 export type ABVariant = {
   template_key: string;
@@ -50,7 +52,43 @@ const KIND_OPTIONS = [
 ];
 
 const pct = (rate: number | null | undefined) =>
-  rate == null ? "no view count yet" : `${(rate * 100).toFixed(2)}% of viewers reacted`;
+  rate == null || !Number.isFinite(rate) ? "no view count yet" : `${(rate * 100).toFixed(2)}% of viewers reacted`;
+
+/** Wave 66: bad test/result rows are dropped and counted. */
+function cleanVariant(v: unknown): ABVariant | undefined {
+  if (!isRec(v)) return undefined;
+  return {
+    template_key: str(v.template_key, "", 120),
+    samples: Math.max(0, num(v.samples, 0)),
+    samples_needed: Math.max(0, num(v.samples_needed, 0)),
+    mean_engagement_rate: numOrNull(v.mean_engagement_rate),
+    mean_engagement_points: numOrNull(v.mean_engagement_points),
+    total_impressions: Math.max(0, num(v.total_impressions, 0)),
+  };
+}
+
+function cleanTests(raw: unknown): { rows: ABTest[]; dropped: number } {
+  return cleanRows<ABTest>(raw, (row) => {
+    const id = idNum(row.id);
+    if (id === null) return null;
+    const variants = isRec(row.variants)
+      ? { a: cleanVariant(row.variants.a), b: cleanVariant(row.variants.b) } : null;
+    const opt = (v: unknown, max = 500) => (typeof v === "string" ? v.slice(0, max) : null);
+    return {
+      id, agent_id: idNum(row.agent_id),
+      niche: str(row.niche, "", 200), topic: opt(row.topic),
+      kind: str(row.kind, "", 80), kind_label: str(row.kind_label, "", 120) || undefined,
+      template_a: str(row.template_a, "", 120), template_b: str(row.template_b, "", 120),
+      status: str(row.status, "", 60), winner: opt(row.winner, 120),
+      winner_margin_pct: numOrNull(row.winner_margin_pct),
+      samples_a: Math.max(0, num(row.samples_a, 0)),
+      samples_b: Math.max(0, num(row.samples_b, 0)),
+      explanation: str(row.explanation, "", 2000) || undefined,
+      can_decide: bool(row.can_decide),
+      variants: variants?.a && variants?.b ? { a: variants.a, b: variants.b } : undefined,
+    };
+  }, (t) => t.id);
+}
 
 function VariantLine({ label, variant, fallbackKey, fallbackSamples }: {
   label: string; variant?: ABVariant; fallbackKey: string; fallbackSamples: number;
@@ -79,6 +117,7 @@ export function ABTestsClient({ agents, initialTests, agentFilter, knownTemplate
   timezone: string;
 }) {
   const [tests, setTests] = useState<ABTest[]>(initialTests);
+  const [testsDropped, setTestsDropped] = useState(0);
   const [agentId, setAgentId] = useState(agentFilter || (agents[0] ? String(agents[0].id) : ""));
   const [niche, setNiche] = useState("");
   const [kind, setKind] = useState(KIND_OPTIONS[0].value);
@@ -93,8 +132,13 @@ export function ABTestsClient({ agents, initialTests, agentFilter, knownTemplate
   const listPath = agentFilter ? `/ab/tests?agent_id=${encodeURIComponent(agentFilter)}` : "/ab/tests";
 
   async function refresh() {
-    const data = await apiGetJson<{ tests: ABTest[] }>(listPath);
-    setTests(data.tests || []);
+    const data = await apiGetJson<unknown>(listPath);
+    if (!isRec(data) || !Array.isArray(data.tests)) {
+      throw new Error("Comparisons came back in an unexpected shape, so none are shown. Try again in a moment.");
+    }
+    const cleaned = cleanTests(data.tests);
+    setTests(cleaned.rows);
+    setTestsDropped(cleaned.dropped);
   }
 
   async function run(label: string, action: () => Promise<string>) {
@@ -122,15 +166,18 @@ export function ABTestsClient({ agents, initialTests, agentFilter, knownTemplate
   }
 
   const decide = (test: ABTest) => run(`decide-${test.id}`, async () => {
-    const data = await apiPostJson<{ test: ABTest }>(`/ab/tests/${test.id}/decide`, {});
+    const data = await apiPostJson<unknown>(`/ab/tests/${test.id}/decide`, {});
     await refresh();
-    return data.test.explanation || "Checked for a winner using the latest measured posts.";
+    const explanation = isRec(data) && isRec(data.test)
+      ? str(data.test.explanation, "", 2000) : "";
+    return explanation || "Checked for a winner using the latest measured posts.";
   });
 
   const sync = () => run("sync", async () => {
-    const data = await apiPostJson<{ results_created: number; results_updated: number }>("/ab/sync", {});
+    const data = await apiPostJson<unknown>("/ab/sync", {});
     await refresh();
-    return `Results refreshed: ${data.results_created} new and ${data.results_updated} updated measured post(s).`;
+    const out = isRec(data) ? data : {};
+    return `Results refreshed: ${Math.max(0, num(out.results_created, 0))} new and ${Math.max(0, num(out.results_updated, 0))} updated measured post(s).`;
   });
 
   const toggleResults = (test: ABTest) => {
@@ -138,8 +185,23 @@ export function ABTestsClient({ agents, initialTests, agentFilter, knownTemplate
     setOpenResults(test.id);
     if (!results[test.id]) {
       void run(`results-${test.id}`, async () => {
-        const data = await apiGetJson<{ results: ABResult[] }>(`/ab/tests/${test.id}`);
-        setResults((prev) => ({ ...prev, [test.id]: data.results || [] }));
+        const data = await apiGetJson<unknown>(`/ab/tests/${test.id}`);
+        if (!isRec(data) || !Array.isArray(data.results)) {
+          throw new Error("Results came back in an unexpected shape, so none are shown. Try again in a moment.");
+        }
+        const cleaned = cleanRows<ABResult>(data.results, (row) => {
+          const id = idNum(row.id);
+          if (id === null) return null;
+          return {
+            id, template_key: str(row.template_key, "", 120),
+            post_id: idNum(row.post_id),
+            impressions: Math.max(0, num(row.impressions, 0)),
+            engagement_rate: num(row.engagement_rate, 0),
+            engagement_points: num(row.engagement_points, 0),
+            recorded_at: typeof row.recorded_at === "string" ? row.recorded_at.slice(0, 80) : null,
+          };
+        }, (r) => r.id);
+        setResults((prev) => ({ ...prev, [test.id]: cleaned.rows }));
         return "";
       });
     }
@@ -148,8 +210,16 @@ export function ABTestsClient({ agents, initialTests, agentFilter, knownTemplate
   return (
     <div className="space-y-4">
       <div aria-live="polite">
-        {notice ? <p className="rounded-xl border border-emerald-400/30 bg-emerald-400/10 p-3 text-sm text-success">{notice}</p> : null}
-        {error ? <p role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-3 text-sm text-danger">{error}</p> : null}
+        {notice ? <p className="rounded-xl border border-[color-mix(in_srgb,var(--success)_35%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] p-3 text-sm text-success">{notice}</p> : null}
+        {error ? <p role="alert" className="rounded-xl border border-[color-mix(in_srgb,var(--danger)_38%,transparent)] bg-[color-mix(in_srgb,var(--danger)_9%,transparent)] p-3 text-sm text-danger">{error}</p> : null}
+        {testsDropped > 0 ? (
+          <p role="alert" className="rounded-xl border border-[color-mix(in_srgb,var(--warning)_40%,transparent)] bg-[color-mix(in_srgb,var(--warning)_9%,transparent)] p-3 text-sm text-warning">
+            {droppedNote(testsDropped, "comparison")}{" "}
+            <button type="button" className="underline" onClick={() => void run("refresh", async () => { await refresh(); return ""; })}>
+              Try again
+            </button>
+          </p>
+        ) : null}
       </div>
 
       <form onSubmit={create} className="rounded-2xl border border-stroke bg-surface p-5">
@@ -160,13 +230,9 @@ export function ABTestsClient({ agents, initialTests, agentFilter, knownTemplate
           This never publishes anything or changes approvals.
         </p>
         <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="text-sm text-muted">
-            Agent
-            <select required value={agentId} onChange={(e) => setAgentId(e.target.value)} className="field mt-1">
-              <option value="" disabled>Choose an agent</option>
-              {agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select>
-          </label>
+          <SearchableSelect label="Agent" value={agentId}
+            options={agents.map((a) => ({ value: String(a.id), label: a.name }))}
+            placeholder="Choose an agent" onChange={setAgentId} />
           <label className="text-sm text-muted">
             What are you comparing?
             <select value={kind} onChange={(e) => setKind(e.target.value)} className="field mt-1">

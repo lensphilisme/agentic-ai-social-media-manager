@@ -152,6 +152,39 @@ def render_caption_block(
     stroke_px = max(0, round(template.outline_width * scale)) * _SS
     margin_x = round(width * 0.03)
     max_w = (width - 2 * margin_x) * _SS
+    # Wave 118: a single very long word cannot wrap, so the block
+    # grew wider than the frame and clipped at both edges. Shrink
+    # the face until the widest word fits (floor 45% for
+    # readability); past the floor, hard-break the word into
+    # fitting chunks on their own lines.
+    widest = max(font.getlength(w) for w in words)
+    if widest > max_w - 2 * stroke_px:
+        floor_px = max(10, round(size_px * 0.45))
+        size_px = max(floor_px,
+                      int(size_px * (max_w - 2 * stroke_px) / widest))
+        font = _load_font(template, size_px * _SS)
+        widest = max(font.getlength(w) for w in words)
+        if widest > max_w - 2 * stroke_px:
+            broken: list[str] = []
+            new_keyword = keyword_index
+            for i, word in enumerate(words):
+                if font.getlength(word) <= max_w - 2 * stroke_px:
+                    broken.append(word)
+                    continue
+                chunks, current = [], ""
+                for ch in word:
+                    if current and font.getlength(current + ch) \
+                            > max_w - 2 * stroke_px:
+                        chunks.append(current)
+                        current = ch
+                    else:
+                        current += ch
+                if current:
+                    chunks.append(current)
+                if keyword_index is not None and i < keyword_index:
+                    new_keyword += len(chunks) - 1
+                broken.extend(chunks)
+            words, keyword_index = broken, new_keyword
     space_w = font.getlength(" ")
 
     lines = _wrap_lines(words, font, max_w)

@@ -4,7 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { apiGetJson, apiPatchJson, apiPostJson } from "@/lib/api";
 import { formatWhen } from "@/lib/display-time";
-import type { AgentHealthItem, AgentHealthResponse } from "@/lib/wave4";
+import type { AgentHealthItem, AgentHealthResponse, AgentQuota } from "@/lib/wave4";
+import { useConfirm } from "@/components/FormKitConfirm";
+import { QuotaBar } from "@/components/QuotaBar";
+import { EmptyState } from "@/components/EmptyState";
 
 const PLAIN_LABEL: Record<AgentHealthItem["plain_status"], string> = {
   healthy: "Healthy",
@@ -13,8 +16,7 @@ const PLAIN_LABEL: Record<AgentHealthItem["plain_status"], string> = {
   needs_attention: "Needs attention",
 };
 
-function quotaLine(item: AgentHealthItem): string {
-  const q = item.quota;
+function quotaLine(q: AgentQuota): string {
   return `Text ${q.text_used}/${q.text_limit} · Images ${q.image_used}/${q.image_limit} (account-wide today)`;
 }
 
@@ -27,11 +29,13 @@ export function AgentHealthDashboard({ zone }: { zone: string }) {
   const [data, setData] = useState<AgentHealthResponse | null>(null);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [statusFilter, setStatusFilter] = useState<string>("all");
   const [notice, setNotice] = useState("");
+  const { ask, confirmElement } = useConfirm();
 
   const load = useCallback(async () => {
     try {
-      setData(await apiGetJson<AgentHealthResponse>("/agent-health"));
+      setData(await apiGetJson<AgentHealthResponse>("/agent-health?summary=true"));
       setError("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not load agent health.");
@@ -43,15 +47,20 @@ export function AgentHealthDashboard({ zone }: { zone: string }) {
     return () => window.clearTimeout(kickoff);
   }, [load]);
 
-  async function act(item: AgentHealthItem, action: "pause" | "resume" | "run") {
-    if (
-      action === "resume" &&
-      !window.confirm(
-        `Start ${item.name}? Reviewed configuration and daily limits will be used, and approved content can publish to Facebook.`,
-      )
-    ) {
+  function act(item: AgentHealthItem, action: "pause" | "resume" | "run") {
+    if (action === "resume") {
+      ask({
+        title: `Start ${item.name}?`,
+        body: "Reviewed configuration and daily limits will be used, and approved content can publish to Facebook.",
+        confirmLabel: "Start agent",
+        onConfirm: () => void applyAct(item, action),
+      });
       return;
     }
+    void applyAct(item, action);
+  }
+
+  async function applyAct(item: AgentHealthItem, action: "pause" | "resume" | "run") {
     setBusyId(item.agent_id);
     setNotice("");
     setError("");
@@ -80,6 +89,7 @@ export function AgentHealthDashboard({ zone }: { zone: string }) {
   }
   return (
     <div className="space-y-4">
+      {confirmElement}
       {error ? (
         <div className="panel space-y-3">
           <p role="alert" className="text-sm text-danger">{error}</p>
@@ -101,16 +111,36 @@ export function AgentHealthDashboard({ zone }: { zone: string }) {
             {data.summary.queue_depth === 1 ? "" : "s"} queued. Checked{" "}
             {formatWhen(data.generated_at, zone)}.
           </p>
-          {!data.agents.length ? (
-            <div className="panel space-y-3">
-              <p className="text-sm text-muted">No agents yet.</p>
-              <Link className="action action-primary" href="/agents/new">
-                Create agent
-              </Link>
+          <QuotaBar quota={data.quota} />
+          {data.agents.length > 1 ? (
+            <div role="group" aria-label="Filter agents by health" className="flex flex-wrap gap-1">
+              {([
+                ["all", `All (${data.summary.agents})`],
+                ["needs_attention", `Needs attention (${data.summary.needs_attention})`],
+                ["healthy", `Healthy (${data.summary.healthy})`],
+                ["idle", `Idle (${data.summary.idle})`],
+                ["paused", `Paused (${data.summary.paused})`],
+              ] as const).map(([key, label]) => (
+                <button key={key} type="button" aria-pressed={statusFilter === key}
+                  className={`action min-h-11 ${statusFilter === key ? "action-primary" : ""}`}
+                  onClick={() => setStatusFilter(key)}>{label}</button>
+              ))}
             </div>
           ) : null}
+          {!data.agents.length ? (
+            <EmptyState
+              icon="agent"
+              title="No agents yet"
+              message="Create an agent to see its health, queue and last run here."
+              ctaHref="/agents/new"
+              ctaLabel="Create agent"
+            />
+          ) : null}
           <div className="grid gap-4 xl:grid-cols-2">
-            {data.agents.map((item) => (
+            {[...data.agents]
+              .sort((a, b) => Number(b.plain_status === "needs_attention") - Number(a.plain_status === "needs_attention"))
+              .filter((item) => statusFilter === "all" || item.plain_status === statusFilter)
+              .map((item) => (
               <article key={item.agent_id} className="panel space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
@@ -170,7 +200,7 @@ export function AgentHealthDashboard({ zone }: { zone: string }) {
                             )
                             .join(" · ")
                         : "No Page connected"}
-                      {item.token_status === "needs_reconnect" ? (
+                      {item.pages.some((p) => p.token_status === "needs_reconnect") ? (
                         <>
                           {" "}
                           <Link className="underline" href="/pages">
@@ -182,7 +212,7 @@ export function AgentHealthDashboard({ zone }: { zone: string }) {
                   </div>
                   <div>
                     <dt className="text-xs text-muted">Quota use</dt>
-                    <dd>{quotaLine(item)}</dd>
+                    <dd>{quotaLine(data.quota)}</dd>
                   </div>
                   <div>
                     <dt className="text-xs text-muted">Next scheduled</dt>
@@ -237,6 +267,10 @@ export function AgentHealthDashboard({ zone }: { zone: string }) {
               </article>
             ))}
           </div>
+          {data.agents.length && statusFilter !== "all" &&
+           !data.agents.some((item) => item.plain_status === statusFilter) ? (
+            <p role="status" className="text-sm text-muted">No agents in this state right now.</p>
+          ) : null}
         </>
       ) : null}
     </div>

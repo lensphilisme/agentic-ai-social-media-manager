@@ -20,26 +20,103 @@ _DOWNLOAD_WORKERS = 8
 _download_pool = ThreadPoolExecutor(max_workers=_DOWNLOAD_WORKERS, thread_name_prefix='bounded-download')
 _download_slots = BoundedSemaphore(_DOWNLOAD_WORKERS)
 
+# Wave 22: socket.getaddrinfo has no timeout parameter and a hung
+# resolver previously pinned a download-pool worker (and its slot)
+# for as long as the OS resolver felt like it — 8 hung lookups
+# wedged all outbound fetching. Resolution now runs on its own
+# bounded pool: the caller waits at most dns_timeout_s, and the
+# semaphore is released only when the underlying getaddrinfo
+# actually returns, so timed-out lookups cannot pile up unbounded
+# threads — when every resolver slot is stuck, new lookups fail
+# fast (within their own timeout) instead of queueing forever.
+_DNS_WORKERS = 8
+_dns_pool = ThreadPoolExecutor(max_workers=_DNS_WORKERS, thread_name_prefix='bounded-dns')
+_dns_slots = BoundedSemaphore(_DNS_WORKERS)
 
-def public_destination(url: str, *, allowed_hosts: set[str] | None = None) -> tuple[str, int, str]:
+
+def _dns_timeout(explicit: float | None) -> float:
+    if explicit is not None:
+        value = explicit
+    else:
+        try:
+            from config.settings import settings
+
+            value = float(getattr(settings, 'dns_timeout_s', 5.0))
+        except Exception:
+            value = 5.0
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        value = 5.0
+    if value != value:  # NaN
+        value = 5.0
+    return max(0.1, min(30.0, value))
+
+
+def _resolve_bounded(host: str, port: int, timeout: float):
+    """getaddrinfo with a hard caller-side deadline.
+
+    Raises RuntimeError on timeout / resolver saturation;
+    socket.gaierror propagates for ordinary resolution failure.
+    """
+    deadline = time.monotonic() + timeout
+    if not _dns_slots.acquire(timeout=timeout):
+        raise RuntimeError('Could not resolve outbound URL (resolver busy)')
+    try:
+        future = _dns_pool.submit(
+            socket.getaddrinfo, host, port, type=socket.SOCK_STREAM)
+    except BaseException:
+        _dns_slots.release()
+        raise
+    # Slot frees when the OS call truly finishes, not when the
+    # caller gives up — that is what bounds stuck-thread growth.
+    future.add_done_callback(lambda _: _dns_slots.release())
+    try:
+        return future.result(timeout=max(0.0, deadline - time.monotonic()))
+    except FutureTimeout:
+        raise RuntimeError(
+            'Could not resolve outbound URL (DNS timeout)') from None
+
+
+def public_destination(url: str, *, allowed_hosts: set[str] | None = None,
+                       dns_timeout: float | None = None) -> tuple[str, int, str]:
     try:
         parsed = urlsplit(url)
         host = (parsed.hostname or "").lower().rstrip(".")
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError as exc:
         raise RuntimeError("Invalid outbound URL") from exc
-    if (parsed.scheme not in {"http", "https"} or not host or parsed.username is not None
+    if (len(url) > 8192 or parsed.scheme not in {"http", "https"} or not host
+            or parsed.username is not None
             or parsed.password is not None or parsed.fragment or port not in {80, 443}
-            or any(ord(c) < 33 for c in url) or "\\" in url):
+            or any(ord(c) < 33 or ord(c) == 127 for c in url) or "\\" in url):
         raise RuntimeError("Only public HTTP/HTTPS URLs on standard ports are allowed")
+    try:
+        host = host.encode("idna").decode("ascii")
+    except (UnicodeError, ValueError) as exc:
+        raise RuntimeError("Invalid outbound URL") from exc
     if allowed_hosts is not None and (parsed.scheme != "https" or host not in allowed_hosts):
         raise RuntimeError("URL is not an approved provider destination")
     try:
-        addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        addresses = _resolve_bounded(host, port, _dns_timeout(dns_timeout))
     except (socket.gaierror, UnicodeError) as exc:
         raise RuntimeError("Could not resolve outbound URL") from exc
     ips = list(dict.fromkeys(str(row[4][0]) for row in addresses))
-    if not ips or any(not ipaddress.ip_address(ip).is_global or ipaddress.ip_address(ip).is_multicast for ip in ips):
+    # Wave 92: NAT64 well-known/local-use prefixes (64:ff9b::/96,
+    # 64:ff9b:1::/48) report is_global=True while embedding an IPv4
+    # address — 64:ff9b::a9fe:a9fe is the cloud metadata address
+    # behind a NAT64 gateway. Judge the embedded address too.
+    def _blocked(ip: str) -> bool:
+        addr = ipaddress.ip_address(ip)
+        if not addr.is_global or addr.is_multicast:
+            return True
+        if isinstance(addr, ipaddress.IPv6Address) and (
+                addr in ipaddress.ip_network("64:ff9b::/96")
+                or addr in ipaddress.ip_network("64:ff9b:1::/48")):
+            embedded = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+            return not embedded.is_global or embedded.is_multicast
+        return False
+    if not ips or any(_blocked(ip) for ip in ips):
         raise RuntimeError("Private, loopback, link-local, and reserved destinations are blocked")
     return host, port, ips[0]
 
@@ -111,14 +188,19 @@ def _fetch(url: str, *, max_bytes: int, deadline: float, headers: dict[str, str]
     for hop in range(max_redirects + 1):
         if time.monotonic() >= deadline:
             raise RuntimeError("Outbound request deadline exceeded")
-        host, port, ip = public_destination(current, allowed_hosts=allowed_hosts)
+        # DNS gets at most the configured bound AND at most what is
+        # left of this fetch's overall deadline, whichever is less.
+        host, port, ip = public_destination(
+            current, allowed_hosts=allowed_hosts,
+            dns_timeout=min(_dns_timeout(None),
+                            max(0.1, deadline - time.monotonic())))
         if time.monotonic() >= deadline:
             raise RuntimeError('Outbound request deadline exceeded')
         with requests.Session() as session:
             session.trust_env = False  # Proxy environment variables must not bypass destination checks.
             session.mount(urlsplit(current).scheme + "://", _PinnedAdapter(host, port, ip))
             request_headers = dict(headers or {})
-            request_headers["Host"] = host
+            request_headers["Host"] = f"[{host}]" if ":" in host else host
             with session.request(method, current, data=body, headers=request_headers, timeout=max(.1, min(10, deadline - time.monotonic())), stream=True,
                              allow_redirects=False) as response:
                 if method == "GET" and response.status_code in {301, 302, 303, 307, 308}:
@@ -126,9 +208,23 @@ def _fetch(url: str, *, max_bytes: int, deadline: float, headers: dict[str, str]
                     if not location or hop == max_redirects:
                         raise RuntimeError("Invalid or excessive outbound redirects")
                     target = urljoin(current, location)
-                    if headers and any(k.lower() in {"authorization", "x-goog-api-key"} for k in headers):
+                    # Wave 19: any credential-shaped header (not just
+                    # Authorization/x-goog-api-key) must never follow a
+                    # redirect to another host, and credentials must
+                    # never downgrade https -> http even same-host.
+                    def _sensitive(name: str) -> bool:
+                        lowered = name.lower()
+                        return (lowered in {"authorization", "cookie",
+                                            "proxy-authorization"}
+                                or "api-key" in lowered
+                                or "secret" in lowered
+                                or "token" in lowered)
+                    if headers and any(_sensitive(k) for k in headers):
                         if urlsplit(target).hostname != urlsplit(current).hostname:
                             raise RuntimeError("Credentialled cross-host redirects are blocked")
+                        if (urlsplit(current).scheme == "https"
+                                and urlsplit(target).scheme != "https"):
+                            raise RuntimeError("Credentialled https downgrade redirects are blocked")
                     current = target
                     continue
                 chunks, total = [], 0

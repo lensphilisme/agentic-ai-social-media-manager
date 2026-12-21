@@ -25,6 +25,26 @@ def sanitize_key(key: str) -> str:
     return (key or "").replace("\\", "/").lstrip("/").replace("..", "_")
 
 
+# Absolute per-file sanity cap for local/S3 backends (wave 14).
+# DB storage has its own tighter configurable caps; local disk and
+# S3 had NO cap at all, so one oversized render/upload could fill
+# the disk or bucket. 64 MiB matches the gateway media-upload cap.
+MAX_MEDIA_FILE_BYTES = 64 * 1024 * 1024
+
+
+def check_media_write(key: str, data: bytes) -> str:
+    """Validate a write for non-DB backends; return the safe key."""
+    safe = sanitize_key(key)
+    if not safe:
+        raise MediaTooLargeError("Media storage key is empty")
+    if len(data) > MAX_MEDIA_FILE_BYTES:
+        raise MediaTooLargeError(
+            f"Media file is {len(data) // (1024 * 1024)} MiB; storage "
+            f"allows at most {MAX_MEDIA_FILE_BYTES // (1024 * 1024)} MiB "
+            "per file. Use a smaller file.")
+    return safe
+
+
 def media_url(key: str) -> str:
     return f"/media-files/{sanitize_key(key)}"
 

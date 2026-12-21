@@ -88,6 +88,11 @@ def render_html_email(report: dict) -> str:
         truncated = ("<p><strong>Note:</strong> this workspace published more "
                      "than the report cap this week; totals cover the first "
                      "1,000 published posts / 50 Pages only.</p>")
+    if report.get("queue_truncated"):
+        truncated += (f"<p><strong>Note:</strong> only the first "
+                      f"{len(report.get('next_week_queue', []))} of "
+                      f"{report['next_week_scheduled']} scheduled post(s) "
+                      "are listed above.</p>")
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>{_esc(report_subject(report))}</title></head>

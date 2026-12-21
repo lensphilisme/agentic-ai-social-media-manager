@@ -1,11 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, useId } from "react";
 import { apiDeleteJson, apiGetJson, apiPostJson, getSessionUser } from "@/lib/api";
 import {
   GRADIENT_DIRECTIONS,
   SAMPLE_CAPTION_TEXT,
   apiErrorDetail,
+  cleanCaptionFonts,
+  cleanCaptionPresets,
+  cleanOverride,
   isEmptyOverride,
   isValidHex,
   normaliseHex,
@@ -16,6 +19,15 @@ import {
   type GradientDirection,
   type GradientSpec,
 } from "@/lib/caption-styles";
+import { ToastStack, useToasts } from "@/components/FormKitToast";
+import { droppedNote, isRec } from "@/lib/api-shape";
+import { PreviewCache, matchesSearch } from "@/lib/studio-speed";
+
+// Wave 29: preview renders are cached by exact style key across editor
+// mounts — toggling a colour/preset back, or reopening the editor, is
+// instant instead of a fresh POST + render. Bounded; evicted blob URLs
+// are revoked (never the one on screen).
+const captionPreviewCache = new PreviewCache(12);
 
 type Draft = {
   fontFamily: string | null;
@@ -34,26 +46,28 @@ function gradientFromOverride(
   fallback2: string,
 ): GradientSpec {
   return {
-    enabled: g?.enabled ?? false,
-    color1: g?.color1 ?? fallback1,
-    color2: g?.color2 ?? fallback2,
-    direction: (g?.direction as GradientDirection) ?? "vertical",
+    enabled: g?.enabled === true,
+    color1: isValidHex(g?.color1) ? g.color1 : fallback1,
+    color2: isValidHex(g?.color2) ? g.color2 : fallback2,
+    direction: GRADIENT_DIRECTIONS.some((d) => d.value === g?.direction)
+      ? (g?.direction as GradientDirection) : "vertical",
   };
 }
 
 function draftFromProps(
   defaultStyle: CaptionStyleEffective,
-  override: CaptionStyleOverride | null,
+  rawOverride: CaptionStyleOverride | null,
 ): Draft {
-  const fill = override?.fill ?? defaultStyle.fill ?? "#FFFFFF";
-  const stroke = override?.stroke ?? defaultStyle.stroke ?? "#000000";
-  const highlight = override?.highlight ?? defaultStyle.highlight ?? "#FFE500";
+  const override = cleanOverride(rawOverride);
+  const fill = override?.fill ?? (isValidHex(defaultStyle.fill) ? defaultStyle.fill : "#FFFFFF");
+  const stroke = override?.stroke ?? (isValidHex(defaultStyle.stroke) ? defaultStyle.stroke : "#000000");
+  const highlight = override?.highlight ?? (isValidHex(defaultStyle.highlight) ? defaultStyle.highlight : "#FFE500");
   return {
     fontFamily: override?.font_family ?? null,
     sizeScale: override?.size_scale ?? 1,
     fill,
     stroke,
-    strokeWidth: override?.stroke_width ?? defaultStyle.stroke_width ?? 0,
+    strokeWidth: override?.stroke_width ?? (Number.isFinite(defaultStyle.stroke_width) ? defaultStyle.stroke_width : 0),
     highlight,
     fillGradient: gradientFromOverride(override?.fill_gradient, fill, highlight),
     strokeGradient: gradientFromOverride(override?.stroke_gradient, stroke, "#000000"),
@@ -232,6 +246,7 @@ export function CaptionStyleEditor({
   const [fontsError, setFontsError] = useState("");
   const [fontOpen, setFontOpen] = useState(false);
   const fontTriggerRef = useRef<HTMLButtonElement>(null);
+  const fontListId = `caption-font-listbox-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const fontListRef = useRef<HTMLDivElement>(null);
   // Popup-listbox keyboard contract: opening moves focus to the selected
   // option, arrows/Home/End move, Esc closes and returns focus to the
@@ -279,6 +294,8 @@ export function CaptionStyleEditor({
   const [presetBusy, setPresetBusy] = useState("");
   const [presetError, setPresetError] = useState("");
   const [presetNote, setPresetNote] = useState("");
+  const [presetQuery, setPresetQuery] = useState("");
+  const { toasts, undoable, dismiss, pause: pauseToast, resume: resumeToast } = useToasts();
   const previewAbort = useRef<AbortController | null>(null);
   const previewUrlRef = useRef<string | null>(null);
 
@@ -309,17 +326,23 @@ export function CaptionStyleEditor({
     fontSize: `${Math.round(20 * draft.sizeScale)}px`,
   };
 
-  async function fetchFonts(): Promise<CaptionFont[]> {
-    const data = await apiGetJson<{ fonts: CaptionFont[] }>("/captions/fonts");
-    return data.fonts || [];
+  const [fontsDropped, setFontsDropped] = useState(0);
+  const [fontsRetry, setFontsRetry] = useState(0);
+  async function fetchFonts(): Promise<{ rows: CaptionFont[]; dropped: number }> {
+    const data = await apiGetJson<unknown>("/captions/fonts");
+    if (!isRec(data) || !Array.isArray(data.fonts)) {
+      throw new Error("The font list came back in an unexpected shape. Try again in a moment.");
+    }
+    return cleanCaptionFonts(data.fonts);
   }
 
   useEffect(() => {
     let cancelled = false;
     fetchFonts()
-      .then((list) => {
+      .then(({ rows, dropped }) => {
         if (!cancelled) {
-          setFonts(list);
+          setFonts(rows);
+          setFontsDropped(dropped);
           setFontsError("");
         }
       })
@@ -329,11 +352,22 @@ export function CaptionStyleEditor({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [fontsRetry]);
 
-  // Live preview: POST the draft override, debounced ~400ms after any change.
+  // Live preview: cache hit is instant; a miss POSTs, debounced 250ms.
   const previewKey = JSON.stringify({ video: previewVideoTemplate, override: draftOverride });
   useEffect(() => {
+    const cached = captionPreviewCache.get(previewKey);
+    if (cached) {
+      previewAbort.current?.abort();
+      previewUrlRef.current = cached;
+      const timer = window.setTimeout(() => {
+        setPreviewUrl(cached);
+        setPreviewLoading(false);
+        setPreviewError("");
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
     const timer = window.setTimeout(() => {
       setPreviewLoading(true);
       setPreviewError("");
@@ -366,12 +400,12 @@ export function CaptionStyleEditor({
           return res.blob();
         })
         .then((blob) => {
-          setPreviewUrl((prev) => {
-            if (prev) URL.revokeObjectURL(prev);
-            const next = URL.createObjectURL(blob);
-            previewUrlRef.current = next;
-            return next;
-          });
+          const next = URL.createObjectURL(blob);
+          for (const evicted of captionPreviewCache.set(previewKey, next)) {
+            if (evicted !== next && evicted !== previewUrlRef.current) URL.revokeObjectURL(evicted);
+          }
+          previewUrlRef.current = next;
+          setPreviewUrl(next);
           setPreviewLoading(false);
         })
         .catch((e: unknown) => {
@@ -379,7 +413,7 @@ export function CaptionStyleEditor({
           setPreviewError(e instanceof Error ? e.message : "Preview failed.");
           setPreviewLoading(false);
         });
-    }, 400);
+    }, 250);
     return () => {
       window.clearTimeout(timer);
       previewAbort.current?.abort();
@@ -387,13 +421,8 @@ export function CaptionStyleEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [previewKey]);
 
-  // Revoke the preview object URL on unmount.
-  useEffect(
-    () => () => {
-      if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
-    },
-    [],
-  );
+  // No revoke on unmount: the module cache owns preview URLs so the
+  // next mount can reuse them; eviction revokes.
 
   async function addFont() {
     const name = newFontName.trim();
@@ -402,11 +431,16 @@ export function CaptionStyleEditor({
     setAddFontError("");
     setAddFontMessage("");
     try {
-      const data = await apiPostJson<{ font: CaptionFont }>("/captions/fonts", { name });
+      const data = await apiPostJson<unknown>("/captions/fonts", { name });
+      const family = isRec(data) && isRec(data.font) && typeof data.font.family === "string"
+        ? data.font.family.slice(0, 120) : "";
+      if (!family) throw new Error("The font was added but its name came back unreadable — reopen the font list to check.");
       setNewFontName("");
-      setAddFontMessage(`Added ${data.font.family} — now in the font list.`);
-      setFonts(await fetchFonts());
-      setDraft((d) => ({ ...d, fontFamily: data.font.family }));
+      setAddFontMessage(`Added ${family} — now in the font list.`);
+      const refreshed = await fetchFonts();
+      setFonts(refreshed.rows);
+      setFontsDropped(refreshed.dropped);
+      setDraft((d) => ({ ...d, fontFamily: family }));
     } catch (e) {
       setAddFontError(apiErrorDetail(e, "Could not add that font."));
     } finally {
@@ -414,15 +448,27 @@ export function CaptionStyleEditor({
     }
   }
 
+  const [presetsDropped, setPresetsDropped] = useState(0);
+  const [presetsRetry, setPresetsRetry] = useState(0);
   useEffect(() => {
     let cancelled = false;
-    apiGetJson<{ presets: CaptionPreset[] }>("/captions/presets")
-      .then((data) => { if (!cancelled) setPresets(data.presets || []); })
+    apiGetJson<unknown>("/captions/presets")
+      .then((data) => {
+        if (cancelled) return;
+        if (!isRec(data) || !Array.isArray(data.presets)) {
+          setPresetError("Your caption presets came back in an unexpected shape, so none are shown. Try again in a moment.");
+          return;
+        }
+        const cleaned = cleanCaptionPresets(data.presets);
+        setPresets(cleaned.rows);
+        setPresetsDropped(cleaned.dropped);
+        setPresetError("");
+      })
       .catch((e) => {
         if (!cancelled) setPresetError(apiErrorDetail(e, "Could not load your caption presets."));
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [presetsRetry]);
 
   async function savePreset() {
     const name = presetName.trim();
@@ -431,12 +477,14 @@ export function CaptionStyleEditor({
     setPresetError("");
     setPresetNote("");
     try {
-      const data = await apiPostJson<{ preset: CaptionPreset }>("/captions/presets", {
+      const data = await apiPostJson<unknown>("/captions/presets", {
         name, override: absoluteOverride(draft, defaultStyle),
       });
-      setPresets((cur) => [data.preset, ...cur]);
+      const saved = isRec(data) ? cleanCaptionPresets([data.preset]).rows[0] : undefined;
+      if (!saved) throw new Error("The preset was saved but came back unreadable — reload to see it in the list.");
+      setPresets((cur) => [saved, ...cur.filter((row) => row.id !== saved.id)]);
       setPresetName("");
-      setPresetNote(`Preset “${data.preset.name}” saved. Apply it on any template or influencer.`);
+      setPresetNote(`Preset “${saved.name}” saved. Apply it on any template or influencer.`);
     } catch (e) {
       setPresetError(apiErrorDetail(e, "Could not save that preset."));
     } finally {
@@ -454,20 +502,31 @@ export function CaptionStyleEditor({
         : `Preset “${preset.name}” applied — press Save style to keep it for this influencer.`);
   }
 
-  async function deletePreset(preset: CaptionPreset) {
-    if (!window.confirm(`Delete the caption preset “${preset.name}”?`)) return;
-    setPresetBusy(`delete-${preset.id}`);
+  function deletePreset(preset: CaptionPreset) {
+    // Wave 17: no confirm dialog — remove now, DELETE commits when the
+    // toast expires; Undo restores the row and cancels the commit.
+    const index = presets.findIndex((row) => row.id === preset.id);
     setPresetError("");
     setPresetNote("");
-    try {
-      await apiDeleteJson(`/captions/presets/${preset.id}`);
-      setPresets((cur) => cur.filter((row) => row.id !== preset.id));
-      setPresetNote(`Preset “${preset.name}” deleted.`);
-    } catch (e) {
-      setPresetError(apiErrorDetail(e, "Could not delete that preset."));
-    } finally {
-      setPresetBusy("");
-    }
+    setPresets((cur) => cur.filter((row) => row.id !== preset.id));
+    undoable(
+      `Preset “${preset.name}” deleted.`,
+      () => {
+        void apiDeleteJson(`/captions/presets/${preset.id}`).catch((e) => {
+          setPresets((cur) => {
+            const next = [...cur];
+            next.splice(Math.min(index, next.length), 0, preset);
+            return next;
+          });
+          setPresetError(apiErrorDetail(e, "Could not delete that preset."));
+        });
+      },
+      () => setPresets((cur) => {
+        const next = [...cur];
+        next.splice(Math.min(index, next.length), 0, preset);
+        return next;
+      }),
+    );
   }
 
   async function save() {
@@ -506,6 +565,7 @@ export function CaptionStyleEditor({
 
   return (
     <div className="space-y-5" data-template-key={templateKey}>
+      <ToastStack toasts={toasts} dismiss={dismiss} pause={pauseToast} resume={resumeToast} />
       <style dangerouslySetInnerHTML={{ __html: fontFaceCss }} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">{templateName}</h3>
@@ -553,9 +613,24 @@ export function CaptionStyleEditor({
             {presetBusy === "save" ? "Saving preset…" : "Save as preset"}
           </button>
         </div>
+        {presets.length > 6 ? (
+          <div>
+            <label className="sr-only" htmlFor="caption-preset-search">Search presets</label>
+            <input id="caption-preset-search" type="search" value={presetQuery}
+              onChange={(e) => setPresetQuery(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Escape") setPresetQuery(""); }}
+              placeholder={`Search ${presets.length} presets…`}
+              className="field min-h-11" />
+          </div>
+        ) : null}
+        {presets.length && presetQuery && !presets.some((preset) => matchesSearch(presetQuery, [preset.name])) ? (
+          <p className="text-xs text-muted" role="status">No preset matches “{presetQuery}”.{" "}
+            <button type="button" className="underline" onClick={() => setPresetQuery("")}>Show all {presets.length}</button>
+          </p>
+        ) : null}
         {presets.length ? (
           <ul className="flex flex-wrap gap-2">
-            {presets.map((preset) => (
+            {presets.filter((preset) => matchesSearch(presetQuery, [preset.name])).map((preset) => (
               <li key={preset.id} className="flex overflow-hidden rounded-full border border-stroke bg-surface">
                 <button
                   type="button"
@@ -570,7 +645,7 @@ export function CaptionStyleEditor({
                   className="min-h-11 border-l border-stroke px-3 py-2 text-sm text-danger hover:bg-surface-2 disabled:opacity-50"
                   aria-label={`Delete preset ${preset.name}`}
                   disabled={presetBusy !== ""}
-                  onClick={() => void deletePreset(preset)}
+                  onClick={() => deletePreset(preset)}
                 >
                   {presetBusy === `delete-${preset.id}` ? "…" : "Delete"}
                 </button>
@@ -580,7 +655,16 @@ export function CaptionStyleEditor({
         ) : (
           <p className="text-xs text-muted">No presets yet — style the captions, name the look, and save it.</p>
         )}
-        {presetError ? <p role="alert" className="text-sm text-danger">{presetError}</p> : null}
+        {presetsDropped > 0 ? (
+          <p role="alert" className="text-sm text-warning">{droppedNote(presetsDropped, "preset")}{" "}
+            <button type="button" className="underline" onClick={() => setPresetsRetry((n) => n + 1)}>Try again</button>
+          </p>
+        ) : null}
+        {presetError ? (
+          <p role="alert" className="text-sm text-danger">{presetError}{" "}
+            <button type="button" className="underline" onClick={() => setPresetsRetry((n) => n + 1)}>Try again</button>
+          </p>
+        ) : null}
         {presetNote ? <p role="status" className="text-sm text-success">{presetNote}</p> : null}
       </section>
 
@@ -590,7 +674,7 @@ export function CaptionStyleEditor({
           <div className="relative mx-auto aspect-[9/16] w-full max-w-[280px] overflow-hidden rounded-xl border border-stroke bg-[#111318]">
             {previewUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={previewUrl} alt={`Caption preview for ${templateName}`} className="h-full w-full object-cover" />
+              <img loading="lazy" decoding="async" src={previewUrl} alt={`Caption preview for ${templateName}`} className="h-full w-full object-cover" />
             ) : (
               <div className="flex h-full items-center justify-center p-4 text-center text-sm text-white/70">
                 {previewError ? "Preview unavailable." : "Loading preview…"}
@@ -612,7 +696,7 @@ export function CaptionStyleEditor({
 
         <section className={`min-w-0 space-y-5 ${disabled ? "opacity-60" : ""}`}>
           {disabled ? (
-            <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-sm text-warning">
+            <div className="rounded-xl border border-[color-mix(in_srgb,var(--warning)_40%,transparent)] bg-[color-mix(in_srgb,var(--warning)_10%,transparent)] px-3 py-2 text-sm text-warning">
               Preview only — these controls are locked. Select an influencer above to edit and
               save caption styles for them.
             </div>
@@ -631,7 +715,7 @@ export function CaptionStyleEditor({
                 aria-label={`Font: ${draft.fontFamily ?? `AI default — ${defaultStyle.font}`}`}
                 aria-expanded={fontOpen}
                 aria-haspopup="listbox"
-                aria-controls={fontOpen ? "caption-font-listbox" : undefined}
+                aria-controls={fontOpen ? fontListId : undefined}
                 disabled={disabled}
                 onClick={() => setFontOpen((o) => !o)}
               >
@@ -654,7 +738,7 @@ export function CaptionStyleEditor({
                   />
                   <div
                     ref={fontListRef}
-                    id="caption-font-listbox"
+                    id={fontListId}
                     role="listbox"
                     aria-label="Caption fonts"
                     onKeyDown={onFontListKeyDown}
@@ -683,7 +767,7 @@ export function CaptionStyleEditor({
                       tabIndex={-1}
                       aria-selected={draft.fontFamily === f.family}
                       className={`block w-full rounded-lg px-3 py-2 text-left text-sm hover:bg-surface-2 ${
-                        draft.fontFamily === f.family ? "bg-emerald-400/10 text-success" : ""
+                        draft.fontFamily === f.family ? "bg-[color-mix(in_srgb,var(--success)_10%,transparent)] text-success" : ""
                       }`}
                       onClick={() => {
                         set("fontFamily", f.family);
@@ -698,9 +782,15 @@ export function CaptionStyleEditor({
                 </>
               ) : null}
             </div>
+            {fontsDropped > 0 ? (
+              <p role="alert" className="text-sm text-warning">{droppedNote(fontsDropped, "font")}{" "}
+                <button type="button" className="underline" onClick={() => setFontsRetry((n) => n + 1)}>Try again</button>
+              </p>
+            ) : null}
             {fontsError ? (
               <p role="alert" className="text-sm text-danger">
-                {fontsError}
+                {fontsError}{" "}
+                <button type="button" className="underline" onClick={() => setFontsRetry((n) => n + 1)}>Try again</button>
               </p>
             ) : null}
             <p className="break-words text-base leading-snug text-foreground/85" style={sampleStyle}>
@@ -760,7 +850,7 @@ export function CaptionStyleEditor({
               step={0.05}
               value={draft.sizeScale}
               disabled={disabled}
-              aria-label="Caption size, percent of template size"
+              aria-label="Caption size, percent of template size" aria-valuetext={`${Math.round(draft.sizeScale * 100)} percent`}
               className="mt-2 w-full disabled:cursor-not-allowed disabled:opacity-40"
               onChange={(e) => set("sizeScale", Number(e.target.value))}
             />
@@ -799,7 +889,7 @@ export function CaptionStyleEditor({
                 step={0.5}
                 value={draft.strokeWidth}
                 disabled={disabled}
-                aria-label="Stroke width in pixels"
+                aria-label="Stroke width in pixels" aria-valuetext={`${draft.strokeWidth} pixels`}
                 className="mt-2 w-full disabled:cursor-not-allowed disabled:opacity-40"
                 onChange={(e) => set("strokeWidth", Number(e.target.value))}
               />

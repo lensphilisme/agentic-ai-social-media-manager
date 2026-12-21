@@ -26,7 +26,9 @@ Puedes pausar un agente cuando quieras.
 1. **El control de calidad (self-judge) siempre funciona.** No se puede apagar.
    Bloquea publicaciones débiles: una diapositiva de carrusel con solo un
    título, un video con subtítulos pero sin imagen real, subtítulos demasiado
-   rápidos, y publicaciones casi iguales a una reciente.
+   rápidos, publicaciones casi iguales a una reciente, y una publicación
+   claramente en el idioma equivocado para su agente o Página. Si el
+   idioma no está claro, no se retiene por idioma.
 2. **Tu aprobación es opcional y viene APAGADA.** Por defecto, el agente publica
    solo después del control de calidad. Esto se llama modo autónomo. Si quieres
    aprobar cada publicación, enciende la aprobación en ese agente. No supongas
@@ -34,13 +36,17 @@ Puedes pausar un agente cuando quieras.
 
 ### Primeros pasos
 
-1. Inicia sesión.
-2. Sigue la lista **Getting started** si aparece.
+1. Inicia sesión. No hay registro público: un admin crea las cuentas.
+2. Sigue la lista **Getting started** si aparece. Si paras y vuelves, una
+   barra **Pick up where you left off** muestra tu siguiente paso. Tras
+   conectar una Página, la app ofrece crear tu primer influencer; tras
+   crearlo, hacer tu primera publicación y verla en el calendario.
 3. Conecta una Página de Facebook.
 4. Crea tu primer agente.
 5. Elige tema, voz, plantillas y horarios.
 6. Haz una publicación de prueba en el **Studio**. Mírala con tus propios ojos.
-7. Revisa las primeras publicaciones reales en Facebook.
+7. Un agente nuevo **empieza en pausa** a propósito: actívalo cuando
+   estés listo. Revisa las primeras publicaciones reales en Facebook.
 
 Consejo: empieza con una Página y un agente. Enciende la aprobación los
 primeros días. Apágala cuando confíes en el agente.
@@ -83,6 +89,16 @@ real), **Motion** (unos 12; algunos necesitan tus propias fotos) y **Story**
 En el **Studio** haces una publicación a mano: escribes, eliges plantilla,
 generas texto con IA, subes tu foto o video (máximo 16 MB), agregas subtítulos,
 ves la vista previa exacta, y publicas, programas o guardas borrador.
+
+**Regla de calidad:** una diapositiva solo con título se bloquea, igual que
+un cuerpo de relleno, palabras repetidas o texto de ejemplo. Un video donde
+la mayoría de los cuadros son solo subtítulos sin imagen se bloquea, y una
+Story vacía se rechaza en vez de salir en blanco. El logo de marca de agua
+debe ser de tu propia media subida: un valor que apunte a una ruta de
+archivo o a media de otra persona se rechaza, y un valor viejo así deja de
+mostrarse — vuelve a elegir tu logo. Los campos de texto muy largos de
+agente/influencer tienen un límite; si un guardado se rechaza por longitud,
+acorta el campo que nombra el mensaje.
 
 ### Calendario
 
@@ -128,13 +144,20 @@ defecto. Si la narración falla, la app lo dice. No entrega un video mudo como
 si tuviera voz.
 
 La app está hecha para servicios gratis o baratos. El servidor gratis duerme
-cuando no se usa. La primera acción puede tardar unos 40 segundos. Es el
+cuando no se usa. Un aviso **"Waking the server up"** cuenta los segundos,
+hasta un minuto, también en la pantalla de inicio de sesión. Deja la página
+abierta y espera; no envíes otra vez, o puedes crear un duplicado. Es el
 servidor despertando, no un fallo de tu publicación.
 
 ### Límites diarios, notificaciones, copia de seguridad
 
 Límites por defecto: 100 textos y 25 imágenes por día. Se reinician a medianoche
 en tu zona horaria. Los intentos cuentan. Solo un admin puede subirlos.
+**Texto e imagen son límites separados:** si se acaba el de imagen, los
+posts de imagen y movimiento esperan, pero los de texto siguen; si se
+acaba el de texto, todo espera hasta el reinicio. Transcribir un video y
+quemar subtítulos cuentan como **texto**. Los posts que esperan no se
+pierden ni gastan límite mientras esperan.
 
 Las **notificaciones** avisan: publicación hecha, publicación fallida, fallo de
 Instagram (con el motivo), comentario que necesita respuesta, problema de token
@@ -162,6 +185,39 @@ Instagram se quedan allí. Bórralas allí si quieres. El contenido puede ser
 generado por IA según tus instrucciones. Tú eres responsable de lo que publican
 tus Páginas.
 
+### Sesión, enlaces, teléfono y subtítulos quemados
+
+- **Sesión vencida:** un aviso dice que tu sesión venció. Toca **Sign in
+  again** y vuelves a la página y vista exacta donde estabas. Los
+  borradores guardados en este dispositivo se quedan (banner **Restore**);
+  tokens y contraseñas nunca se guardan solos.
+- **Enlaces exactos:** pestañas, filtros, búsqueda y el calendario viven
+  en la dirección (URL). Puedes copiar el enlace y abre en esa misma
+  vista. **Back** y **Forward** del navegador vuelven entre vistas. Un
+  enlace con un ajuste viejo o equivocado abre la vista normal.
+- **En el teléfono:** una barra fina arriba (nombre, buscar, campana, menú
+  de idioma, claro/oscuro) y abajo **Dashboard / Studio / +Create /
+  Comments / More**. **Help** y **Sign out** están en **More**; **+Idea**
+  está en **+Create**. El navegador puede ofrecer instalar la app, pero
+  eso aún **no está probado en todos los teléfonos reales**; la versión
+  del navegador es la misma app.
+- **Teclado:** **n** crea una publicación (Studio manual) desde cualquier
+  pantalla. **?** abre la ayuda; buscar "sesion" o "kreyol", sin acentos,
+  también funciona.
+- **Webhooks:** están en **Notifications** y son **solo para admin o
+  dueño** del workspace. Si eres viewer o editor verás una nota, no la
+  lista. Pide ayuda a un admin; nada está roto. La dirección debe empezar
+  con `https://` y el secreto se muestra **una sola vez**.
+- **Subtítulos quemados (burn-in):** las palabras se dibujan dentro del
+  video. Mientras corre dice **burning**: es progreso, no está trabado.
+  Si falla después de transcribir, las palabras se quedan: quema otra vez
+  el mismo trabajo, no empieces de cero. Si falló antes de guardar
+  palabras útiles, transcribe otra vez primero. Si el servidor se
+  reinicia en medio, el trabajo se recupera y se devuelve el límite usado.
+- **Página desconectada por token:** un post programado que no salió por
+  el token queda esperando; al reconectar la Página se publica una sola
+  vez, nunca dos.
+
 ---
 
 ## Kreyòl ayisyen (rezime)
@@ -182,8 +238,9 @@ poste. Ou ka mete yon ajan sou poz nenpòt lè.
 
 1. **Kontwòl kalite a (self-judge) toujou mache.** Ou pa ka etenn li. Li bloke
    post ki fèb: yon slide carousel ki gen tit sèlman, yon videyo ki gen soutit
-   men ki pa gen vrè imaj, soutit ki pase twò vit, epi post ki prèske menm ak
-   yon post resan.
+   men ki pa gen vrè imaj, soutit ki pase twò vit, post ki prèske menm ak
+   yon post resan, epi yon post ki klèman nan move lang pou ajan li oswa
+   Paj li. Si lang la pa klè, yo pa kenbe l pou lang.
 2. **Apwobasyon w se yon chwa, epi li ETENN pa defo.** Pa defo, ajan an poste
    pou kont li apre kontwòl kalite a pase. Yo rele sa mòd otonòm. Si w vle
    apwouve chak post anvan, limen apwobasyon an sou ajan sa a. Pa sipoze yon
@@ -191,13 +248,17 @@ poste. Ou ka mete yon ajan sou poz nenpòt lè.
 
 ### Premye etap yo
 
-1. Konekte sou kont ou.
-2. Swiv lis **Getting started** la si l parèt.
+1. Konekte sou kont ou. Pa gen enskripsyon piblik: se yon admin ki kreye kont yo.
+2. Swiv lis **Getting started** la si l parèt. Si w kanpe epi w retounen,
+   yon ba **Pick up where you left off** montre w pwochen etap la. Apre w
+   konekte yon Paj, aplikasyon an pwopoze w kreye premye enfliyansè w;
+   apre sa, fè premye post ou epi wè l nan kalandriye a.
 3. Konekte yon Paj Facebook.
 4. Kreye premye ajan w.
 5. Chwazi sijè, vwa, template ak orè.
 6. Fè yon post tès nan **Studio** a. Gade l ak pwòp je w.
-7. Tcheke premye vrè post yo sou Facebook menm.
+7. Yon nouvo ajan **kòmanse sou poz** espre: limen l lè w pare. Tcheke
+   premye vrè post yo sou Facebook menm.
 
 Konsèy: kòmanse ak yon Paj ak yon ajan. Limen apwobasyon an premye jou yo.
 Etenn li lè w fin fè ajan an konfyans.
@@ -237,6 +298,15 @@ slide dwe gen vrè tèks, pa tit sèlman), **Video** (anviwon 6, ak vrè imaj),
 Nan **Studio** a, ou fè yon post alamen: ou ekri, ou chwazi template, ou jenere
 tèks ak IA, ou voye foto oswa videyo w (16 MB maksimòm), ou mete soutit, ou
 gade rezilta egzak la, epi ou poste, ou pwograme, oswa ou sove l kòm bouyon.
+
+**Règ kalite:** yon slide ki gen tit sèlman bloke, menm jan ak yon kò tèks
+ranplisaj, mo repete, oswa tèks egzanp. Yon videyo kote pifò imaj yo se
+soutit sèlman san vizyèl bloke, epi yon Story vid refize olye l soti blan.
+Logo watermark la dwe soti nan pwòp medya w telechaje: yon valè ki lonje
+dwèt sou yon chemen fichye oswa medya yon lòt moun refize, epi yon vye valè
+konsa sispann parèt — chwazi logo w la ankò. Chan tèks ajan/enfliyansè ki
+twò long gen limit; si yon anrejistreman refize pou longè, rakousi chan
+mesaj la nonmen an.
 
 ### Kalandriye
 
@@ -283,14 +353,20 @@ an echwe, aplikasyon an di w sa. Li pa ba w yon videyo san vwa tankou li te gen
 vwa.
 
 Aplikasyon an fèt pou sèvis gratis oswa bon mache. Sèvè gratis la dòmi lè l pa
-ap travay. Premye aksyon an ka pran anviwon 40 segonn. Se sèvè a k ap reveye,
-se pa post ou ki echwe.
+ap travay. Yon banyè **"Waking the server up"** konte segonn yo, jiska
+anviwon yon minit, menm sou ekran koneksyon an. Kite paj la louvri epi
+tann; pa voye ankò, ou ka kreye yon doublon. Se sèvè a k ap reveye, se pa
+post ou ki echwe.
 
 ### Limit chak jou, notifikasyon, sovgad
 
 Limit pa defo: 100 tèks ak 25 imaj pa jou. Yo rekòmanse a minwi nan zòn lè w.
 Tantativ yo konte, pa sèlman sa ki reyisi. Se sèlman yon admin ki ka monte
-limit yo.
+limit yo. **Tèks ak imaj se de limit apa:** si limit imaj la fini, post
+imaj ak mouvman yo tann, men post tèks yo kontinye; si limit tèks la fini,
+tout tann jiska rekòmansman an. Transkri yon videyo ak boule soutit konte
+kòm **tèks**. Post k ap tann yo pa pèdi, epi yo pa depanse limit pandan
+y ap tann.
 
 **Notifikasyon** yo avèti w: post la fèt, post la echwe, Instagram echwe (ak
 rezon an), kòmantè ki bezwen repons, pwoblèm token, epi kota prèske fini oswa
@@ -313,3 +389,116 @@ Dekonekte yon Paj efase token li menm moman an. Pou efase done w, swiv paj
 yon demann verifye. Post ki deja sou Facebook oswa Instagram rete la. Efase yo
 la si w vle. Kontni an ka jenere pa IA dapre enstriksyon w. Se ou ki responsab
 sa Paj ou yo poste.
+
+### Sesyon, lyen, telefòn ak soutit boule
+
+- **Sesyon fini:** yon banyè di sesyon w fini. Manyen **Sign in again** epi
+  w retounen nan menm paj ak menm vi kote w te ye a. Bouyon ki sove sou
+  aparèy sa a rete (banyè **Restore**); token ak modpas pa janm sove pou
+  kont yo.
+- **Lyen egzak:** tab, filtè, rechèch ak kalandriye a rete nan adrès la
+  (URL). Ou ka kopye lyen an epi l louvri nan menm vi a. **Back** ak
+  **Forward** nan navigatè a fè w ale-retounen ant vi yo. Yon lyen ki gen
+  yon ansyen regleman oswa move regleman louvri vi nòmal la.
+- **Sou telefòn:** yon ba mens anwo (non, rechèch, klòch, meni lang,
+  klè/fonse) epi anba **Dashboard / Studio / +Create / Comments / More**.
+  **Help** ak **Sign out** nan **More**; **+Idea** nan **+Create**.
+  Navigatè a ka pwopoze w enstale aplikasyon an, men sa poko **pwouve sou
+  tout vrè telefòn**; vèsyon navigatè a se menm aplikasyon an.
+- **Klavye:** **n** kreye yon post (Studio manyèl) depi nenpòt ekran. **?**
+  louvri èd la; chèche "sesyon" oswa "kreyol" mache tou.
+- **Webhook:** yo nan **Notifications** epi se **admin oswa pwopriyetè**
+  workspace la sèlman ki ka wè yo. Si w se viewer oswa editor, w ap wè yon
+  nòt, pa lis la. Mande yon admin; anyen pa kase. Adrès la dwe kòmanse ak
+  `https://`, epi sekrè a parèt **yon sèl fwa**.
+- **Soutit boule (burn-in):** mo yo desine anndan videyo a menm. Pandan l
+  ap mache li di **burning**: se pwogrè, li pa bloke. Si l echwe apre
+  transkripsyon an, mo yo rete: boule menm travay la ankò, pa rekòmanse a
+  zewo. Si l te echwe anvan mo itil yo sove, transkri ankò anvan. Si sèvè
+  a rekòmanse nan mitan, travay la rekipere epi limit yo te itilize a
+  retounen.
+- **Paj ki pèdi token li:** yon post pwograme ki pa t soti akoz token an
+  rete ap tann; lè w rekonekte Paj la, li pibliye yon sèl fwa, pa janm de.
+
+### Ayuda rápida / Èd rapid (navegación, clone, deshacer)
+
+**Español:** Pulsa **?** en cualquier pantalla para buscar ayuda (posts
+retenidos, reintento de Instagram, cuota, atajos). **Ctrl/⌘ K** busca
+pantallas y acciones; marca una fila con la estrella para fijarla arriba.
+**Clone** copia toda la configuración de un agente/influencer en un clic y
+la copia empieza **en pausa** (nada se publica dos veces). Los formularios
+largos guardan un borrador automático (banner **Restore** tras recargar) y
+borrar muestra **Undo** durante ~8 segundos antes de confirmarse.
+
+**Kreyòl:** Peze **?** nenpòt kote pou w chèche èd (post ki rete, Retry
+Instagram, kota, rakousi). **Ctrl/⌘ K** chèche ekran ak aksyon; mete zetwal
+sou yon ranje pou w kenbe l anlè. **Clone** kopye tout konfigirasyon yon
+ajan/enfliyansè an yon klik, epi kopi a kòmanse **sou poz** (anyen pa poste
+de fwa). Fòm long yo sove bouyon otomatikman (banyè **Restore** apre w
+rechaje) epi efase montre **Undo** pandan ~8 segonn anvan l konfime.
+
+### Idioma de la app / Lang aplikasyon an (EN / ES / HT)
+
+**Español:** Arriba en la pantalla hay tres botones: **EN**, **ES** y **HT**
+(en el teléfono, un menú de idioma en la barra superior; también en la
+pantalla de inicio de sesión y en **Account**). Cambian el idioma de los
+menús, los botones, la barra lateral, la búsqueda, los títulos de ayuda,
+el dashboard y las pestañas del Studio. También las pantallas principales
+de trabajo: los flujos Manual y AI del **Studio**, la bandeja de
+**Comments** y las reglas de respuesta automática, el calendario del
+**Scheduler** (meses y días también), la lista y el editor de **Agents**,
+la lista, el editor y los pasos para crear **Influencers**, y el centro
+de **Notifications**. En la lista de influencers puedes buscar, filtrar
+por activos/en pausa y pausar o iniciar varios a la vez (iniciar pide
+confirmación una vez; si uno no puede iniciar, el mensaje lo nombra).
+Tu elección se guarda en este dispositivo y la app abre en ese idioma,
+sin un destello de inglés primero. Lo que aún no está traducido —las
+respuestas largas de ayuda, los widgets del dashboard, la mayoría de
+las demás pantallas, los pasos para crear un agente, el selector de
+plantillas y los estilos de subtítulos, algunos errores largos, los
+nombres de plantillas y el texto dentro de las notificaciones— queda en inglés;
+nada se rompe. **Honesto:** el texto en
+español y creole aún **no lo ha revisado un hablante nativo**; trátalo como
+borrador. **Ojo:** esto no cambia el idioma de tus publicaciones. Ese
+idioma se elige en cada agente, y cada Página puede cambiarlo en **Pages**.
+Puedes leer la app en español y publicar en inglés, o al revés. Si una
+publicación está claramente en el idioma equivocado para su agente o
+Página, el control de calidad la retiene y muestra el motivo.
+
+**Kreyòl:** Anwo ekran an gen twa bouton: **EN**, **ES** ak **HT** (sou
+telefòn, yon meni lang nan ba anwo a; tou sou ekran koneksyon an ak nan
+**Account**). Yo chanje lang meni yo, bouton yo, ba sou kote a, rechèch la,
+tit èd yo, dashboard la ak tab Studio yo. Ekran travay prensipal yo tou:
+flis Manual ak AI nan **Studio** a, bwat **Comments** la ak règ repons
+otomatik yo, kalandriye **Scheduler** la (mwa ak jou yo tou), lis ak
+editè **Agents** yo, lis, editè ak etap pou kreye **Enfliyansè** yo, ak
+sant **Notifications** la. Nan lis enfliyansè yo ou ka chèche, filtre
+aktif/an poz, epi mete plizyè an poz oswa kòmanse yo ansanm (kòmanse
+mande konfimasyon yon fwa; si youn pa ka kòmanse, mesaj la bay non l).
+Chwa w la rete anrejistre sou aparèy sa a, epi aplikasyon an louvri nan
+lang sa a san yon ti moman angle anvan. Sa ki poko tradwi — repons èd
+ki long yo, widget dashboard yo, pifò lòt ekran yo, etap pou kreye
+ajan, selektè modèl ak estil soutit yo, kèk erè ki long, non modèl yo
+ak tèks anndan notifikasyon yo — rete an
+angle; anyen pa kase. **Onètman:** tèks espanyòl ak kreyòl la poko
+**revize pa yon moun ki pale lang la depi l fèt**; pran l tankou yon
+bouyon. **Atansyon:** sa pa chanje lang pòs ou yo. Lang pòs la chwazi nan
+chak ajan, epi chak Paj ka chanje l nan **Pages**. Ou ka li aplikasyon an
+an kreyòl epi pibliye an angle, oswa lekontrè. Si yon post klèman nan move
+lang pou ajan li oswa Paj li, kontwòl kalite a kenbe l epi li montre rezon
+an.
+
+**Palabras simples / Mo senp:**
+
+| English | Español | Kreyòl | Qué es / Kisa li ye |
+|---|---|---|---|
+| Agent | Agente | Ajan | Tu publicador automático / Moun otomatik ki pibliye pou ou |
+| Quality check | Control de calidad | Kontwòl kalite | Revisa cada post; siempre activo / Li tcheke chak pòs; li toujou mache |
+| Approval | Aprobación | Apwobasyon | Tú apruebas antes de publicar; viene apagada / Ou apwouve anvan piblikasyon; li etenn pa defo |
+| Token | Token (llave) | Token (kle) | Llave que Facebook da a la app; nunca tu contraseña / Kle Facebook bay aplikasyon an; se pa modpas ou janm |
+| Template | Plantilla | Modèl | Diseño listo para un post / Desen pare pou yon pòs |
+| Draft | Borrador | Bouyon | Post guardado, aún no publicado / Pòs ki anrejistre, poko pibliye |
+| Scheduled | Programado | Pwograme | Se publicará a la hora elegida / Li pral pibliye nan lè w chwazi a |
+| Held | Retenido | Rete | El control de calidad lo frenó; lee el motivo / Kontwòl kalite a kanpe l; li rezon an |
+| Reconnect | Reconectar | Rekonekte | Arregla una Página que dejó de funcionar / Repare yon Paj ki te sispann mache |
+| Daily limit | Límite diario | Limit chak jou | Cuánto puedes generar hoy; se reinicia a medianoche / Kantite w ka jenere jodi a; li rekòmanse a minwi |

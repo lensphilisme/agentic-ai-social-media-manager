@@ -1,11 +1,14 @@
-import { ActionButton } from "@/components/ActionButton";
-import { MetricLineChart } from "@/components/MetricLineChart";
-import { StatCard } from "@/components/StatCard";
-import { TopBar } from "@/components/TopBar";
+import Link from "next/link";
 import { apiGetJson } from "@/lib/server-api";
+import { cleanRows, droppedNote, isRec, numOrNull, str } from "@/lib/api-shape";
 import { TopCommentsClient } from "./TopCommentsClient";
+import { DashboardChrome } from "./DashboardChrome";
 import { OnboardingChecklist } from "@/components/OnboardingChecklist";
 import { NeedsAttention } from "@/components/NeedsAttention";
+import { QuotaBar } from "@/components/QuotaBar";
+
+/** Wave 13A per-route tab/history title. */
+export const metadata = { title: "Dashboard · Agentic Panel" };
 
 type Overview = {
   user_id: number;
@@ -27,95 +30,81 @@ type Overview = {
 
 export default async function DashboardPage() {
   const userId = Number(process.env.NEXT_PUBLIC_DEMO_USER_ID || 1);
-  const data = await apiGetJson<Overview>(`/dashboard/overview?user_id=${userId}&days=30`).catch(
-    () => null,
-  );
+  const raw: unknown = await apiGetJson(
+    `/dashboard/overview?user_id=${userId}&days=30`).catch(() => null);
+  // Wave 69: whole overview wrong shape = the existing load-error
+  // banner (loaded=false) instead of `.map` on a string / objects
+  // rendered as stat values. Bad series points drop + count.
+  const data: Overview | null = isRec(raw) ? {
+    user_id: numOrNull(raw.user_id) ?? userId,
+    pages_connected: numOrNull(raw.pages_connected) ?? 0,
+    active_agents: numOrNull(raw.active_agents) ?? 0,
+    total_posts: numOrNull(raw.total_posts) ?? 0,
+    scheduled_posts_upcoming: numOrNull(raw.scheduled_posts_upcoming) ?? 0,
+    posts_published_today: numOrNull(raw.posts_published_today) ?? 0,
+    comments_replied_today: numOrNull(raw.comments_replied_today) ?? 0,
+    total_comments_replied: numOrNull(raw.total_comments_replied) ?? 0,
+    pending_comments: numOrNull(raw.pending_comments) ?? 0,
+    topic_sources: numOrNull(raw.topic_sources) ?? 0,
+    topics_new: numOrNull(raw.topics_new) ?? 0,
+    pending_post_approvals: numOrNull(raw.pending_post_approvals) ?? 0,
+    pending_drafts: numOrNull(raw.pending_drafts) ?? 0,
+    follower_growth: [],
+    followers_series: [],
+  } : null;
+  const cleanSeries = (value: unknown, countKey: string) =>
+    cleanRows(value, (row) => {
+      const day = str(row.day, "", 30);
+      const count = numOrNull(row[countKey]);
+      return day && count !== null ? { day, count } : null;
+    }, (row, index) => `${row.day}-${index}`);
+  const growth = data ? cleanSeries(raw && isRec(raw) ? raw.follower_growth : null, "fan_count")
+    : { rows: [], dropped: 0 };
+  const series = data ? cleanSeries(raw && isRec(raw) ? raw.followers_series : null, "followers_count")
+    : { rows: [], dropped: 0 };
+  const dropped = growth.dropped + series.dropped;
 
-  const followerPoints =
-    data?.follower_growth?.map((p) => ({
-      x: p.day,
-      y: p.fan_count,
-    })) ?? [];
+  const followerPoints = growth.rows.map((p) => ({ x: p.day, y: p.count }));
 
   const pagesConnected = data?.pages_connected ?? 0;
   const activeAgents = data?.active_agents ?? 0;
 
+  // Wave 55: all dashboard words render in DashboardChrome (client,
+  // UI-language aware); the widgets below keep their English bodies
+  // for now and ride along as slots in their original order.
   return (
-    <div className="space-y-4 sm:space-y-7">
-      <TopBar
-        title="Dashboard"
-        right={
-          <div className="grid w-full grid-cols-1 gap-2 min-[480px]:grid-cols-3 sm:flex sm:w-auto sm:flex-wrap sm:items-start sm:justify-end [&_button]:w-full sm:[&_button]:w-auto">
-            <ActionButton label="Refresh analytics" endpoint="/analytics/tick" disabled={pagesConnected === 0} disabledReason={pagesConnected === 0 ? "Connect a Page first" : undefined} />
-            <ActionButton label="Run scheduler now" endpoint="/scheduler/tick" disabled={activeAgents === 0} disabledReason={activeAgents === 0 ? "Create an agent first" : undefined} />
-            <ActionButton label="Run all agents" endpoint="/orchestrator/tick" disabled={activeAgents === 0} disabledReason={activeAgents === 0 ? "Create an agent first" : undefined} />
-          </div>
-        }
-      />
-
-      {!data ? <div role="alert" className="rounded-xl border border-rose-300/30 bg-rose-300/10 p-4 text-sm text-danger">Dashboard data could not be loaded. Check your connection and refresh — until then, treat the numbers below as unknown, not zero.</div> : null}
-
-      <OnboardingChecklist />
-
-      {data ? (
-        <NeedsAttention
-          pendingApprovals={data.pending_post_approvals}
-          pendingComments={data.pending_comments}
-          hasPagesOrAgents={pagesConnected > 0 || activeAgents > 0}
-        />
-      ) : null}
-
-      <section className="grid grid-cols-1 gap-4 md:grid-cols-4">
-        <StatCard
-          label="Total pages connected"
-          value={data?.pages_connected ?? "-"}
-          note="Facebook first, more platforms soon"
-          accent="amber"
-        />
-        <StatCard
-          label="Active agents"
-          value={data?.active_agents ?? "-"}
-          note="“Run all agents” starts every active agent right away"
-          accent="mint"
-        />
-        <StatCard
-          label="Approvals pending"
-          value={data?.pending_post_approvals ?? "-"}
-          note={`${data?.scheduled_posts_upcoming ?? 0} approved scheduled`}
-          accent="amber"
-        />
-        <StatCard
-          label="Topics available"
-          value={data?.topics_new ?? "-"}
-          note={`${data?.topic_sources ?? 0} sources connected`}
-          accent="rose"
-        />
-      </section>
-
-      <section className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="lg:col-span-2">
-          <MetricLineChart title={data?.followers_series?.length ? "Page followers" : "Page likes"} points={data?.followers_series?.length ? data.followers_series.map(point => ({ x: point.day, y: point.followers_count })) : followerPoints} emptyText={pagesConnected === 0 ? "Connect a Facebook Page to start tracking follower growth here." : undefined} emptyHref={pagesConnected === 0 ? "/pages/connect" : undefined} emptyLabel={pagesConnected === 0 ? "Connect a Page" : undefined} />
-        </div>
-        <div className="rounded-2xl border border-stroke bg-surface p-5">
-          <div className="text-sm text-muted">How it runs</div>
-          <div className="mt-3 space-y-3 text-sm text-foreground/70">
-            <div className="rounded-xl border border-stroke bg-inset p-3">
-              Scheduler: prepares upcoming posts and publishes each one when its time comes.
-            </div>
-            <div className="rounded-xl border border-stroke bg-inset p-3">
-              Comments: new comments are collected and sorted every 2 minutes, and answered when auto-reply is on.
-            </div>
-            <div className="rounded-xl border border-stroke bg-inset p-3">
-              Engagement: likes and pins that help good comments get seen.
-            </div>
-          </div>
-          <div className="mt-4 text-xs text-muted">
-            No follower numbers yet? Connect a Facebook Page, publish a few posts, then refresh the numbers.
-          </div>
-        </div>
-      </section>
-
-      <TopCommentsClient userId={userId} />
-    </div>
+    <DashboardChrome
+      loaded={Boolean(data)}
+      pagesConnected={pagesConnected}
+      activeAgents={activeAgents}
+      pagesValue={data?.pages_connected ?? null}
+      agentsValue={data?.active_agents ?? null}
+      pendingApprovals={data?.pending_post_approvals ?? null}
+      scheduledUpcoming={data?.scheduled_posts_upcoming ?? 0}
+      topicsNew={data?.topics_new ?? null}
+      topicSources={data?.topic_sources ?? 0}
+      hasFollowersSeries={series.rows.length > 0}
+      points={series.rows.length ? series.rows.map((point) => ({ x: point.day, y: point.count })) : followerPoints}
+      middle={
+        <>
+          {dropped > 0 ? (
+            <p role="alert" className="panel text-sm text-warning">
+              {droppedNote(dropped, "growth record")}{" "}
+              <Link className="underline" href="/dashboard">Try again</Link>
+            </p>
+          ) : null}
+          <OnboardingChecklist />
+          {data ? (
+            <NeedsAttention
+              pendingApprovals={data.pending_post_approvals}
+              pendingComments={data.pending_comments}
+              hasPagesOrAgents={pagesConnected > 0 || activeAgents > 0}
+            />
+          ) : null}
+          <QuotaBar />
+        </>
+      }
+      bottom={<TopCommentsClient userId={userId} />}
+    />
   );
 }

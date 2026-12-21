@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiDeleteJson, apiGetJson, apiPostJson } from "@/lib/api";
+import { SearchableSelect } from "@/components/FormKit";
+import { ToastStack, useToasts } from "@/components/FormKitToast";
 
 export type EditorTemplate = {
   id: string;
@@ -51,6 +53,7 @@ export function TemplateStyleEditor({ templates }: { templates: EditorTemplate[]
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const { toasts, undoable, dismiss, pause: pauseToast, resume: resumeToast } = useToasts();
   const urls = useRef<string[]>([]);
 
   const base = templates.find((t) => t.id === baseId);
@@ -60,7 +63,7 @@ export function TemplateStyleEditor({ templates }: { templates: EditorTemplate[]
       const data = await apiGetJson<{ styles: UserStyle[] }>("/templates/styles");
       setStyles(data.styles || []);
       for (const style of data.styles || []) {
-        fetch(`/api/backend${style.preview_path}`, { credentials: "same-origin", cache: "no-store" })
+        fetch(`/api/backend${style.preview_path}`, { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(60000) })
           .then((res) => (res.ok ? res.blob() : Promise.reject(new Error(String(res.status)))))
           .then((blob) => {
             const url = URL.createObjectURL(blob);
@@ -101,7 +104,7 @@ export function TemplateStyleEditor({ templates }: { templates: EditorTemplate[]
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       fetch(`/api/backend/templates/${baseId}/preview?${params}`, {
-        credentials: "same-origin", cache: "no-store", signal: controller.signal,
+        credentials: "same-origin", cache: "no-store", signal: AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]),
       })
         .then((res) => (res.ok ? res.blob() : Promise.reject(new Error(String(res.status)))))
         .then((blob) => {
@@ -155,10 +158,29 @@ export function TemplateStyleEditor({ templates }: { templates: EditorTemplate[]
     return `Duplicated as “${data.style.name}”.`;
   });
 
-  const remove = (style: UserStyle) => run(`del-${style.id}`, async () => {
-    await apiDeleteJson(`/templates/styles/${style.id}`);
-    return `Deleted “${style.name}”. Agents already using it fall back to ${style.base_name}.`;
-  });
+  const remove = (style: UserStyle) => {
+    // Wave 17: optimistic remove + toast Undo; DELETE commits on expiry.
+    const index = styles.findIndex((row) => row.id === style.id);
+    const restore = () => setStyles((cur) => {
+      if (cur.some((row) => row.id === style.id)) return cur;
+      const next = [...cur];
+      next.splice(Math.min(index, next.length), 0, style);
+      return next;
+    });
+    setStyles((cur) => cur.filter((row) => row.id !== style.id));
+    undoable(
+      `Deleted “${style.name}”. Agents already using it fall back to ${style.base_name}.`,
+      () => {
+        void apiDeleteJson(`/templates/styles/${style.id}`)
+          .then(() => setStyles((cur) => cur.filter((row) => row.id !== style.id)))
+          .catch((e) => {
+            restore();
+            setError(e instanceof Error ? e.message : "Could not delete that style.");
+          });
+      },
+      restore,
+    );
+  };
 
   function apply(style: UserStyle) {
     setBaseId(style.base_template_id);
@@ -188,6 +210,7 @@ export function TemplateStyleEditor({ templates }: { templates: EditorTemplate[]
 
   return (
     <section className="space-y-4" aria-label="Template style editor">
+      <ToastStack toasts={toasts} dismiss={dismiss} pause={pauseToast} resume={resumeToast} />
       <h2 className="text-lg font-semibold">Style editor — your text, your colours, your saved styles</h2>
       <p className="text-sm text-muted">
         Preview with your own words, duplicate a built-in look, then save it as your
@@ -199,15 +222,9 @@ export function TemplateStyleEditor({ templates }: { templates: EditorTemplate[]
 
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="panel space-y-3">
-          <label className="block text-xs text-muted">
-            Template
-            <select className="field mt-1 min-h-11" value={baseId}
-              onChange={(e) => selectBase(e.target.value)}>
-              {templates.map((t) => (
-                <option key={t.id} value={t.id}>{t.name} ({t.form.replace("_", " ")})</option>
-              ))}
-            </select>
-          </label>
+          <SearchableSelect label="Template" value={baseId}
+            options={templates.map((t) => ({ value: t.id, label: `${t.name} (${t.form.replace("_", " ")})` }))}
+            onChange={selectBase} />
           <label className="block text-xs text-muted">
             Your preview text
             <textarea className="field mt-1 min-h-11" rows={3} maxLength={500}
@@ -260,7 +277,7 @@ export function TemplateStyleEditor({ templates }: { templates: EditorTemplate[]
           <h3 className="font-semibold">Preview{base ? ` — ${base.name}` : ""}</h3>
           {preview ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={preview} alt="Preview with your text and colours"
+            <img loading="lazy" decoding="async" src={preview} alt="Preview with your text and colours"
               className="mx-auto max-h-[32rem] w-auto max-w-full rounded-xl border border-stroke object-contain" />
           ) : (
             <div className="rounded-xl border border-stroke bg-inset p-6 text-sm text-muted">
@@ -282,7 +299,7 @@ export function TemplateStyleEditor({ templates }: { templates: EditorTemplate[]
               <article key={style.id} className="panel space-y-2">
                 {thumbs[style.id] ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img src={thumbs[style.id]} alt={`${style.name} preview`}
+                  <img loading="lazy" decoding="async" src={thumbs[style.id]} alt={`${style.name} preview`}
                     className="w-full rounded-xl border border-stroke object-cover" />
                 ) : (
                   <div className="rounded-xl border border-stroke bg-inset p-6 text-sm text-muted">
@@ -300,7 +317,7 @@ export function TemplateStyleEditor({ templates }: { templates: EditorTemplate[]
                     Duplicate
                   </button>
                   <button type="button" className="action min-h-11" disabled={Boolean(busy)}
-                    onClick={() => void remove(style)}>
+                    onClick={() => remove(style)}>
                     Delete
                   </button>
                 </div>

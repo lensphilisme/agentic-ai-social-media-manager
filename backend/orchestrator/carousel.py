@@ -84,7 +84,84 @@ _BODY_TEMPLATES = (
 )
 
 
-def synthesize_body(heading: str, topic: str, index: int = 0) -> str:
+_BODY_TEMPLATES_I18N = {
+    "es": (
+        "Empieza aquí: {heading_l} es el paso que hace que {topic} funcione en la práctica, no solo en teoría.",
+        "Haz esto bien y todo lo demás se vuelve más fácil, porque {heading_l} elimina la fricción habitual.",
+        "La mayoría pasa de largo, pero {heading_l} es donde se decide el resultado final en silencio.",
+        "Mantenlo simple y repetible: {heading_l}, igual cada vez, es lo que hace que {topic} se quede.",
+        "Este es el paso para ir despacio, porque {heading_l} decide cómo termina el resultado final.",
+    ),
+    "ht": (
+        "Kòmanse la: {heading_l} se etap ki fè {topic} mache tout bon, pa sèlman nan teyori.",
+        "Fè sa byen epi tout rès la vin pi fasil, paske {heading_l} retire friksyon abityèl la.",
+        "Pifò moun pase sou sa, men {heading_l} se kote rezilta final la deside an silans.",
+        "Kenbe l senp epi repetab: {heading_l}, menm jan chak fwa, se sa ki fè {topic} rete.",
+        "Se etap pou w ralanti a, paske {heading_l} deside kijan rezilta final la ap fini.",
+    ),
+}
+
+# Wave 20: formula copy in the carousel's language. ES/HT ideas used
+# to ship under English cover/second/stake/proof/summary/end slides.
+_COPY = {
+    "en": {
+        "second_h": "Why this matters", "stake_h": "The problem",
+        "proof_h": "The payoff", "summary_h": "The short version",
+        "second": "Here is what changes when you get {short} right, and why the small details decide the result.",
+        "stake": "Most people get {short} wrong in the same small ways, then blame the tools instead of the order of steps.",
+        "proof": "Put these {n} {steps} together in order and the result shows up fast enough to notice within the first week.",
+        "summary_tail": ". Work through them in order, one slide at a time, and check each step off before moving to the next one.",
+        "end": "Save this for later.",
+        "cover": "A practical walkthrough of {topic}, step by step, with the mistakes to avoid called out on every slide.",
+        "end_body": "Keep these steps handy the next time you sit down to do it, and work through them in the same order.",
+    },
+    "es": {
+        "second_h": "Por qué importa", "stake_h": "El problema",
+        "proof_h": "El resultado", "summary_h": "La versión corta",
+        "second": "Esto es lo que cambia cuando haces bien {short}, y por qué los detalles pequeños deciden el resultado.",
+        "stake": "La mayoría hace mal {short} de las mismas formas pequeñas, y luego culpa a las herramientas en vez del orden.",
+        "proof": "Junta estos {n} {steps} en orden y el resultado se nota lo bastante rápido en la primera semana.",
+        "summary_tail": ". Trabájalos en orden, una lámina a la vez, y marca cada paso antes de seguir con el siguiente.",
+        "end": "Guarda esto para luego.",
+        "cover": "Un recorrido práctico de {topic}, paso a paso, con los errores que debes evitar en cada lámina.",
+        "end_body": "Ten estos pasos a mano la próxima vez que te sientes a hacerlo, y trabájalos en el mismo orden.",
+    },
+    "ht": {
+        "second_h": "Poukisa sa enpòtan", "stake_h": "Pwoblèm nan",
+        "proof_h": "Rezilta a", "summary_h": "Vèsyon kout la",
+        "second": "Men sa k chanje lè w fè {short} byen, epi poukisa ti detay yo deside rezilta a.",
+        "stake": "Pifò moun fè {short} mal nan menm ti fason yo, epi yo blame zouti yo olye lòd etap yo.",
+        "proof": "Mete {n} {steps} sa yo ansanm nan lòd epi rezilta a parèt ase vit pou w wè l nan premye semèn nan.",
+        "summary_tail": ". Travay yo nan lòd, yon paj alafwa, epi tcheke chak etap anvan w pase nan pwochen an.",
+        "end": "Sove sa pou pita.",
+        "cover": "Yon gid pratik sou {topic}, etap pa etap, ak erè pou w evite yo sou chak paj.",
+        "end_body": "Kenbe etap sa yo tou pre pwochen fwa ou chita pou w fè l, epi travay yo nan menm lòd la.",
+    },
+}
+
+_ES_MARKERS = {"el", "la", "los", "las", "una", "que", "para", "con",
+               "cada", "tu", "tus", "hábitos", "pequeños", "empieza",
+               "guarda", "esto", "porque", "cuando", "también"}
+_HT_MARKERS = {"ou", "mwen", "nou", "pou", "ak", "nan", "yon", "epi",
+               "chak", "abitid", "kòmanse", "sove", "paske", "lè",
+               "tout", "jou", "ti", "se", "pa", "yo"}
+
+
+def detect_carousel_language(text: str) -> str:
+    """Conservative ES/HT detection from function words (else en)."""
+    words = set(re.findall(r"[^\W\d_]+", (text or "").lower(),
+                           re.UNICODE))
+    es = len(words & _ES_MARKERS)
+    ht = len(words & _HT_MARKERS)
+    if ht >= 3 and ht > es:
+        return "ht"
+    if es >= 3 and es > ht:
+        return "es"
+    return "en"
+
+
+def synthesize_body(heading: str, topic: str, index: int = 0,
+                    language: str = "en") -> str:
     """Formula body sentence for a heading-only idea (no-AI fallback).
 
     Deterministic, varied by ``index`` so consecutive slides never repeat
@@ -92,7 +169,9 @@ def synthesize_body(heading: str, topic: str, index: int = 0) -> str:
     heading_clean = " ".join((heading or "").split()).rstrip(".")
     heading_l = heading_clean[:1].lower() + heading_clean[1:] if heading_clean else "this step"
     topic_clean = " ".join((topic or "").split()) or "this"
-    body = _BODY_TEMPLATES[index % len(_BODY_TEMPLATES)].format(
+    templates = _BODY_TEMPLATES_I18N.get(
+        str(language or "en").lower().split("-")[0], _BODY_TEMPLATES)
+    body = templates[index % len(templates)].format(
         heading_l=heading_l, topic=topic_clean)
     return _truncate_body(body)
 
@@ -130,6 +209,8 @@ _TOPIC_TRAILING_STOPWORDS = {
     "that", "which", "who", "whom", "with", "for", "to", "of", "and",
     "or", "the", "a", "an", "in", "on", "at", "by", "your", "you",
     "is", "are", "was", "were", "be", "as", "from", "into", "without",
+    "que", "de", "para", "con", "los", "las", "una", "ki", "pou",
+    "ak", "nan", "epi", "men", "chak", "cada",
 }
 
 
@@ -247,6 +328,7 @@ def build_carousel(
     second_hook: str | None = None,
     stake: str | None = None,
     proof: str | None = None,
+    language: str | None = None,
 ) -> Carousel:
     """Build a carousel slide set (metadata only — no PNGs yet).
 
@@ -279,55 +361,53 @@ def build_carousel(
             f"({lo} slides minimum with all roles), got {len(parsed)}"
         )
     n = len(parsed)
+    # Language: explicit wins; otherwise detect from topic+ideas so
+    # ES/HT carousels never ship English formula slides (Wave 20).
+    lang = (str(language).strip().lower().split("-")[0]
+            if language else detect_carousel_language(
+                topic + " " + " ".join(f"{h} {b}" for h, b in parsed)))
+    if lang not in _COPY:
+        lang = "en"
+    copy = _COPY[lang]
     if hook_text:
         hook = (hook_text or "").strip()
         validate_cover_hook(hook)
     else:
-        hook = build_cover_hook(hook_formula, topic, n=n)
+        hook = build_cover_hook(hook_formula, topic, n=n, language=lang)
     short = _topic_short(topic)
     # Every slide carries a real body (QA 2026-12-17): caller-supplied
     # copy that is missing/thin is replaced by a formula sentence built
     # from the heading + topic — never shipped title-only.
     def _ensure(body: str, heading: str, index: int) -> str:
         body = _truncate_body(body)
-        return body if body_is_substantive(body) else synthesize_body(heading, topic, index)
+        return body if body_is_substantive(body) else synthesize_body(heading, topic, index, language=lang)
 
     second = _ensure(
-        second_hook or f"Here is what changes when you get {short} right, "
-                       "and why the small details decide the result.",
-        "Why this matters", 0)
+        second_hook or copy["second"].format(short=short),
+        copy["second_h"], 0)
     stake_text = _ensure(
-        stake or f"Most people get {short} wrong in the same small ways, "
-                 "then blame the tools instead of the order of steps.",
-        "The problem", 1)
+        stake or copy["stake"].format(short=short), copy["stake_h"], 1)
     proof_text = _ensure(
-        proof or f"Put these {n} steps together in order and the result "
-                 "shows up fast enough to notice within the first week.",
-        "The payoff", 2)
+        proof or copy["proof"].format(n=n, steps={"en": "step" if n == 1 else "steps", "es": "paso" if n == 1 else "pasos", "ht": "etap"}[lang]), copy["proof_h"], 2)
     summary_body = _truncate_body(
         "; ".join(f"{i + 1}. {h}" for i, (h, _b) in enumerate(parsed))
-        + ". Work through them in order, one slide at a time, and check "
-          "each step off before moving to the next one.",
+        + copy["summary_tail"],
         limit=SUMMARY_MAX_CHARS,
     )
-    end_text = "Save this for later."  # keyword DM sending is not wired; never promise it
-    cover_body = _truncate_body(
-        f"A practical walkthrough of {topic}, step by step, with the "
-        "mistakes to avoid called out on every slide.")
-    end_body = _truncate_body(
-        "Keep these steps handy the next time you sit down to do it, "
-        "and work through them in the same order.")
+    end_text = copy["end"]  # keyword DM sending is not wired; never promise it
+    cover_body = _truncate_body(copy["cover"].format(topic=topic))
+    end_body = _truncate_body(copy["end_body"])
 
     raw: list[tuple[str, str, str]] = [
         ("cover", hook, cover_body),
-        ("second_hook", "Why this matters", second),
-        ("stake", "The problem", stake_text),
+        ("second_hook", copy["second_h"], second),
+        ("stake", copy["stake_h"], stake_text),
         *[
             ("body", heading, _ensure(body, heading, i))
             for i, (heading, body) in enumerate(parsed)
         ],
-        ("proof", "The payoff", proof_text),
-        ("summary", "The short version", summary_body),
+        ("proof", copy["proof_h"], proof_text),
+        ("summary", copy["summary_h"], summary_body),
         ("end", end_text, end_body),
     ]
     slides: list[CarouselSlide] = []

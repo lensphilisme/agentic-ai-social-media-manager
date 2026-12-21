@@ -8,7 +8,9 @@ Two different things protect data here. Do not confuse them:
    **UNVERIFIED:** Neon plan backup/PITR retention is dashboard config.
 2. **In-app workspace export** (`GET /workspace/export`) — a portable
    per-user JSON file: agents, pages (never tokens), posts, comments,
-   settings, caption presets, and a media manifest with bytes.
+   keyword/DM rules, topic sources + topics, content series + parts,
+   ideas, template preferences + user styles, media pool/asset
+   metadata, settings, caption presets, and a media manifest with bytes.
    `POST /workspace/import` restores it into an account whose Pages
    are already reconnected.
 
@@ -16,9 +18,15 @@ Two different things protect data here. Do not confuse them:
 
 - Agents (all settings), pages as portable refs
   (`platform` + `page_id`, no access tokens, no AI keys — ever),
-  posts (≤5,000), comments (≤5,000), timezone/limits/AI provider
-  name/onboarding/caption presets, and a `manifest` with counts for
-  restore verification.
+  posts (≤5,000), comments (≤5,000), keyword actions (incl.
+  post-scoped, remapped to restored posts), topic sources + topics,
+  content series + parts (parts re-link to restored posts), content
+  ideas, template preferences, user template styles, media pool /
+  media asset metadata (bytes travel in the media section),
+  timezone/limits/AI provider name/onboarding/caption presets, and a
+  `manifest` with counts for restore verification. Every section
+  dedupes on re-import, so importing the same file twice is a no-op;
+  a corrupt section warns by name and is skipped, never a 500.
 - **Media:** manifest entries for every durable blob the user owns
   (≤200 entries: key, content type, size, sha256) with base64 bytes
   included oldest-first up to **3 MiB raw total** (~4 MiB encoded, so
@@ -28,8 +36,10 @@ Two different things protect data here. Do not confuse them:
   library bigger than the cap restores its bytes from the database
   backup, not this file.
 - Not carried: Page tokens, AI keys, sessions, other tenants' data,
-  analytics history, topics/RSS state, jobs/logs. Reconnect Pages
-  and re-save AI keys after a restore.
+  analytics history, RSS health/backoff state (sources restart
+  clean), post publish idempotency keys, jobs/logs. Reconnect Pages
+  and re-save AI keys after a restore. DM automation and agent
+  running state never switch themselves on via import (warned).
 
 ## Import / restore semantics
 
@@ -129,3 +139,17 @@ exactly, the next write is refused with the 507
 per-file overflow is 413; existing bytes are intact and nothing is
 evicted silently (honest-refusal design); replacing a file with
 smaller bytes frees quota and writes succeed again.
+
+## Drill round 2 (Wave 22)
+
+`backend/tests/test_wave22_backend.py::BackupDrillRound2Tests` adds:
+parts imported **out of order** still restore everything (agents
+dedupe by name, media re-links, posts restore when part 1 lands
+last; scheduled posts still never re-fire); corrupt payloads
+(non-object, wrong/missing/boolean/float `schema_version`) are
+refused with nothing created; a mid-import failure is **atomic**
+(no half-restored agent/media/posts, clean retry then succeeds);
+and a 300-post + 4-media fixture (RTO ≈ 3.6 s local SQLite,
+239 KB file, 2026-12-20) with manifest counts verified. Import
+remains one transaction — a failure anywhere rolls the whole
+restore back, so re-running the same file is always the recovery.
