@@ -39,6 +39,27 @@ from backend.orchestrator.judge import score_draft
 from config.settings import settings
 
 
+def _segments_for_cues(cues: list[str], duration: float) -> list[Segment]:
+    """Caption segments spanning ``duration``, split by line length.
+
+    Wave 120: equal time per cue gave a long beat the same window as
+    a short hook, so its burned captions ran at 23-26 chars/sec and
+    the judge blocked otherwise-readable scripts (and captions
+    drifted from the narration, whose TTS time tracks text length).
+    Weighting by character count keeps every cue near the narration's
+    overall chars/sec. The last segment ends exactly at ``duration``.
+    """
+    weights = [max(1, len(line)) for line in cues]
+    total = sum(weights) or 1
+    segments: list[Segment] = []
+    start = 0.0
+    for i, (line, weight) in enumerate(zip(cues, weights)):
+        end = duration if i == len(cues) - 1 else start + duration * weight / total
+        segments.append(Segment(id=i, start=start, end=end, text=line))
+        start = end
+    return segments
+
+
 def _stamp_video_post(
     *, db, agent: Agent, page_id: int, video_path: str, content: str,
     template_key: str, ab_test_id: int | None,
@@ -225,6 +246,7 @@ def _generate_moneyprinter_video(
         video_template=video_template,
         caption_override=caption_override,
         watermark_text=_watermark_text(agent, db, page_id),
+        agent=agent,
     )
     # QA gate BEFORE stamping: caption-only/blank raises, no draft Post.
     visual_qa = assert_visual_layer(result["video_path"])
@@ -618,11 +640,7 @@ def generate_ai_video(
 
     # 3. Edit: base video + script beats burned in as captions, one cue per beat.
     cues = [line for line in script_lines if line]
-    per_cue = duration / max(1, len(cues))
-    segments = [
-        Segment(id=i, start=i * per_cue, end=min(duration, (i + 1) * per_cue), text=line)
-        for i, line in enumerate(cues)
-    ]
+    segments = _segments_for_cues(cues, duration)
     transcript = Transcript(language="en", duration=duration, segments=segments, text=narration)
     # Judge the script with the same deterministic judge as the orchestrator.
     # No word timings exist here, so the payoff check is skipped.
@@ -641,9 +659,25 @@ def generate_ai_video(
             _transcript_words(transcript), _tpl)
         caption_fg = _tpl.primary
         caption_bg = _tpl.box_colour if _tpl.boxed else _tpl.outline
+    from backend.content_engine.language import resolve_expected_language
+
+    _page = None
+    if target_page_id:
+        try:
+            _session, _owns = _video_post_session(db)
+            try:
+                _page = _session.get(Page, int(target_page_id))
+                if _page is not None:
+                    _session.expunge(_page)
+            finally:
+                if _owns:
+                    _session.close()
+        except Exception:
+            _page = None
     judge = score_draft(
         narration,
         guardrails=dict(agent.guardrails or {}),
+        language=resolve_expected_language(None, agent, _page),
         topic=topic,
         transcript=transcript,
         captions_mode=captions_mode,

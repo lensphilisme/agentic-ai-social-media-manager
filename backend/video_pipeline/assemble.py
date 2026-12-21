@@ -145,6 +145,9 @@ def assemble_finished_video(
     speak: Callable[..., Path] | None = None,
     transcriber: Callable[..., Transcript | dict] | None = None,
     run_judge: bool = True,
+    language: str | None = None,
+    agent=None,
+    page=None,
 ) -> dict:
     """Assemble one finished video from a silent AI visual + a script.
 
@@ -282,9 +285,13 @@ def assemble_finished_video(
         try:
             from backend.orchestrator.judge import score_draft
 
+            from backend.content_engine.language import (
+                resolve_expected_language)
+
             judge = score_draft(
                 script,
                 guardrails={},
+                language=resolve_expected_language(language, agent, page),
                 topic=topic or video_tpl.name,
                 transcript=transcript,
                 captions_mode=captions_mode,

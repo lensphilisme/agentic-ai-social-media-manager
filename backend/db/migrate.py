@@ -136,6 +136,65 @@ PERF_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_agents_user_status ON agents(user_id, status)",
     "CREATE INDEX IF NOT EXISTS idx_content_series_user_status ON content_series(user_id, status)",
     "CREATE INDEX IF NOT EXISTS idx_series_parts_series_number ON content_series_parts(series_id, part_number)",
+    # Wave 14: gateway claim/sweep/health/dedupe, job recovery,
+    # competitor/team lists, agent-health aggregates, audit feed.
+    "CREATE INDEX IF NOT EXISTS idx_gateway_status_expires ON gateway_requests(status, expires_at)",
+    "CREATE INDEX IF NOT EXISTS idx_gateway_status_user_created ON gateway_requests(status, user_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_gateway_claimed_at ON gateway_requests(claimed_at)",
+    "CREATE INDEX IF NOT EXISTS idx_gateway_dedupe_lookup ON gateway_requests(kind, dedupe_hash, user_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_user_status_created ON jobs(user_id, status, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_status_started ON jobs(status, started_at)",
+    "CREATE INDEX IF NOT EXISTS idx_jobs_status_dispatched ON jobs(status, dispatched_at)",
+    "CREATE INDEX IF NOT EXISTS idx_security_events_user_created ON security_events(user_id, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_team_members_owner ON team_members(owner_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_team_members_member ON team_members(member_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_team_invites_owner_pending ON team_invites(owner_id, accepted_at, revoked_at)",
+    "CREATE INDEX IF NOT EXISTS idx_competitor_pages_user ON competitor_pages(user_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_competitor_pages_refresh ON competitor_pages(last_checked_at)",
+    "CREATE INDEX IF NOT EXISTS idx_competitor_snapshots_competitor ON competitor_snapshots(competitor_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_competitor_snapshots_history ON competitor_snapshots(competitor_id, status, id)",
+    "CREATE INDEX IF NOT EXISTS idx_dm_attempts_agent ON dm_send_attempts(agent_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_orchestrator_runs_agent ON orchestrator_runs(agent_id, id)",
+    "CREATE INDEX IF NOT EXISTS idx_orchestrator_runs_user_agent_status ON orchestrator_runs(user_id, agent_id, status, created_at)",
+    "CREATE INDEX IF NOT EXISTS idx_agent_action_logs_agent_created ON agent_action_logs(agent_id, created_at)",
+    # Wave 44 perf round 2: status+id list ordering, top-comments
+    # (like_count, id), notification facets, IG latest snapshot,
+    # dashboard conditional counts covering index.
+    "CREATE INDEX IF NOT EXISTS idx_posts_status_id ON posts(post_status, id)",
+    "CREATE INDEX IF NOT EXISTS idx_posts_agent_status_times ON posts(agent_id, post_status, published_time, scheduled_time, approved)",
+    "CREATE INDEX IF NOT EXISTS idx_comments_like_id ON comments(like_count, id)",
+    "CREATE INDEX IF NOT EXISTS idx_drafts_status_id ON drafts(status, id)",
+    "CREATE INDEX IF NOT EXISTS idx_notifications_user_kind_severity ON notifications(user_id, kind, severity)",
+    "CREATE INDEX IF NOT EXISTS idx_instagram_metrics_post_timestamp ON instagram_metrics(post_id, timestamp, id)",
+]
+
+# Wave 61 integrity indexes (unique/partial/expression — kept out
+# of PERF_INDEXES, whose plain-column shape other tests parse).
+# uq_gateway_active_dedupe: durable gateway enqueue dedupe — at
+# most one ACTIVE dedupe-eligible row per (kind, dedupe_hash,
+# owner); COALESCE folds the NULL system bucket to -1 (unique
+# indexes treat NULLs as distinct). Same DDL on Postgres and
+# SQLite (expression + partial index, FALSE literal both). Runs
+# best-effort in both branches: legacy active duplicates skip the
+# index with a warning instead of bricking boot; clean them and
+# restart to gain it. Mirrors the model __table_args__.
+UNIQUE_INDEXES = [
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_gateway_active_dedupe ON gateway_requests(kind, dedupe_hash, COALESCE(user_id, -1)) WHERE status IN ('pending', 'processing') AND dedupe_hash IS NOT NULL AND dedupe_opt_out = FALSE",
+    # Wave 94: one comments row per platform comment per post
+    # (post_id scopes page + account + tenant; a bare comment_id
+    # unique would block a second tenant who connected the same
+    # Page). Same DDL on Postgres and SQLite, best-effort in both
+    # branches: legacy duplicate rows from concurrent polls skip
+    # the index with a warning instead of bricking boot; clean
+    # them and restart to gain it. Mirrors the model __table_args__.
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_comments_post_comment_id ON comments(post_id, comment_id)",
+    # Wave 109: at most one pinned comment per post (single-pin
+    # contract; concurrent pins could both land before). WHERE
+    # pinned works on Postgres (boolean) and SQLite (0/1). Same
+    # best-effort contract: legacy multi-pin rows skip the index
+    # with a warning instead of bricking boot; unpin the extras
+    # and restart to gain it. Mirrors the model __table_args__.
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_comments_one_pinned_per_post ON comments(post_id) WHERE pinned",
 ]
 
 def run_migrations() -> None:
@@ -217,6 +276,8 @@ def run_migrations() -> None:
             _sqlite_add_column_if_missing(conn, "jobs", "dispatched_at", "TIMESTAMP")
             _sqlite_add_column_if_missing(conn, "gateway_requests", "dedupe_hash", "VARCHAR(64)")
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_gateway_requests_dedupe_hash ON gateway_requests(dedupe_hash)"))
+            # Wave 61: dedupe opt-out flag (see uq_gateway_active_dedupe).
+            _sqlite_add_column_if_missing(conn, "gateway_requests", "dedupe_opt_out", "BOOLEAN NOT NULL DEFAULT 0")
 
             # pages: Instagram account linked via Facebook Login discovery
             _sqlite_add_column_if_missing(conn, "pages", "instagram_id", "VARCHAR(128)")
@@ -341,8 +402,9 @@ def run_migrations() -> None:
 
             # Wave 6 perf indexes (best-effort: a pre-column legacy
             # table must not block boot; create_all covers fresh DBs).
-            for _idx in PERF_INDEXES:
-                _best_effort(conn, _idx, _idx.split()[5])
+            for _idx in PERF_INDEXES + UNIQUE_INDEXES:
+                _best_effort(conn, _idx,
+                             _idx.split("EXISTS")[-1].strip().split()[0])
             record_versions(conn)
         return
 
@@ -751,6 +813,29 @@ def run_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_ai_cache_entries_cache_key ON ai_cache_entries(cache_key);",
         "ALTER TABLE gateway_requests ADD COLUMN IF NOT EXISTS dedupe_hash VARCHAR(64);",
         "CREATE INDEX IF NOT EXISTS ix_gateway_requests_dedupe_hash ON gateway_requests(dedupe_hash);",
+        # Wave 61: dedupe opt-out flag must exist before the
+        # uq_gateway_active_dedupe partial index (UNIQUE_INDEXES,
+        # appended below) references it. Additive, defaulted:
+        # existing rows become dedupe-eligible, as they were.
+        "ALTER TABLE gateway_requests ADD COLUMN IF NOT EXISTS dedupe_opt_out BOOLEAN NOT NULL DEFAULT FALSE;",
+        # Wave 61: exactly-once quota refunds. create_all above
+        # already creates this on a fresh DB; explicit DDL mirrors
+        # backend/models/operations.py GenerationReservation so the
+        # table exists even if model registration ever drifts.
+        """
+        CREATE TABLE IF NOT EXISTS generation_reservations (
+          token VARCHAR(64) PRIMARY KEY,
+          user_id INTEGER NOT NULL REFERENCES users(id),
+          day VARCHAR(10) NOT NULL,
+          kind VARCHAR(16) NOT NULL,
+          amount INTEGER NOT NULL DEFAULT 1,
+          source VARCHAR(16) NOT NULL DEFAULT 'reserve',
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          refunded_at TIMESTAMPTZ
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_gen_res_user_kind_open ON generation_reservations(user_id, kind, refunded_at);",
+        "CREATE INDEX IF NOT EXISTS ix_generation_reservations_user_id ON generation_reservations(user_id);",
         # Wave 4 media pools: user's own product/footage uploads for
         # pool-fed motion templates (bytes in media_blobs/storage).
         """
@@ -848,8 +933,8 @@ def run_migrations() -> None:
         "CREATE INDEX IF NOT EXISTS ix_webhook_deliveries_endpoint_id ON webhook_deliveries(endpoint_id);",
         "CREATE INDEX IF NOT EXISTS ix_webhook_deliveries_user_id ON webhook_deliveries(user_id);",
         "CREATE INDEX IF NOT EXISTS ix_webhook_deliveries_event_type ON webhook_deliveries(event_type);",
-        # Wave 6 perf indexes (see PERF_INDEXES above).
-        *[stmt + ";" for stmt in PERF_INDEXES],
+        # Wave 6 perf indexes + Wave 61 unique indexes (above).
+        *[stmt + ";" for stmt in PERF_INDEXES + UNIQUE_INDEXES],
     ]
 
     with engine.begin() as conn:

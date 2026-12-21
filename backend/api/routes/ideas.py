@@ -57,6 +57,35 @@ class IdeaPatch(StrictBaseModel):
     status: str | None = Field(default=None, max_length=32)
 
 
+def _duplicate_of(db: Session, owner_id: int, *, title: str,
+                  source_url: str | None) -> int | None:
+    """Id of an active idea with the same link (or same title), if any."""
+    from backend.models.wave4 import ContentIdea
+
+    q = db.query(ContentIdea).filter(ContentIdea.user_id == owner_id,
+                                     ContentIdea.status == "active")
+    url = (source_url or "").strip()
+    if url:
+        hit = q.filter(ContentIdea.source_url == url).first()
+        if hit is not None:
+            return hit.id
+    clean = (title or "").strip()
+    if clean:
+        hit = q.filter(ContentIdea.title == clean[:300]).first()
+        if hit is not None:
+            return hit.id
+    return None
+
+
+class BulkIdeasRequest(StrictBaseModel):
+    items: list[IdeaRequest] = Field(default_factory=list, max_length=50)
+
+
+class BulkIdeaActionRequest(StrictBaseModel):
+    ids: list[int] = Field(default_factory=list, max_length=100)
+    action: str = Field(max_length=16)  # archive|restore|delete
+
+
 class ConvertRequest(StrictBaseModel):
     kind: str = Field(max_length=32)  # draft_post | carousel | topic
     agent_id: int | None = None
@@ -79,9 +108,22 @@ def list_ideas(request: Request,
     except ValueError as exc:
         raise _error(exc) from exc
     ideas = [wave4.idea_public(r) for r in rows]
-    return {"ideas": ideas,
-            "tags": sorted({t for i in ideas for t in i["tags"]}, key=str.lower),
-            "niches": sorted({i["niche"] for i in ideas if i["niche"]}, key=str.lower)}
+    # Wave 33: facets/counts over ALL the owner's ideas, not just this
+    # page — a tag on idea #101 used to be unfilterable.
+    from backend.models.wave4 import ContentIdea
+
+    all_rows = (db.query(ContentIdea)
+                .filter(ContentIdea.user_id == owner_id).limit(2000).all())
+    counts: dict[str, int] = {"active": 0, "archived": 0, "converted": 0}
+    for r in all_rows:
+        if r.status in counts:
+            counts[r.status] += 1
+    counts["all"] = len(all_rows)
+    return {"ideas": ideas, "counts": counts,
+            "tags": sorted({t for r in all_rows for t in (r.tags or [])},
+                           key=str.lower),
+            "niches": sorted({r.niche for r in all_rows if r.niche},
+                             key=str.lower)}
 
 
 @router.post("")
@@ -89,11 +131,14 @@ def create_idea(payload: IdeaRequest, request: Request,
                 db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
     owner_id = effective_owner_id(request, user.id)
+    duplicate_of = _duplicate_of(db, owner_id, title=payload.title,
+                                 source_url=payload.source_url)
     try:
         row = wave4.create_idea(db, user_id=owner_id, **payload.model_dump())
     except (ValueError, LookupError) as exc:
         raise _error(exc) from exc
-    return {"ok": True, "idea": wave4.idea_public(row)}
+    return {"ok": True, "idea": wave4.idea_public(row),
+            "duplicate_of": duplicate_of}
 
 
 @router.patch("/{idea_id}")
@@ -145,3 +190,71 @@ def convert_idea(idea_id: int, payload: ConvertRequest, request: Request,
     except (ValueError, LookupError) as exc:
         db.rollback()
         raise _error(exc) from exc
+
+
+@router.post("/bulk")
+def bulk_create_ideas(payload: BulkIdeasRequest, request: Request,
+                      db: Session = Depends(get_db)) -> dict:
+    """Import many ideas at once (paste-a-list / save-selected).
+
+    Import semantics: an active idea with the same link or title is a
+    reported duplicate, never a second copy; one bad item never blocks
+    the rest.
+    """
+    user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
+    results, created, duplicates, errors = [], 0, 0, 0
+    for item in payload.items:
+        dup = _duplicate_of(db, owner_id, title=item.title,
+                            source_url=item.source_url)
+        if dup is not None:
+            duplicates += 1
+            results.append({"title": item.title, "status": "duplicate",
+                            "idea_id": dup})
+            continue
+        try:
+            row = wave4.create_idea(db, user_id=owner_id,
+                                    **item.model_dump())
+        except (ValueError, LookupError) as exc:
+            db.rollback()
+            errors += 1
+            results.append({"title": item.title, "status": "error",
+                            "error": str(_error(exc).detail)})
+            continue
+        created += 1
+        results.append({"title": row.title, "status": "created",
+                        "idea_id": row.id})
+    return {"ok": errors == 0, "created": created,
+            "duplicates": duplicates, "errors": errors, "results": results}
+
+
+@router.post("/bulk-action")
+def bulk_idea_action(payload: BulkIdeaActionRequest, request: Request,
+                     db: Session = Depends(get_db)) -> dict:
+    """Archive/restore/delete many ideas; foreign ids report not-found."""
+    if payload.action not in ("archive", "restore", "delete"):
+        raise HTTPException(status_code=400,
+                            detail="action must be archive, restore, or delete")
+    user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
+    ids = list(dict.fromkeys(int(i) for i in payload.ids if int(i) > 0))[:100]
+    results = []
+    for idea_id in ids:
+        idea = wave4.owned_idea(db, user_id=owner_id, idea_id=idea_id)
+        if idea is None:
+            results.append({"idea_id": idea_id, "ok": False,
+                            "error": "Idea not found"})
+            continue
+        if payload.action == "delete":
+            db.delete(idea)
+            db.commit()
+        else:
+            wave4.update_idea(
+                db, user_id=owner_id, idea=idea,
+                fields={"status": "archived" if payload.action == "archive"
+                        else "active"})
+        results.append({"idea_id": idea_id, "ok": True})
+    failed = sum(1 for r in results if not r["ok"])
+    return {"ok": failed == 0, "action": payload.action,
+            "succeeded": len(results) - failed, "failed": failed,
+            "results": results}

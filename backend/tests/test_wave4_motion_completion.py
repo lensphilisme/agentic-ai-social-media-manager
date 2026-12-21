@@ -359,13 +359,17 @@ class MediaPoolServiceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             clip = _make_clip(Path(tmp) / "street.mp4", "green")
             data = clip.read_bytes()
+            # Distinct bytes: identical uploads dedupe to one item
+            # (wave 99), so LRU rotation needs two real clips.
+            clip2 = _make_clip(Path(tmp) / "street2.mp4", "blue")
+            data2 = clip2.read_bytes()
         first = media_pools.add_pool_item(
             self.db, user_id=self.owner.id, kind="footage",
             filename="street.mp4", data=data, label="Street",
             storage=self.storage)
         second = media_pools.add_pool_item(
             self.db, user_id=self.owner.id, kind="footage",
-            filename="street2.mp4", data=data, label="Street 2",
+            filename="street2.mp4", data=data2, label="Street 2",
             storage=self.storage)
         self.assertAlmostEqual(first.duration_seconds, 7, delta=0.6)
         picked = media_pools.pick_pool_items(

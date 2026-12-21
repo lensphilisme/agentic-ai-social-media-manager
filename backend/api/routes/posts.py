@@ -21,6 +21,7 @@ import json
 router = APIRouter()
 
 
+from pydantic import Field
 from backend.validation import StrictBaseModel
 
 
@@ -28,7 +29,7 @@ class InstagramRetryRequest(StrictBaseModel):
     """Optional body: replacement_media_url from a re-upload (manual
     upload) when the original file was lost to a redeploy."""
 
-    replacement_media_url: str | None = None
+    replacement_media_url: str | None = Field(default=None, max_length=2048)
 
 
 def post_response(post: Post) -> PostResponse:

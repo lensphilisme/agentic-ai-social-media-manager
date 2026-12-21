@@ -6,7 +6,7 @@ from backend.security.auth import require_user
 from backend.security.roles import effective_owner_id
 from backend.validation import unwrap_query_default
 from fastapi import Request, APIRouter, Depends, HTTPException, Query
-from sqlalchemy import case
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from backend.workers.tasks import engagement_tick
@@ -23,6 +23,9 @@ from backend.api.schemas.engagement_task import (
     EngagementTaskRetryRequest,
     EngagementTaskUpdateRequest,
     EngagementBulkScheduleRequest,
+    EngagementBulkSuggestRequest,
+    EngagementBulkSuggestResponse,
+    EngagementBulkSuggestResult,
 )
 from backend.content_engine.engine import ContentGenerationEngine
 from backend.content_engine.models import ContentRequest, ViralPostSpec
@@ -111,36 +114,77 @@ def create_task(payload: EngagementTaskCreateRequest, db: Session = Depends(get_
     return _to_resp(t)
 
 
+def _normalize_target_url(url: str) -> str:
+    """Dedupe key: scheme/host case + trailing slash are not a new target."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit((url or "").strip())
+    path = parts.path.rstrip("/") or "/"
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(),
+                       path, parts.query, ""))
+
+
 @router.post("/tasks/bulk-schedule")
 def bulk_schedule(payload: EngagementBulkScheduleRequest, db: Session = Depends(get_db)) -> dict:
+    """Schedule imported targets, skipping duplicates (Wave 30).
+
+    Re-importing the same list (the common retry after a partial
+    failure) used to queue every target again. Duplicates within the
+    request and targets already open (proposed/approved/failed) for
+    the same agent+action are now skipped and reported, and spacing
+    counts created tasks only so skips leave no schedule gaps.
+    """
     user_id = _owner_id(db, payload.user_id)
     _owned_agent(db, payload.agent_id, user_id)
 
-    urls = [u.strip() for u in (payload.target_urls or []) if u and u.strip()]
-    if not urls:
+    labels = payload.target_labels or []
+    entries = [(u.strip(), (labels[i].strip()[:255] if i < len(labels)
+                             and labels[i] and labels[i].strip() else None))
+               for i, u in enumerate(payload.target_urls or [])
+               if u and u.strip()]
+    if not entries:
         raise HTTPException(status_code=400, detail="target_urls is empty")
 
+    open_urls = {
+        _normalize_target_url(u)
+        for (u,) in db.query(EngagementTask.target_url).filter(
+            EngagementTask.user_id == user_id,
+            EngagementTask.agent_id == payload.agent_id,
+            EngagementTask.action_type == payload.action_type,
+            EngagementTask.status.in_(OPEN_STATUSES),
+        ).all()
+    }
     start = payload.start_at or datetime.now(timezone.utc)
     interval = int(payload.interval_minutes or 60)
-
     created = 0
-    for i, u in enumerate(urls[:100]):  # batch cap (schema max_length=100)
+    skipped: list[str] = []
+    seen: set[str] = set()
+    for url, label in entries[:100]:  # batch cap (schema max_length=100)
+        key = _normalize_target_url(url)
+        if key in seen or key in open_urls:
+            skipped.append(url)
+            continue
+        seen.add(key)
         t = EngagementTask(
             user_id=user_id,
             agent_id=payload.agent_id,
             platform=payload.platform,
             action_type=payload.action_type,
-            target_url=u,
+            target_url=url,
+            target_label=label,
             status="approved",  # scheduling implies user intent to execute
             priority=payload.priority,
-            scheduled_at=start + timedelta(minutes=i * interval),
+            scheduled_at=start + timedelta(minutes=created * interval),
         )
         t.approved_at = datetime.now(timezone.utc)
         db.add(t)
         created += 1
 
     db.commit()
-    return {"ok": True, "created": created, "start_at": start.isoformat(), "interval_minutes": interval}
+    return {"ok": True, "created": created,
+            "skipped_duplicates": len(skipped),
+            "duplicate_urls": skipped[:20],
+            "start_at": start.isoformat(), "interval_minutes": interval}
 
 
 @router.get("/tasks", response_model=list[EngagementTaskResponse])
@@ -351,6 +395,80 @@ def retry_task(task_id: int, payload: EngagementTaskRetryRequest | None = None,
     db.commit()
     db.refresh(t)
     return _to_resp(t)
+
+
+@router.get("/tasks/summary")
+def tasks_summary(user_id: int, agent_id: int | None = None,
+                  db: Session = Depends(get_db)) -> dict:
+    """True queue counts for triage chips (Wave 30): the list endpoint
+    caps at 200 filtered rows, so page-derived counts understate the
+    queue exactly when it is longest."""
+    owner = _owner_id(db, user_id)
+    base = db.query(EngagementTask).filter(EngagementTask.user_id == owner)
+    if agent_id is not None:
+        base = base.filter(EngagementTask.agent_id == agent_id)
+    by_status = {str(k): int(v) for k, v in base.with_entities(
+        EngagementTask.status, func.count(EngagementTask.id))
+        .group_by(EngagementTask.status).all() if k is not None}
+    now = datetime.now(timezone.utc)
+    due_now = base.filter(
+        ((EngagementTask.status == "approved")
+         & (EngagementTask.scheduled_at.isnot(None))
+         & (EngagementTask.scheduled_at <= now))
+        | ((EngagementTask.status == "failed")
+           & (EngagementTask.next_retry_at.isnot(None))
+           & (EngagementTask.next_retry_at <= now))).count()
+    needs_draft = base.filter(
+        EngagementTask.status.in_(OPEN_STATUSES),
+        EngagementTask.suggested_text.is_(None),
+        EngagementTask.approved_text.is_(None)).count()
+    return {"by_status": by_status, "due_now": int(due_now),
+            "needs_draft": int(needs_draft),
+            "open": int(sum(by_status.get(s, 0) for s in OPEN_STATUSES))}
+
+
+@router.post("/tasks/bulk-suggest", response_model=EngagementBulkSuggestResponse)
+def bulk_suggest(payload: EngagementBulkSuggestRequest,
+                 db: Session = Depends(get_db)) -> EngagementBulkSuggestResponse:
+    """Draft comment text for many tasks at once (Wave 30), per-item
+    outcomes: finished tasks and provider failures are reported, never
+    abort the batch; existing drafts are kept unless regenerate."""
+    results: list[EngagementBulkSuggestResult] = []
+    generated = failed = 0
+    for task_id in dict.fromkeys(payload.task_ids):
+        t = _owned_task(db, task_id)
+        if not t:
+            results.append(EngagementBulkSuggestResult(
+                task_id=task_id, ok=False, detail="Task not found"))
+            failed += 1
+            continue
+        if t.status in {"done", "skipped"}:
+            results.append(EngagementBulkSuggestResult(
+                task_id=task_id, ok=False,
+                detail=f"Task is {t.status}; no draft needed"))
+            failed += 1
+            continue
+        if (t.suggested_text or t.approved_text) and not payload.regenerate:
+            results.append(EngagementBulkSuggestResult(
+                task_id=task_id, ok=True, detail="draft already exists",
+                suggested_text=t.approved_text or t.suggested_text))
+            continue
+        try:
+            out = suggest_text(task_id=task_id,
+                               payload=EngagementSuggestTextRequest(
+                                   regenerate=payload.regenerate),
+                               db=db)
+            generated += 1
+            results.append(EngagementBulkSuggestResult(
+                task_id=task_id, ok=True, detail="draft generated",
+                suggested_text=out.suggested_text))
+        except HTTPException as exc:
+            db.rollback()
+            failed += 1
+            results.append(EngagementBulkSuggestResult(
+                task_id=task_id, ok=False, detail=str(exc.detail)))
+    return EngagementBulkSuggestResponse(
+        results=results, generated=generated, failed=failed)
 
 
 @router.post("/tasks/{task_id}/suggest-text", response_model=EngagementTaskResponse)

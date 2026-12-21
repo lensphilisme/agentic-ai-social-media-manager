@@ -20,11 +20,13 @@ video >=2s. Caps mirror the manual upload / DB media caps.
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
 import re
 import subprocess
+import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,6 +48,11 @@ MAX_POOL_ITEMS = 60  # per kind per user; DB media cap is the real wall
 # Decompression-bomb guard: a small solid-colour PNG can declare tens
 # of megapixels and OOM the 512MB tier when a renderer decodes it.
 MAX_POOL_PIXELS = 40_000_000  # 40 MP, far above any phone photo need
+
+# Serializes dedupe-check + store + row-commit (and delete) in-process
+# so concurrent identical uploads cannot both miss the dedupe check
+# and double-charge quota (wave 99).
+_POOL_LOCK = threading.RLock()
 
 
 class MediaPoolError(RuntimeError):
@@ -74,7 +81,8 @@ def _probe_footage_bytes(data: bytes, suffix: str) -> dict:
         tmp.write(data)
         tmp.flush()
         proc = subprocess.run(
-            ["ffprobe", "-v", "error", "-show_entries",
+            ["ffprobe", "-v", "error", "-protocol_whitelist", "file",
+             "-show_entries",
              "stream=codec_type,width,height:format=duration",
              "-of", "json", tmp.name],
             capture_output=True, text=True, timeout=60)
@@ -90,6 +98,18 @@ def _probe_footage_bytes(data: bytes, suffix: str) -> dict:
             "That file has no video stream — the footage pool needs "
             "real video clips.")
     duration = float(info.get("format", {}).get("duration") or 0)
+    # Wave 19: dimension/duration caps — a crafted clip declaring
+    # 100k-pixel frames or hours of duration is a render-time DoS.
+    width = int(video[0].get("width") or 0)
+    height = int(video[0].get("height") or 0)
+    if width > 7680 or height > 4320 or width * height > 33_177_600:
+        raise MediaPoolError(
+            f"That clip is {width}x{height}; footage is capped at "
+            "7680x4320 — downscale it and re-upload.", status_code=413)
+    if duration > 3600:
+        raise MediaPoolError(
+            "That clip is over an hour long; footage clips are capped "
+            "at 60 minutes.", status_code=413)
     if duration < 2.0:
         raise MediaPoolError(
             f"That clip is only {duration:.1f}s — footage clips "
@@ -125,6 +145,15 @@ def validate_pool_upload(kind: str, filename: str,
                 img.verify()
             with Image.open(io.BytesIO(data)) as img:
                 width, height = img.size
+                detected = (img.format or "").lower()
+            # Wave 19: content must match the claimed suffix, or the
+            # stored content_type lies to every downstream consumer.
+            expected = {"png": "png", "jpg": "jpeg", "jpeg": "jpeg",
+                        "webp": "webp"}[suffix.lstrip(".")]
+            if detected != expected:
+                raise MediaPoolError(
+                    "File content does not match its type — upload a "
+                    "real PNG/JPG/WebP image.")
         except Exception as exc:
             raise MediaPoolError(
                 "That file is not a readable image — upload a real "
@@ -180,77 +209,152 @@ def list_pool_items(db, user_id: int, kind: str | None = None) -> list:
     return list(db.execute(query).scalars().all())
 
 
+def _find_duplicate(db, *, user_id: int, kind: str, data: bytes,
+                    storage):
+    """Existing item with identical bytes (same user+kind), or None.
+
+    No sha column on the item row (no migration): narrow by size, then
+    compare the stored blob's sha256 (or hash its bytes for backends
+    without sha_for_key). A missing/corrupt blob is not a duplicate --
+    re-uploading must heal it with a fresh item.
+    """
+    from backend.models.media_pool import MediaPoolItem
+
+    digest = hashlib.sha256(data).hexdigest()
+    rows = db.execute(
+        select(MediaPoolItem).where(
+            MediaPoolItem.user_id == int(user_id),
+            MediaPoolItem.pool_kind == kind,
+            MediaPoolItem.size_bytes == len(data))
+        .order_by(MediaPoolItem.id)).scalars().all()
+    for row in rows:
+        sha_for_key = getattr(storage, "sha_for_key", None)
+        stored = None
+        try:
+            stored = sha_for_key(row.storage_key) if sha_for_key else None
+            if stored is None:
+                found = storage.get_bytes(key=row.storage_key)
+                stored = (hashlib.sha256(found[0]).hexdigest()
+                          if found and found[0] else None)
+        except Exception:
+            stored = None
+        if stored == digest:
+            return row
+    return None
+
+
 def add_pool_item(db, *, user_id: int, kind: str, filename: str,
                   data: bytes, label: str = "",
                   storage=None):
-    """Validate + store one upload; returns the MediaPoolItem row."""
+    """Validate + store one upload; returns the MediaPoolItem row.
+
+    Identical bytes already in the pool return the existing item
+    (dedupe: no second blob, no double quota; storage_key is
+    unique per item, so blob-level sharing would need a migration).
+    If the row commit fails after the bytes are stored, the blob is
+    removed so a failed upload never leaks an orphan against the
+    media cap.
+    """
     from backend.models.media_pool import MediaPoolItem
 
     kind = _check_kind(kind)
     meta = validate_pool_upload(kind, filename, data)
-    if pool_counts(db, user_id)[kind] >= MAX_POOL_ITEMS:
-        raise MediaPoolError(
-            f"Your {kind} pool already holds {MAX_POOL_ITEMS} "
-            "items — delete some before uploading more.",
-            status_code=413)
-    safe_name = re.sub(
-        r"[^A-Za-z0-9._-]+", "-",
-        Path(filename or "upload").name)[:120] or "upload"
-    key = (f"manual_uploads/user_{int(user_id)}/media-pools/"
-           f"{kind}/{uuid.uuid4().hex[:12]}-{safe_name}")
     if storage is None:
         from backend.media_engine.storage import get_media_storage
 
         storage = get_media_storage()
-    try:
-        url = storage.put_bytes(
-            key=key, data=data,
-            content_type=meta["content_type"])
-    except RuntimeError as exc:
-        raise MediaPoolError(
-            str(exc),
-            status_code=getattr(exc, "status_code", 507)) from exc
-    item = MediaPoolItem(
-        user_id=int(user_id), pool_kind=kind,
-        label=str(label or "").strip()[:160],
-        filename=safe_name, content_type=meta["content_type"],
-        size_bytes=len(data), storage_key=key, media_url=url,
-        width=meta.get("width"), height=meta.get("height"),
-        duration_seconds=meta.get("duration_seconds"),
-    )
-    db.add(item)
-    db.commit()
-    db.refresh(item)
-    return item
+    with _POOL_LOCK:
+        duplicate = _find_duplicate(
+            db, user_id=user_id, kind=kind, data=data, storage=storage)
+        if duplicate is not None:
+            new_label = str(label or "").strip()[:160]
+            if new_label and new_label != (duplicate.label or ""):
+                duplicate.label = new_label
+                db.commit()
+                db.refresh(duplicate)
+            return duplicate
+        if pool_counts(db, user_id)[kind] >= MAX_POOL_ITEMS:
+            raise MediaPoolError(
+                f"Your {kind} pool already holds {MAX_POOL_ITEMS} "
+                "items — delete some before uploading more.",
+                status_code=413)
+        safe_name = re.sub(
+            r"[^A-Za-z0-9._-]+", "-",
+            Path(filename or "upload").name)[:120] or "upload"
+        key = (f"manual_uploads/user_{int(user_id)}/media-pools/"
+               f"{kind}/{uuid.uuid4().hex[:12]}-{safe_name}")
+        try:
+            url = storage.put_bytes(
+                key=key, data=data,
+                content_type=meta["content_type"])
+        except RuntimeError as exc:
+            raise MediaPoolError(
+                str(exc),
+                status_code=getattr(exc, "status_code", 507)) from exc
+        item = MediaPoolItem(
+            user_id=int(user_id), pool_kind=kind,
+            label=str(label or "").strip()[:160],
+            filename=safe_name, content_type=meta["content_type"],
+            size_bytes=len(data), storage_key=key, media_url=url,
+            width=meta.get("width"), height=meta.get("height"),
+            duration_seconds=meta.get("duration_seconds"),
+        )
+        try:
+            db.add(item)
+            db.commit()
+            db.refresh(item)
+        except Exception as exc:
+            db.rollback()
+            try:
+                storage.delete(key=key)
+            except Exception:
+                logger.warning(
+                    "media pool orphan cleanup failed for %s", key,
+                    exc_info=True)
+            raise MediaPoolError(
+                "Upload could not be saved — please retry.",
+                status_code=507) from exc
+        return item
 
 
 def delete_pool_item(db, *, user_id: int, kind: str,
                      item_id: int, storage=None) -> bool:
-    """Delete one owned item + its bytes. False when not owned."""
+    """Delete one owned item + its bytes. False when not owned.
+
+    Bytes go first: if byte deletion fails the row stays (retryable,
+    quota still honestly charged) instead of leaking an orphan blob
+    no row points at. Backends without delete support fall through
+    to row deletion with a warning.
+    """
     from backend.models.media_pool import MediaPoolItem
 
     kind = _check_kind(kind)
-    item = db.execute(
-        select(MediaPoolItem).where(
-            MediaPoolItem.id == int(item_id),
-            MediaPoolItem.user_id == int(user_id),
-            MediaPoolItem.pool_kind == kind)).scalar_one_or_none()
-    if item is None:
-        return False
-    key = item.storage_key
-    db.delete(item)
-    db.commit()
-    try:
+    with _POOL_LOCK:
+        item = db.execute(
+            select(MediaPoolItem).where(
+                MediaPoolItem.id == int(item_id),
+                MediaPoolItem.user_id == int(user_id),
+                MediaPoolItem.pool_kind == kind)).scalar_one_or_none()
+        if item is None:
+            return False
+        key = item.storage_key
         if storage is None:
             from backend.media_engine.storage import get_media_storage
 
             storage = get_media_storage()
-        storage.delete(key=key)
-    except Exception:
-        logger.warning(
-            "media pool byte delete failed for %s", key,
-            exc_info=True)
-    return True
+        try:
+            storage.delete(key=key)
+        except NotImplementedError:
+            logger.warning(
+                "media storage cannot delete %s; removing row only",
+                key)
+        except Exception as exc:
+            raise MediaPoolError(
+                "Pool item bytes could not be deleted — please retry.",
+                status_code=507) from exc
+        db.delete(item)
+        db.commit()
+        return True
 
 
 def pick_pool_items(db, *, user_id: int, kind: str,

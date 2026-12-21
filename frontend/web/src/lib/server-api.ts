@@ -1,7 +1,10 @@
 import "server-only";
 import { cache } from "react";
 import { cookies } from "next/headers";
-import { friendlyApiError, type SessionUser } from "./api";
+import {
+  apiStatusError, cleanSessionUser, friendlyApiError, parseApiJson,
+  type SessionUser,
+} from "./api";
 import { gatewayHeaders } from "./gateway";
 
 export function apiBaseUrl() {
@@ -34,11 +37,38 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 export const currentSessionUser = cache(async (): Promise<SessionUser | null> => {
   const cookie = await cookieHeader();
+  // Wave 58: a fetch rejection (timeout/refused while the free
+  // backend wakes, ~40s) used to escape this loop on the first
+  // attempt at 15s and crash the panel layout — no retry, no error
+  // boundary above it. Retry rejections too; the cumulative caps
+  // outlast a cold start, and aborting an attempt does not cancel
+  // the wake itself, so the next attempt lands on a warm backend.
+  const caps = [20000, 30000, 30000];
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(`${internalBase()}/auth/me`, { headers: { Cookie: cookie, ...gatewayHeaders('GET', '/auth/me') }, cache: "no-store", signal: AbortSignal.timeout(15000) });
-    if (res.ok) return res.json() as Promise<SessionUser>;
+    let res: Response;
+    try {
+      res = await fetch(`${internalBase()}/auth/me`, { headers: { Cookie: cookie, ...gatewayHeaders('GET', '/auth/me') }, cache: "no-store", signal: AbortSignal.timeout(caps[attempt]) });
+    } catch (cause) {
+      if (attempt >= caps.length - 1) throw cause;
+      await sleep(attempt === 0 ? 800 : 1600);
+      continue;
+    }
+    if (res.ok) {
+      // Wave 70: a malformed 200 is neither a user nor proof of
+      // signed-out. Retry, then throw to the root error boundary
+      // (Try again + sign-in link) — returning null here would
+      // bounce a signed-in user to /login in a loop, and returning
+      // the raw body rendered a phantom user in the layout.
+      const user = cleanSessionUser(await parseApiJson<unknown>(res).catch(() => null));
+      if (user) return user;
+      if (attempt >= caps.length - 1) {
+        throw new Error("Session check failed — the server sent an unexpected answer");
+      }
+      await sleep(attempt === 0 ? 600 : 1500);
+      continue;
+    }
     if (res.status === 401 || res.status === 403) return null;
-    if (attempt >= 2) throw new Error(`Session check failed (${res.status})`);
+    if (attempt >= caps.length - 1) throw new Error(`Session check failed (${res.status})`);
     await sleep(attempt === 0 ? 600 : 1500);
   }
 });
@@ -56,21 +86,39 @@ async function request<T>(path: string, init?: RequestInit, body?: unknown): Pro
   }
   const cookie = await cookieHeader();
   const method = (init?.method || "GET").toUpperCase();
+  // Wave 22 HMAC v2 binds sha256(body): serialize once and sign the
+  // exact string sent. A string init.body is signed as-is; any other
+  // init.body shape would not match its signature, so it is dropped
+  // in favour of the JSON body (all current callers pass `body`).
+  const serialized = body !== undefined
+    ? JSON.stringify(body)
+    : typeof init?.body === "string" ? init.body : undefined;
   for (let attempt = 0; ; attempt++) {
-    const res = await fetch(url, {
+    let res: Response;
+    try {
+      res = await fetch(url, {
       ...init, cache: "no-store",
-      signal: AbortSignal.timeout(30000),
-      headers: { "content-type": "application/json", Cookie: cookie, ...((await workspaceOwnerId()) ? { "x-workspace-owner-id": String(await workspaceOwnerId()) } : {}), ...gatewayHeaders(init?.method || 'GET', decodeURIComponent(url.pathname) + url.search), ...(init?.headers || {}) },
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
-    if (res.ok) return res.json() as Promise<T>;
+      // Wave 58: 30s false-failed server reads against a cold
+      // backend (~40s wake); reads get 60s and one network retry
+      // below. Writes are never retried (may have run server-side).
+      signal: AbortSignal.timeout(60000),
+      // gatewayHeaders last: caller headers must never override the
+      // signature (fresh nonce/stamp per attempt, incl. 429 retries).
+      headers: { "content-type": "application/json", Cookie: cookie, ...((await workspaceOwnerId()) ? { "x-workspace-owner-id": String(await workspaceOwnerId()) } : {}), ...(init?.headers || {}), ...gatewayHeaders(method, decodeURIComponent(url.pathname) + url.search, "server-render", serialized ?? null) },
+      ...(serialized !== undefined ? { body: serialized } : { body: undefined }),
+      });
+    } catch (cause) {
+      if (method === "GET" && attempt === 0) { await sleep(800); continue; }
+      throw cause;
+    }
+    if (res.ok) return parseApiJson<T>(res);
     // Server-rendered pages fan out many reads (e.g. ~49 template
     // thumbnails); a 429 there should back off, not fail the page.
     if (res.status === 429 && method === "GET" && attempt < 2) {
       await sleep(attempt === 0 ? 600 : 1500);
       continue;
     }
-    throw new Error(friendlyApiError(res.status, await res.text()));
+    throw apiStatusError(res.status, friendlyApiError(res.status, await res.text()));
   }
 }
 

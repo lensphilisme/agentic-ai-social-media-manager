@@ -64,6 +64,10 @@ class Wave2CBase(unittest.TestCase):
         self.patches = [
             patch("backend.db.session.SessionLocal", self.sessions),
             patch("backend.api.routes.captions.SessionLocal", self.sessions),
+            # Wave 105: transcribe/burn-in now call recover_stale_burning
+            # in captions.service, which binds its own SessionLocal —
+            # patch every binding the captions code can reach.
+            patch("backend.captions.service.SessionLocal", self.sessions),
             patch("backend.api.routes.gateway.SessionLocal", self.sessions),
             patch("backend.publishing.SessionLocal", self.sessions),
         ]

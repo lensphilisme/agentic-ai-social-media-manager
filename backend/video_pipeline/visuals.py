@@ -597,14 +597,28 @@ def gateway_image_prompt(*, topic: str, sentence: str,
                 builder=lambda: block)
         except Exception:  # noqa: BLE001 - cache is optional, skill is not
             visual = block
+    # Wave 20 prompt-capture review: every prompt_block is written
+    # for VIDEO (animation, rhythm, audio, burned captions). Sent
+    # verbatim for a still, those instructions conflict with the
+    # no-text still request. The override below scopes the skill to
+    # look/character/framing for ONE frozen frame; the skill text
+    # itself stays complete (never truncated).
+    skill_part = (
+        "Follow this template skill for look, characters, framing "
+        "and colour \u2014 but this is ONE STILL FRAME: ignore its "
+        "animation, camera-movement, audio, narration and caption "
+        "instructions, and render no text of any kind:\n" + visual
+        if visual else
+        "No template skill applies to this scene; keep one consistent "
+        "style across the video.")
     return (
         "Generate one vertical 9:16 still image (no text, no captions, no "
         "words, no letters, no watermark) as the visual for this scene of "
         f"a short video about {topic or 'the topic'}. "
-        f"THIS BEAT: {sentence} "
+        f"THIS BEAT (draw the moment, never its words): {sentence} "
         "One clear focal subject in the upper-middle of the frame, calm "
         "darker lower third (captions are added separately). "
-        "Follow this template skill exactly:\n" + visual
+        + skill_part
     ).strip()
 
 def fetch_gateway_scene_image(db, *, user_id: int | None, prompt: str,
@@ -660,9 +674,12 @@ def fetch_gateway_scene_image(db, *, user_id: int | None, prompt: str,
                 return None
             out.write_bytes(got[0])
         elif media_url.startswith(("https://", "http://")):
-            req = urllib.request.Request(media_url, method="GET")
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                data = resp.read(25 * 1024 * 1024 + 1)
+            from backend.security.http import safe_get
+            resp = safe_get(media_url, max_bytes=25 * 1024 * 1024,
+                            timeout=120)
+            if resp.status_code >= 400:
+                return None
+            data = resp.content
             if len(data) > 25 * 1024 * 1024:
                 logger.warning("gateway image too large; falling back to "
                            "threejs/local-motion")
@@ -996,6 +1013,24 @@ def analyze_frame(image_path: str | Path) -> dict:
         and dominant >= CAPTION_ONLY_DOMINANT
         and significant <= CAPTION_ONLY_MAX_COLOURS
     )
+    # Wave 118: headline/border/pill-only frames can sit under the
+    # dominant-colour threshold (big glyphs, thick frame line) yet
+    # carry no visual. The shared interior-structure verdict from
+    # content_qa rejects them here too, so the publish gate and the
+    # content-QA gate agree. Majority-of-frames in
+    # analyze_video_visuals keeps one typographic lockup frame from
+    # failing a real video.
+    text_or_border_only = False
+    if not blank and not caption_only:
+        try:
+            from backend.content_qa import frame_visual_structure
+
+            text_or_border_only = bool(
+                frame_visual_structure(small)["text_or_border_only"])
+        except Exception:
+            text_or_border_only = False
+    if text_or_border_only:
+        caption_only = True
     return {
         "dominant_coverage": round(dominant, 4),
         "significant_colours": significant,
@@ -1003,6 +1038,7 @@ def analyze_frame(image_path: str | Path) -> dict:
         "std_luma": round(std, 1),
         "blank": bool(blank),
         "caption_only": caption_only,
+        "text_or_border_only": text_or_border_only,
         "has_visual": not (blank or caption_only),
     }
 

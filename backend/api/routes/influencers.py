@@ -13,9 +13,12 @@ accept image posts/stories; the caption is judge-scored).
 """
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import Field
 from backend.errors import safe_error_message
-from backend.validation import unwrap_query_default
+from backend.validation import StrictBaseModel, unwrap_query_default
 from sqlalchemy.orm import Session, selectinload
 
 from backend.api.schemas.influencer import (
@@ -136,6 +139,14 @@ def create_influencer(payload: InfluencerCreateRequest, request: Request, db: Se
     # (bank id or custom text, empty = no niche, global defaults).
     # A bank niche gets its pacing row seeded here so get_pacing /
     # CaptionStyle.for_niche return the bank's values for this agent.
+    # Wave 114: watermark logo must be the owner's own media key,
+    # never a server path / foreign tenant file (render-time file read).
+    from backend.security.media import validate_watermark_logo
+    try:
+        watermark_logo = validate_watermark_logo(
+            payload.watermark_logo, user_id=owner_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     niche = (payload.niche or "").strip()
     if niche:
         from backend.niches.bank import ensure_bank_pacing, get_niche
@@ -155,7 +166,7 @@ def create_influencer(payload: InfluencerCreateRequest, request: Request, db: Se
         watermark_enabled=bool(payload.watermark_enabled),
         watermark_text=(payload.watermark_text or "").strip(),
         watermark_position=(payload.watermark_position or "bottom-right").strip(),
-        watermark_logo=(payload.watermark_logo or "").strip(),
+        watermark_logo=watermark_logo,
         personality=payload.personality or "",
         tone=payload.tone or "",
         writing_style=payload.writing_style or "",
@@ -169,6 +180,96 @@ def create_influencer(payload: InfluencerCreateRequest, request: Request, db: Se
     db.commit()
     db.refresh(agent)
     return _to_response(agent, db)
+
+
+@router.post("/{agent_id}/clone", response_model=InfluencerResponse)
+def clone_influencer(agent_id: int, request: Request, db: Session = Depends(get_db)) -> InfluencerResponse:
+    """One-click clone (wave 13B): full config copy, starts paused."""
+    from backend.agent_clone import clone_agent
+
+    user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
+    source = _get_owned(agent_id, owner_id, db)
+    return _to_response(clone_agent(db, source), db)
+
+
+MAX_BULK_INFLUENCERS = 50
+
+
+class InfluencerBulkRequest(StrictBaseModel):
+    action: Literal["pause", "start"]
+    influencer_ids: list[int] = Field(min_length=1, max_length=MAX_BULK_INFLUENCERS)
+
+
+@router.post("/bulk")
+def bulk_influencers(payload: InfluencerBulkRequest, request: Request,
+                     db: Session = Depends(get_db)) -> dict:
+    """Wave 110: pause/start many owned influencers in one call.
+
+    Replaces the Wave 107 list's N PATCHes. Tenant-scoped exactly
+    like the single routes (foreign ids read as not found and are
+    never touched), deduped in caller order, per-item results.
+    Atomic-ish: every applicable status change lands in ONE commit
+    at the end — a commit failure rolls the whole batch back and
+    500s, so the client never sees a half-applied batch reported
+    as done. Items that cannot start (same gate as PATCH
+    status=active: usable Facebook Page, daily text limit,
+    configured provider) are reported per item and left unchanged;
+    they do not block the rest.
+    """
+    user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
+    ids = list(dict.fromkeys(int(i) for i in payload.influencer_ids))
+    target = "active" if payload.action == "start" else "paused"
+    results: list[dict] = []
+    changed: list[Agent] = []
+    for agent_id in ids:
+        # Wave 114: an id past int64 overflowed the DB driver and
+        # 422'd the WHOLE batch; per-item contract says not-found.
+        agent = db.get(Agent, agent_id) if agent_id <= 2**63 - 1 else None
+        if agent is None or agent.user_id != owner_id:
+            results.append({"id": agent_id, "ok": False,
+                            "error": "Influencer not found"})
+            continue
+        if payload.action == "start" and agent.status != "active":
+            from backend.models.user import User
+            from backend.page_selection import selected_pages
+
+            owner = db.get(User, agent.user_id)
+            usable = [pg for pg in selected_pages(db, agent)
+                      if pg.platform == "facebook" and not pg.credential_issue_at]
+            blocker = None
+            if not owner or owner.daily_text_limit <= 0 or not usable:
+                blocker = ("Complete Page connection and daily generation "
+                           "limits before starting")
+            else:
+                from backend.user_ai import provider_configured
+
+                if not provider_configured(db, agent.user_id):
+                    blocker = ("Configure a text generation provider before "
+                               "starting the agent (Account -> AI provider)")
+            if blocker:
+                results.append({"id": agent_id, "ok": False,
+                                "name": agent.name, "error": blocker})
+                continue
+        if agent.status != target:
+            agent.status = target
+            changed.append(agent)
+        results.append({"id": agent_id, "ok": True, "name": agent.name,
+                        "status": target})
+    if changed:
+        try:
+            db.commit()
+        except Exception as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=500,
+                detail="That bulk action could not be saved. Nothing was changed — try again.",
+            ) from exc
+    ok = sum(1 for r in results if r["ok"])
+    return {"ok": ok == len(results), "action": payload.action,
+            "succeeded": ok, "failed": len(results) - ok,
+            "results": results}
 
 
 @router.get("", response_model=list[InfluencerResponse])
@@ -283,6 +384,13 @@ def update_influencer(agent_id: int, payload: InfluencerUpdateRequest, request: 
             ensure_bank_pacing(db)
     if "status" in data and data["status"] not in {"active", "paused", "inactive"}:
         raise HTTPException(status_code=400, detail="status must be active, paused, or inactive")
+    if "watermark_logo" in data:
+        from backend.security.media import validate_watermark_logo
+        try:
+            data["watermark_logo"] = validate_watermark_logo(
+                data["watermark_logo"], user_id=owner_id, agent_id=agent_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if "watermark_position" in data and data["watermark_position"] not in {
         "bottom-right", "bottom-center", "bottom-left", "top-right", "top-left",
     }:
@@ -308,8 +416,44 @@ def delete_influencer(agent_id: int, request: Request, db: Session = Depends(get
         raise HTTPException(status_code=409, detail="Influencer has topics; remove them first or pause it")
     if db.query(OrchestratorRun).filter(OrchestratorRun.agent_id == agent_id).count():
         raise HTTPException(status_code=409, detail="Influencer has orchestrator runs; pause it instead of deleting")
+    # Wave 59: every other non-cascade FK to agents.id must be
+    # accounted for in this same transaction — drafts/logs/tasks/
+    # media/topic-sources previously made delete 500 with an FK
+    # IntegrityError on Postgres (and silently orphaned rows on
+    # SQLite, where FKs are off). History blocks like posts do;
+    # pure config (keyword actions, DM attempt dedupe rows) goes
+    # with the agent; nullable references are detached, matching
+    # their SET NULL intent even where SQLite would not enforce it.
+    from backend.models.agent_action_log import AgentActionLog
+    from backend.models.ai_video_job import AiVideoJob
+    from backend.models.caption_job import CaptionJob
+    from backend.models.content_series import ContentSeries
+    from backend.models.draft import Draft
+    from backend.models.engagement_task import EngagementTask
+    from backend.models.feature_stack import DmSendAttempt
+    from backend.models.keyword_action import KeywordAction
+    from backend.models.media_asset import MediaAsset
+    from backend.models.topic_source import TopicSource
+    from backend.models.wave4 import ContentIdea
+
+    for model, label in ((Draft, "drafts"), (AgentActionLog, "activity history"),
+                         (EngagementTask, "engagement tasks"),
+                         (MediaAsset, "media assets"),
+                         (TopicSource, "topic sources")):
+        if db.query(model).filter(model.agent_id == agent_id).count():
+            raise HTTPException(
+                status_code=409,
+                detail=f"Influencer has {label}; pause it instead of deleting")
     agent.pages = []
-    db.query(ChannelAsset).filter(ChannelAsset.agent_id == agent_id).delete()
+    db.query(ChannelAsset).filter(ChannelAsset.agent_id == agent_id).delete(
+        synchronize_session=False)
+    db.query(KeywordAction).filter(KeywordAction.agent_id == agent_id).delete(
+        synchronize_session=False)
+    db.query(DmSendAttempt).filter(DmSendAttempt.agent_id == agent_id).delete(
+        synchronize_session=False)
+    for model in (CaptionJob, AiVideoJob, ContentSeries, ContentIdea):
+        db.query(model).filter(model.agent_id == agent_id).update(
+            {model.agent_id: None}, synchronize_session=False)
     db.delete(agent)
     db.commit()
     return {"ok": True, "deleted": agent_id}

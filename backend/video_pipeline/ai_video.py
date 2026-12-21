@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import subprocess
 import time
 import urllib.error
@@ -64,6 +65,8 @@ import uuid
 from pathlib import Path
 
 from config.settings import settings
+
+logger = logging.getLogger(__name__)
 
 FAL_QUEUE_BASE = "https://queue.fal.run"
 FAL_T2V_ENDPOINT_DEFAULT = "fal-ai/wan-25-preview/text-to-video"
@@ -122,21 +125,32 @@ def estimate_cost_usd(seconds: float, resolution: str = "480p") -> float:
     return round(float(seconds) * FAL_RATES_USD_PER_SECOND[resolution], 4)
 
 
-def compose_generation_prompt(template, beat_text: str, *, max_chars: int = MAX_PROMPT_CHARS) -> str:
+def compose_generation_prompt(template, beat_text: str, *,
+                              max_chars: int | None = MAX_PROMPT_CHARS) -> str:
     """Compose the prompt sent to the video model for one clip.
 
-    The template's ``prompt_block`` is the full AI-video prompt; fal caps
-    prompts at 1500 chars, so only the visual part (everything before the
-    ``SCRIPT:`` section) is sent, plus this clip's beat text. The beat
-    text is never truncated away — the visual part is cut to make room
-    for it.
+    Skill-bypass fix (user correction, 2026-12-20): the 1500-char
+    truncation below is a *fal* API cap, but it was applied to every
+    provider — so the gateway/local paths received ~1,400 of the
+    What-If prompt_block's 5,323 chars (FRAMING/CAMERA/LOOK/COLOUR/
+    RHYTHM/SCALE TRICK/TEXT all dropped) and local-motion then
+    discarded even that. ``max_chars=None`` sends the FULL
+    prompt_block verbatim plus this clip's beat; only fal (the
+    provider with the cap) truncates, and it logs that it did.
     """
     block = (getattr(template, "prompt_block", "") or "").strip()
-    visual = block.split("\nSCRIPT:", 1)[0].strip()
     beat = (beat_text or "").strip()
     suffix = f"\nTHIS CLIP: {beat}" if beat else ""
+    if max_chars is None:
+        return block + suffix
+    visual = block.split("\nSCRIPT:", 1)[0].strip()
     prompt = visual + suffix
     if len(prompt) > max_chars:
+        logger.warning(
+            "compose_generation_prompt: truncating template skill "
+            "%s -> %s chars for the fal prompt cap; framing/camera/"
+            "rhythm/scale-trick sections are dropped for this provider",
+            len(block), max_chars)
         keep = max_chars - len(suffix) - 3
         visual = visual[:max(0, keep)].rstrip() + "..."
         prompt = visual + suffix
@@ -456,6 +470,17 @@ def _local_motion_clip(*, prompt: str, out_path: str | Path,
     )
 
     beat = (prompt or "").rsplit("THIS CLIP:", 1)[-1].strip() or (prompt or "")
+    # Skill-bypass fix: this used to render with template_key=None,
+    # discarding the template palette/motif along with the skill.
+    what_if = _is_what_if_prompt(prompt, beat)
+    template_key = "zack-d-style" if what_if else None
+    fallback_reason = None
+    if what_if:
+        fallback_reason = (
+            "gateway video/image and threejs code render did not supply "
+            "this What-If beat; local-motion is the LAST fallback")
+        logger.warning("ai_video local-motion LAST fallback for What-If "
+                       "beat %r (%s)", beat[:80], fallback_reason)
     import hashlib
 
     seed = int(hashlib.sha256(beat.encode()).hexdigest()[:8], 16)
@@ -463,7 +488,8 @@ def _local_motion_clip(*, prompt: str, out_path: str | Path,
     path.parent.mkdir(parents=True, exist_ok=True)
     still = path.with_suffix(".scene.png")
     try:
-        render_scene_art(topic=beat[:120], sentence=beat, template_key=None,
+        render_scene_art(topic=beat[:120], sentence=beat,
+                         template_key=template_key,
                          scene_index=seed % 4, out_path=still)
         render_motion_clip(still, path, duration_s=float(duration_s),
                            variant=seed % 3, ffmpeg=ffmpeg)
@@ -478,6 +504,7 @@ def _local_motion_clip(*, prompt: str, out_path: str | Path,
         "estimated_cost_usd": 0.0,
         "visual_layer": True,
         "visual_source": "local_motion_art",
+        "fallback_reason": fallback_reason,
     }
 
 
@@ -508,11 +535,279 @@ class LocalMotionProvider:
     ) -> dict:
         if not 1 <= float(duration_s) <= 15:
             raise ValueError("local-motion generates 1-15 seconds per clip")
+        beat = (prompt or "").rsplit("THIS CLIP:", 1)[-1].strip() or (prompt or "")
+        if _is_what_if_prompt(prompt, beat):
+            # Per-beat router: simple/geometric/studio -> Three.js
+            # code render (cheap); complicated/organic/photoreal ->
+            # gateway video with the full skill prompt. Local motion
+            # art only as the last fallback (logged in _local_motion_clip).
+            from backend.video_pipeline.threejs import (
+                build_scene_spec, route_beat)
+
+            spec = build_scene_spec(topic=beat[:120], beat=beat,
+                                    template_key="zack-d-style",
+                                    scene_index=0,
+                                    duration_s=min(5.0, float(duration_s)))
+            decision = route_beat(topic=beat[:120], beat=beat, spec=spec,
+                                  duration_s=duration_s)
+            if decision["route"] == "gateway":
+                clip = GatewayVideoProvider(ffmpeg=self.ffmpeg).generate_clip(
+                    prompt=prompt, out_path=out_path, duration_s=duration_s,
+                    image_data_uri=image_data_uri)
+                clip["route_decision"] = decision
+                return clip
+            clip = _threejs_clip(prompt=prompt, beat=beat, out_path=out_path,
+                                 duration_s=duration_s, ffmpeg=self.ffmpeg,
+                                 request_prefix="local-motion-threejs")
+            if clip is not None:
+                clip["route_decision"] = decision
+                return clip
         return _local_motion_clip(
             prompt=prompt, out_path=out_path, duration_s=duration_s,
             image_data_uri=image_data_uri, ffmpeg=self.ffmpeg,
             request_prefix="local-motion",
         )
+
+
+
+def _is_what_if_prompt(prompt: str, beat: str) -> bool:
+    """True when this clip is a What-If (zack-d-style) beat."""
+    text = (prompt or "").lower()
+    if "video template — what-if" in text or "zack-d" in text:
+        return True
+    low = (beat or "").strip().lower()
+    return low.startswith(("what if", "what would happen if",
+                           "what happens if"))
+
+
+def _threejs_clip(*, prompt: str, beat: str, out_path: str | Path,
+                  duration_s: float, ffmpeg: str,
+                  request_prefix: str) -> dict | None:
+    """One silent Three.js What-If clip, or None to fall back.
+
+    The 3D code renderer (``threejs/``) holds the skill's fixed core
+    — same man/woman, teal studio + one location, scale trick,
+    in-place transformation — that local motion art cannot. Any
+    failure returns None; the caller renders local motion art.
+    """
+    try:
+        from backend.video_pipeline.threejs import (
+            build_scene_spec, render_segments, threejs_enabled,
+        )
+        from backend.video_pipeline.visuals import CANVAS_H, CANVAS_W
+
+        if not threejs_enabled():
+            return None
+        path = Path(out_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        spec = build_scene_spec(
+            topic=beat[:120], beat=beat, template_key="zack-d-style",
+            scene_index=0, duration_s=min(5.0, max(2.5, float(duration_s))))
+        rendered = render_segments([spec], path.parent, canvas_w=CANVAS_W,
+                                   canvas_h=CANVAS_H, ffmpeg=ffmpeg)
+        result = rendered[0] if rendered else None
+        if not result:
+            return None
+        if Path(result["path"]) != path:
+            Path(result["path"]).replace(path)
+        return {
+            "path": str(path),
+            "video_url": None,
+            "request_id": f"{request_prefix}-{uuid.uuid4().hex[:8]}",
+            "kind": "text-to-video",
+            "seconds": float(spec["duration_s"]),
+            "estimated_cost_usd": 0.0,
+            "visual_layer": True,
+            "visual_source": "threejs_code_render",
+            "scene_spec": spec,
+            "cache_hit": bool(result.get("cache_hit")),
+        }
+    except Exception:  # noqa: BLE001 - caller falls back to local art
+        return None
+
+
+class ThreeJSProvider:
+    """Free 3D code-render engine for What-If beats — $0, no network.
+
+    Select with ``AI_VIDEO_PROVIDER=threejs``. Renders the zack-d
+    skill core with vendored Three.js in headless Chromium
+    (``threejs/``); if Chromium/WebGL is unavailable it falls back to
+    local motion art and says so in ``visual_source`` — never blank,
+    never claimed as AI footage.
+    """
+
+    name = "threejs"
+    t2v_endpoint = "threejs/what-if-3d"
+    i2v_endpoint = "threejs/what-if-3d"
+    resolution = "1080p"
+
+    def __init__(self, *, ffmpeg: str = "ffmpeg"):
+        self.ffmpeg = ffmpeg
+
+    def generate_clip(
+        self, *, prompt: str, out_path: str | Path,
+        duration_s: float = CLIP_SECONDS, image_data_uri: str | None = None,
+    ) -> dict:
+        if not 1 <= float(duration_s) <= 15:
+            raise ValueError("threejs generates 1-15 seconds per clip")
+        beat = (prompt or "").rsplit("THIS CLIP:", 1)[-1].strip() or (prompt or "")
+        clip = _threejs_clip(prompt=prompt, beat=beat, out_path=out_path,
+                             duration_s=duration_s, ffmpeg=self.ffmpeg,
+                             request_prefix="threejs")
+        if clip is not None:
+            return clip
+        return _local_motion_clip(
+            prompt=prompt, out_path=out_path, duration_s=duration_s,
+            image_data_uri=image_data_uri, ffmpeg=self.ffmpeg,
+            request_prefix="threejs-fallback",
+        )
+
+
+
+class GatewayVideoProvider:
+    """Muse gateway ``kind="video"`` engine — full skill per beat.
+
+    Skill-bypass fix (user correction, 2026-12-20): there was no
+    gateway-video provider at all, so a What-If beat could only go
+    to fal (skill truncated to its 1500-char cap) or local-motion
+    (skill discarded, ``template_key=None``) — the Sofia bypass.
+    This provider sends the template's FULL prompt_block plus the
+    beat and stamps ``template_key`` into the gateway params so
+    gateway skill-injection resolves the What-If skill, not a
+    generic video-family skill. Any gateway failure falls to the
+    Three.js code render, then local motion art as the LAST
+    fallback with a logged reason — never blank, never silent.
+
+    Select with ``AI_VIDEO_PROVIDER=gateway``. ``gateway_client``
+    is injectable for prompt-capture tests:
+    ``gateway_client(prompt, params, out_path) -> Path | None``.
+    """
+
+    name = "gateway"
+    t2v_endpoint = "muse-gateway/video"
+    i2v_endpoint = "muse-gateway/video"
+    resolution = "1080p"
+
+    def __init__(self, *, ffmpeg: str = "ffmpeg", user_id: int | None = None,
+                 gateway_client=None, timeout_s: float | None = None):
+        self.ffmpeg = ffmpeg
+        self.user_id = user_id
+        self.gateway_client = gateway_client
+        self.timeout_s = timeout_s
+
+    def _full_skill_prompt(self, prompt: str, beat: str) -> str:
+        if not _is_what_if_prompt(prompt, beat):
+            return prompt
+        from backend.video_pipeline.video_templates import get_video_template
+
+        block = get_video_template("zack-d-style").prompt_block
+        if block in (prompt or ""):
+            return prompt
+        return block + (f"\nTHIS CLIP: {beat}" if beat else "")
+
+    def _fetch_gateway_video(self, prompt: str, params: dict,
+                             out_path: Path) -> Path | None:
+        if self.gateway_client is not None:
+            got = self.gateway_client(prompt, params, out_path)
+            return Path(got) if got and Path(got).is_file() else None
+        from backend.db.session import SessionLocal
+        from backend.gateway import service as gateway
+
+        db = SessionLocal()
+        try:
+            row = gateway.enqueue(db, kind="video",
+                                  prompt={"prompt": prompt}, params=params,
+                                  user_id=self.user_id)
+            done = gateway.wait_for_result(db, request_id=row.id,
+                                           timeout_s=self.timeout_s)
+        finally:
+            db.close()
+        media_url = (getattr(done, "media_url", None) or "").strip()
+        if not media_url:
+            return None
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if media_url.startswith("/media-files/"):
+            from backend.media_engine.storage import get_media_storage
+
+            got = get_media_storage().get_bytes(
+                key=media_url[len("/media-files/"):])
+            if not got:
+                return None
+            out_path.write_bytes(got[0])
+        elif media_url.startswith(("https://", "http://")):
+            from backend.security.http import safe_get
+            resp = safe_get(media_url, max_bytes=64 * 1024 * 1024,
+                            timeout=180)
+            if resp.status_code >= 400:
+                return None
+            data = resp.content
+            if len(data) > 64 * 1024 * 1024:
+                return None
+            out_path.write_bytes(data)
+        else:
+            return None
+        return out_path if out_path.stat().st_size > 0 else None
+
+    def generate_clip(
+        self, *, prompt: str, out_path: str | Path,
+        duration_s: float = CLIP_SECONDS, image_data_uri: str | None = None,
+    ) -> dict:
+        if not 1 <= float(duration_s) <= 15:
+            raise ValueError("gateway generates 1-15 seconds per clip")
+        beat = (prompt or "").rsplit("THIS CLIP:", 1)[-1].strip() or (prompt or "")
+        what_if = _is_what_if_prompt(prompt, beat)
+        full_prompt = self._full_skill_prompt(prompt, beat)
+        params = {"aspect_ratio": ASPECT_RATIO,
+                  "purpose": "video_scene_visual",
+                  "duration_s": float(duration_s)}
+        if what_if:
+            params["template_key"] = "zack-d-style"
+        path = Path(out_path)
+        try:
+            got = self._fetch_gateway_video(full_prompt, params, path)
+        except Exception as exc:  # noqa: BLE001 - fall to threejs/local
+            logger.warning("gateway video unavailable (%s); trying "
+                           "threejs code render, then local-motion LAST "
+                           "fallback", exc)
+            got = None
+        if got is not None:
+            return {
+                "path": str(got), "video_url": None,
+                "request_id": f"gateway-{uuid.uuid4().hex[:8]}",
+                "kind": "text-to-video", "seconds": float(duration_s),
+                "estimated_cost_usd": 0.0, "visual_layer": True,
+                "visual_source": "muse_gateway_video",
+                "skill_prompt_chars": len(full_prompt),
+            }
+        logger.warning("gateway video supplied no clip for beat %r; "
+                       "trying threejs code render", beat[:80])
+        if what_if:
+            clip = _threejs_clip(prompt=full_prompt, beat=beat,
+                                 out_path=out_path, duration_s=duration_s,
+                                 ffmpeg=self.ffmpeg,
+                                 request_prefix="gateway-threejs")
+            if clip is not None:
+                return clip
+        return _local_motion_clip(
+            prompt=full_prompt, out_path=out_path, duration_s=duration_s,
+            image_data_uri=image_data_uri, ffmpeg=self.ffmpeg,
+            request_prefix="gateway-fallback")
+
+
+
+class AutoProvider(LocalMotionProvider):
+    """Router engine: per-beat Three.js vs gateway-video decision.
+
+    Select with ``AI_VIDEO_PROVIDER=auto``. What-If beats are routed
+    by complexity (``threejs/router.py``, decision logged with
+    reason + cost/token estimate); other beats use local motion art.
+    Local motion art is the last fallback, never a routed choice
+    for What-If.
+    """
+
+    name = "auto"
+    t2v_endpoint = "auto/router"
+    i2v_endpoint = "auto/router"
 
 
 # ---------------------------------------------------------------------------
@@ -527,6 +822,10 @@ _PROVIDER_FACTORIES: dict[str, object] = {
     "fal": FalProvider,
     "fake": FakeProvider,
     "local-motion": LocalMotionProvider,
+    "threejs": ThreeJSProvider,
+    "gateway": GatewayVideoProvider,
+    "muse-gateway": GatewayVideoProvider,
+    "auto": AutoProvider,
 }
 
 
@@ -677,7 +976,11 @@ def generate_chained_video(
     made: list[dict] = []
     prev_path: Path | None = None
     for i, clip in enumerate(clips):
-        prompt = compose_generation_prompt(template, clip["text"])
+        # Full prompt_block per beat for every provider except fal
+        # (whose API cap forces truncation, logged in compose).
+        prompt = compose_generation_prompt(
+            template, clip["text"],
+            max_chars=MAX_PROMPT_CHARS if provider_name == "fal" else None)
         clip_path = out_dir / f"gen-clip-{i + 1}.mp4"
         if i == 0 or prev_path is None:
             record = provider.generate_clip(prompt=prompt, out_path=clip_path)

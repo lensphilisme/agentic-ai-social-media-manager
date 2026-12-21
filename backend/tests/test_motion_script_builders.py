@@ -159,10 +159,12 @@ class PlannerTests(unittest.TestCase):
         spec = md.plan_autonomous_script(
             "neuronvisuals", beats, title="T")
         self.assertLessEqual(spec["duration"], 18.0)
-        # Lines are wrapped cascade entries now (frame QA 2026-12-17:
-        # no truncation); phrases stay <=6, stack <=10 lines.
-        self.assertLessEqual(len(spec["plan"]["keywords"]), 6)
-        self.assertLessEqual(len(spec["plan"]["lines"]), 10)
+        # Wave 57 beat cascade: every beat shown (slot shortened,
+        # beats never dropped), pages stay <=10 lines for the bubble.
+        self.assertEqual(spec["plan"]["beats_shown"], 10)
+        self.assertEqual(len(spec["plan"]["keywords"]), 10)
+        for page in spec["plan"]["pages"]:
+            self.assertLessEqual(len(page["lines"]), 10)
 
     def test_vox_beats_inside_spoken_window(self):
         spec = md.plan_autonomous_script(

@@ -244,6 +244,34 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
     schedule_basis: list[dict] = []
     render_failures = 0
     judge_held = 0
+    # Wave 83/85: owners whose daily generation quota is exhausted
+    # this tick, by kind. Their remaining slots defer WITHOUT
+    # consuming the tick's generation-slot cap -- previously every
+    # queued slot retried the doomed reserve, burned the shared cap,
+    # and starved other owners' agents for the whole tick (and every
+    # tick after). Wave 85 wires the motion/render path (script text
+    # quota, render image quota, gateway art, story/quote/carousel
+    # media renders) into the same deferral; before, render_slot
+    # swallowed the 429 into a plain render_failed outcome. Kind
+    # matters: text exhaustion defers every slot (all need text
+    # first), image exhaustion defers motion/render slots while the
+    # owner's text slots still proceed. Per-tick only -- the next
+    # tick after the account-local quota day resets retries normally.
+    quota_exhausted_users: dict[int, set[str]] = {}
+    quota_deferred_slots = 0
+
+    def _note_quota_exhaustion(user_id: int, exc: BaseException):
+        """Mark owner exhausted when ``exc`` is a daily-quota 429.
+
+        Returns the kind ("text"/"image") or None; provider-key
+        quota and concurrency-busy 429s return None (Wave 85).
+        """
+        from backend.security.quotas import daily_quota_exhausted_kind
+
+        kind = daily_quota_exhausted_kind(exc)
+        if kind:
+            quota_exhausted_users.setdefault(user_id, set()).add(kind)
+        return kind
     unsupported_motion_skipped = 0
     try:
         # Retain expired rows for audit and do not reuse their IDs. An old worker
@@ -271,7 +299,7 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
             agents_q = agents_q.filter(Agent.user_id == user_id)
         agents = agents_q.order_by(Agent.id).all()
         if not agents:
-            return {'created': 0, 'skipped_no_topics': 0, 'blocked_guardrails': 0, 'generation_errors': 0, 'generation_slots_used': 0, 'deferred_slots': 0, 'renders_used': 0, 'deferred_renders': 0, 'motion_video_created': 0, 'render_failures': 0, 'judge_held': 0, 'unsupported_motion_skipped': 0, 'schedule_basis': []}
+            return {'created': 0, 'skipped_no_topics': 0, 'blocked_guardrails': 0, 'generation_errors': 0, 'generation_slots_used': 0, 'deferred_slots': 0, 'quota_deferred_slots': 0, 'renders_used': 0, 'deferred_renders': 0, 'motion_video_created': 0, 'render_failures': 0, 'judge_held': 0, 'unsupported_motion_skipped': 0, 'schedule_basis': []}
         engine = ContentGenerationEngine()
         media_engine = MediaGenerationEngine()
         from backend.page_selection import selected_pages
@@ -392,6 +420,12 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
         ordered_work = fair_interleave(
             [entry[2] for entry in agent_work_groups])
         for work_index, (agent, page, slot, _pool_counts) in enumerate(ordered_work):
+            if "text" in quota_exhausted_users.get(agent.user_id, ()):
+                # Every slot needs text first: defer without burning
+                # the generation cap or claiming a topic/reservation.
+                deferred_slots += 1
+                quota_deferred_slots += 1
+                continue
             if (max_generation_slots is not None
                     and generation_slots_used >= max(0, int(max_generation_slots))) or (
                     deadline_monotonic is not None
@@ -414,6 +448,15 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                 slot_iso=slot.replace(second=0, microsecond=0).isoformat(),
                 pool_counts=_pool_counts,
             )
+            if mv_choice and "image" in quota_exhausted_users.get(
+                    agent.user_id, ()):
+                # Render quota exhausted: defer this motion/render
+                # slot (no cap burn, no reservation/topic claim);
+                # the owner's text slots above/below still proceed.
+                deferred_slots += 1
+                deferred_renders += 1
+                quota_deferred_slots += 1
+                continue
             if mv_choice and motion_video.render_deferred_reason(
                     renders_used=renders_used,
                     deadline_monotonic=deadline_monotonic,
@@ -486,6 +529,21 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                             judge_held += 1
                         else:
                             render_failures += 1
+                        if getattr(mv_outcome, "quota_kind", None) in (
+                                "text", "image"):
+                            # Wave 85: daily-quota refusal inside the
+                            # render (script/render/gateway-art) marks
+                            # the owner exhausted for this tick, same
+                            # as the generation path. No render ever
+                            # started, so the render cap is refunded --
+                            # another owner may still render this
+                            # tick. The reservation finalizes failed
+                            # with the quota/reset reason and the topic
+                            # is released (finally below).
+                            quota_exhausted_users.setdefault(
+                                agent.user_id, set()).add(
+                                    mv_outcome.quota_kind)
+                            renders_used = max(0, renders_used - 1)
                         failure_reason = (
                             mv_outcome.error
                             or "Motion/video generation did not complete"
@@ -557,7 +615,17 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                     try:
                         res = engine.generate(agent=agent, req=req)
                         out = res.output or {}
-                    except Exception:
+                    except Exception as gen_exc:
+                        # Daily-quota 429: defer this owner's other
+                        # slots this tick (see quota_exhausted_users).
+                        # The reservation below still finalizes as an
+                        # honest failure and the topic is released.
+                        # Wave 85: strict kind detection -- a provider
+                        # key's quota 429 no longer marks the owner.
+                        if _note_quota_exhaustion(agent.user_id, gen_exc):
+                            failure_reason = safe_error_message(
+                                gen_exc, failure_reason or
+                                "Content generation did not complete")
                         generation_errors += 1
                         # Unclaim topic so it can be retried later.
                         try:
@@ -600,7 +668,16 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                                 )
                             )
                             media_url = asset.url
-                        except Exception:
+                        except Exception as media_exc:
+                            # Wave 85: a daily image-quota refusal
+                            # marks the owner exhausted (motion/render
+                            # slots defer); reason stays honest.
+                            if _note_quota_exhaustion(
+                                    agent.user_id, media_exc):
+                                failure_reason = safe_error_message(
+                                    media_exc,
+                                    "Daily image generation quota "
+                                    "exhausted; it resets at midnight.")
                             media_url = None
 
                         # Store minimal content for audit logs; story publishing uses media_url.
@@ -625,7 +702,13 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                                 )
                             )
                             media_url = asset.url
-                        except Exception:
+                        except Exception as media_exc:
+                            if _note_quota_exhaustion(
+                                    agent.user_id, media_exc):
+                                failure_reason = safe_error_message(
+                                    media_exc,
+                                    "Daily image generation quota "
+                                    "exhausted; it resets at midnight.")
                             media_url = None
                     elif llm_type == "quote_image": 
                         caption = str(out.get("caption") or "").strip() 
@@ -644,7 +727,13 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                                 )
                             )
                             media_url = asset.url
-                        except Exception:
+                        except Exception as media_exc:
+                            if _note_quota_exhaustion(
+                                    agent.user_id, media_exc):
+                                failure_reason = safe_error_message(
+                                    media_exc,
+                                    "Daily image generation quota "
+                                    "exhausted; it resets at midnight.")
                             media_url = None
                     elif llm_type == "carousel_post": 
                         caption = str(out.get("caption") or "").strip() 
@@ -662,7 +751,13 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                                     raise ValueError("Carousel image was not stored")
                                 media_urls.append(asset.url)
                             media_url = media_urls[0]
-                        except Exception:
+                        except Exception as media_exc:
+                            if _note_quota_exhaustion(
+                                    agent.user_id, media_exc):
+                                failure_reason = safe_error_message(
+                                    media_exc,
+                                    "Daily image generation quota "
+                                    "exhausted; it resets at midnight.")
                             generation_errors += 1
                             from backend.topics.service import release_topics
                             release_topics(db=db, topic_ids=used_topic_ids_claimed, status="new")
@@ -835,7 +930,16 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
                 if mv_outcome is not None:
                     motion_video_created += 1
                 completed = True
-            except Exception:
+            except Exception as slot_exc:
+                # Safety net (Wave 85): a daily-quota 429 escaping
+                # any other slot stage still marks the owner
+                # exhausted for the tick, with the honest reason.
+                if _note_quota_exhaustion(agent.user_id, slot_exc) \
+                        and not failure_reason:
+                    failure_reason = safe_error_message(
+                        slot_exc,
+                        "Daily generation quota exhausted; "
+                        "it resets at midnight.")
                 generation_errors += 1
                 logger.exception("Generation failed for agent %s slot %s", agent.id, slot)
             finally:
@@ -857,6 +961,7 @@ def ensure_scheduled_queue(*, horizon_hours: int = 36, buffer_posts: int = 5, ag
             "generation_errors": generation_errors,
             "generation_slots_used": generation_slots_used,
             "deferred_slots": deferred_slots,
+            "quota_deferred_slots": quota_deferred_slots,
             "renders_used": renders_used,
             "deferred_renders": deferred_renders,
             "motion_video_created": motion_video_created,

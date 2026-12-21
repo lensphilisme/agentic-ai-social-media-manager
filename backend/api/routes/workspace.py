@@ -62,6 +62,7 @@ class CaptionABRequest(StrictBaseModel):
     caption: str = Field(default="", max_length=10000)
     topic: str | None = Field(default=None, max_length=300)
     agent_id: int | None = None
+    language: str | None = Field(default=None, max_length=16)
 
 
 @router.post("/caption-ab")
@@ -80,7 +81,8 @@ def caption_ab(payload: CaptionABRequest, request: Request,
     try:
         return compare_caption_variants(
             payload.caption, topic=payload.topic,
-            guardrails=dict(agent.guardrails or {}) if agent else {})
+            guardrails=dict(agent.guardrails or {}) if agent else {},
+            language=payload.language, agent=agent)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=safe_error_message(
             exc, "That caption could not be compared.")) from exc
@@ -313,6 +315,20 @@ class ImportRequest(StrictBaseModel):
     comments: list | None = None
     media: list | None = None
     manifest: dict | None = None
+    # Wave 68: keyword_actions/topic_sources were exported (wave 18)
+    # but missing here, so the Backup panel's spread-the-export import
+    # silently dropped them — the wave 9 bug, two sections later.
+    keyword_actions: list | None = None
+    topic_sources: list | None = None
+    # Wave 88: series/ideas/template prefs+styles/topics/media
+    # metadata sections — same silent-drop guard as above.
+    content_series: list | None = None
+    content_ideas: list | None = None
+    template_preferences: list | None = None
+    user_template_styles: list | None = None
+    topics: list | None = None
+    media_pool_items: list | None = None
+    media_assets: list | None = None
     restore_posts: bool = False
     duplicate_policy: str = Field(default="skip", max_length=16)
 
@@ -333,7 +349,9 @@ def import_data(payload: ImportRequest, request: Request,
         return features.import_workspace(
             db, effective_owner_user(db, request, user), body,
             duplicate_policy=duplicate_policy, restore_posts=restore_posts)
-    except ValueError as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
+        # A malformed import file is a 400 with a plain message, never
+        # a 500 (wave 68 fuzz: wrong-typed sections raised TypeError).
         db.rollback()
         raise HTTPException(status_code=400, detail=safe_error_message(
             exc, "That import file could not be read. Export a fresh backup and try again.")) from exc

@@ -20,10 +20,10 @@ router = APIRouter()
 
 
 class LongToShortsRequest(StrictBaseModel):
-    source_url: str | None = None
-    source_path: str | None = None
+    source_url: str | None = Field(default=None, max_length=2048)
+    source_path: str | None = Field(default=None, max_length=2048)
     own_or_licensed: bool = False
-    topic: str | None = None
+    topic: str | None = Field(default=None, max_length=2000)
     top_n: int = Field(default=3, ge=1, le=10)
 
 

@@ -18,7 +18,7 @@ from backend.analytics.queries import (
     best_performing_content_type,
     best_time_to_post,
     engagement_rate_per_post,
-    follower_growth_over_time,
+    follower_series_both,
     post_insights,
     template_performance,
     top_performing_posts,
@@ -53,11 +53,26 @@ def _parse_bound(value: str | None, *, timezone_name: str, end_of_day: bool) -> 
                                      time.min, tzinfo=zone)
             return local.astimezone(timezone.utc)
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=zone)
+            # Wave 59: a naive local time inside the spring-forward gap
+            # does not exist; replace(tzinfo=...) silently mapped it an
+            # hour later (02:30 NY -> 03:30 EDT), shifting the range.
+            # Reject it like any other bad date. Ambiguous fall-back
+            # times keep fold=0 (first occurrence), as before.
+            if parsed.astimezone(timezone.utc).astimezone(zone).replace(
+                    tzinfo=None) != parsed.replace(tzinfo=None):
+                raise HTTPException(
+                    400, "That local time does not exist on that date "
+                         "(daylight-saving gap); pick another time.")
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        # Wave 109: OverflowError is not a ValueError — date_to=
+        # 9999-12-31 (end-of-day adds a day), 0001-01-01 in a UTC+
+        # zone, and aware bounds whose UTC conversion leaves the
+        # representable range all escaped as 500s. Same clean 400
+        # as any other unusable date.
         raise HTTPException(400, "Dates must look like 2026-12-01.") from None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=zone)
-    return parsed.astimezone(timezone.utc)
 
 
 def _filters(request: Request, db: Session, *, agent_id, page_id, date_from, date_to):
@@ -93,12 +108,15 @@ def follower_growth(page_id: int, request: Request,
     if db.get(Page, page_id) is None:
         raise HTTPException(404, "Page not found")
     tz = user.timezone or "UTC"
-    return {"page_id": page_id, "timezone": tz,
-            "series": follower_growth_over_time(db=db, page_id=page_id, days=days,
-                                                user_id=owner_id, timezone_name=tz),
-            "followers_series": follower_growth_over_time(
-                db=db, page_id=page_id, days=days, user_id=owner_id,
-                followers=True, timezone_name=tz)}
+    # One scan for both series (was two identical scans), plus honest
+    # truncation metadata so a capped series is never shown as the
+    # full requested range (wave 24).
+    meta: dict = {}
+    series, followers_series = follower_series_both(
+        db=db, page_id=page_id, days=days, user_id=owner_id,
+        timezone_name=tz, meta=meta)
+    return {"page_id": page_id, "timezone": tz, "series": series,
+            "followers_series": followers_series, **meta}
 
 
 @router.get("/engagement-rate")
@@ -131,7 +149,9 @@ def best_content_type(request: Request, agent_id: int | None = None,
                       db: Session = Depends(get_db)) -> dict:
     _user, filters = _filters(request, db, agent_id=agent_id, page_id=page_id,
                                date_from=date_from, date_to=date_to)
-    return {"buckets": best_performing_content_type(db=db, days=days, **filters)}
+    meta: dict = {}
+    buckets = best_performing_content_type(db=db, days=days, meta=meta, **filters)
+    return {"buckets": buckets, **meta}
 
 
 @router.get("/posts/{post_id}/insights")
@@ -154,7 +174,9 @@ def template_performance_endpoint(request: Request, agent_id: int | None = None,
                                   db: Session = Depends(get_db)) -> dict:
     _user, filters = _filters(request, db, agent_id=agent_id, page_id=page_id,
                                date_from=date_from, date_to=date_to)
-    return {"templates": template_performance(db=db, limit=limit, **filters)}
+    meta: dict = {}
+    templates = template_performance(db=db, limit=limit, meta=meta, **filters)
+    return {"templates": templates, **meta}
 
 
 @router.get("/best-time")

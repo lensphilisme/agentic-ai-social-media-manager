@@ -51,7 +51,9 @@ def _time(value: str | None) -> datetime | None:
         if parsed.tzinfo is None:
             raise ValueError()
         return parsed.astimezone(timezone.utc)
-    except ValueError:
+    except (ValueError, OverflowError):
+        # Overflow: aware bound at the representable edge has no UTC
+        # form (wave 109) — same clean 422 as a malformed date.
         raise HTTPException(422, "Dates must use ISO 8601 with a UTC offset") from None
 
 
@@ -210,7 +212,8 @@ def _activity_sources(user_id: int):
 
 
 def _events(db: Session, sources: list, *, limit: int, offset: int, filters: EventFilters,
-            alert_user_id: int | None = None, unacknowledged_only: bool = False):
+            alert_user_id: int | None = None, unacknowledged_only: bool = False,
+            q: str = "", include_total: bool = False):
     events = union_all(*sources).subquery()
     query = select(events)
     if alert_user_id is not None:
@@ -230,26 +233,116 @@ def _events(db: Session, sources: list, *, limit: int, offset: int, filters: Eve
         query = query.where(events.c.created_at >= filters.start)
     if filters.end:
         query = query.where(events.c.created_at < filters.end)
+    # Wave 37 delivery-log search over what the card actually shows.
+    term = " ".join((q or "").split())[:120]
+    if term:
+        pattern = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        query = query.where(or_(
+            events.c.label.ilike(pattern, escape="\\"),
+            events.c.detail.ilike(pattern, escape="\\"),
+            events.c.status.ilike(pattern, escape="\\"),
+            events.c.kind.ilike(pattern, escape="\\"),
+            events.c.agent_name.ilike(pattern, escape="\\"),
+            events.c.page_name.ilike(pattern, escape="\\")))
+    total = None
+    if include_total:
+        # Opt-in: counting re-scans the union, so pollers that only
+        # need the page never pay for it.
+        total = db.execute(select(func.count()).select_from(query.subquery())).scalar_one()
     rows = db.execute(query.order_by(events.c.created_at.desc().nullslast(), events.c.id.desc()).offset(offset).limit(limit)).mappings()
-    return [dict(row) for row in rows]
+    items = [dict(row) for row in rows]
+    return (items, total) if include_total else items
+
+
+def _summary_payload(items: list[dict], total) -> dict:
+    """Wave 50 ``summary=true`` shape for activity/alerts.
+
+    The feed polls every 15s and most bytes were repetition: the same
+    agent/Page names and the same canned ``detail`` sentence on every
+    row, plus null keys. Summary rows keep id/kind/status/label/
+    created_at/target_id (and ``acknowledged`` only when true);
+    names move to feed-level ``agents``/``pages`` id->name maps (the
+    Wave 46 calendar precedent — a name is only present when its id
+    is, in every source above) and a ``detail`` repeated on 2+ rows
+    is interned once in ``details`` with ``detail_ref`` on the rows.
+    Unique details stay inline. The default shape is unchanged.
+    """
+    counts: dict[str, int] = {}
+    for item in items:
+        detail = item.get("detail")
+        if detail:
+            counts[detail] = counts.get(detail, 0) + 1
+    details = sorted(d for d, n in counts.items() if n >= 2)
+    detail_ref = {d: i for i, d in enumerate(details)}
+    agents: dict[str, str] = {}
+    pages: dict[str, str] = {}
+    rows = []
+    for item in items:
+        row = {}
+        for key, value in item.items():
+            if value is None or key in ("agent_id", "page_id",
+                                        "agent_name", "page_name"):
+                continue
+            if key == "acknowledged" and not value:
+                continue
+            if key == "detail" and value in detail_ref:
+                row["detail_ref"] = detail_ref[value]
+                continue
+            row[key] = value
+        # A name without its id (no current source does this) stays
+        # inline rather than being dropped.
+        if item.get("agent_id") is not None and item.get("agent_name"):
+            agents[str(item["agent_id"])] = item["agent_name"]
+            row["agent_id"] = item["agent_id"]
+        elif item.get("agent_name"):
+            row["agent_name"] = item["agent_name"]
+        if item.get("page_id") is not None and item.get("page_name"):
+            pages[str(item["page_id"])] = item["page_name"]
+            row["page_id"] = item["page_id"]
+        elif item.get("page_name"):
+            row["page_name"] = item["page_name"]
+        rows.append(row)
+    payload: dict = {"items": rows}
+    if total is not None:
+        payload["total"] = total
+    if agents:
+        payload["agents"] = agents
+    if pages:
+        payload["pages"] = pages
+    if details:
+        payload["details"] = details
+    return payload
 
 
 @router.get("/activity")
-def activity(request: Request, limit: int = 50, offset: int = 0, filters: EventFilters = Depends(), db: Session = Depends(get_db)) -> dict:
+def activity(request: Request, limit: int = 50, offset: int = 0, q: str = "",
+             include_total: bool = False, summary: bool = False,
+             filters: EventFilters = Depends(), db: Session = Depends(get_db)) -> dict:
     _pagination(limit, offset)
     user = require_user(request)
     owner_id = effective_owner_id(request, user.id)
-    return {"items": _events(db, _activity_sources(owner_id), limit=limit, offset=offset, filters=filters), "offset": offset, "limit": limit}
+    result = _events(db, _activity_sources(owner_id), limit=limit, offset=offset,
+                     filters=filters, q=q, include_total=include_total)
+    items, total = result if include_total else (result, None)
+    if summary:
+        return _summary_payload(items, total)
+    return {"items": items, "offset": offset, "limit": limit, "total": total}
 
 
 @router.get("/alerts")
 def alerts(request: Request, limit: int = 50, offset: int = 0, unacknowledged_only: bool = False,
+           q: str = "", include_total: bool = False, summary: bool = False,
            filters: EventFilters = Depends(), db: Session = Depends(get_db)) -> dict:
     _pagination(limit, offset)
     user = require_user(request)
     owner_id = effective_owner_id(request, user.id)
-    return {"items": _events(db, _alert_sources(owner_id), limit=limit, offset=offset, filters=filters, alert_user_id=owner_id,
-                             unacknowledged_only=unacknowledged_only), "offset": offset, "limit": limit}
+    result = _events(db, _alert_sources(owner_id), limit=limit, offset=offset, filters=filters,
+                     alert_user_id=owner_id, unacknowledged_only=unacknowledged_only,
+                     q=q, include_total=include_total)
+    items, total = result if include_total else (result, None)
+    if summary:
+        return _summary_payload(items, total)
+    return {"items": items, "offset": offset, "limit": limit, "total": total}
 
 
 @router.get("/filters")
@@ -299,7 +392,9 @@ def recommendations(request: Request, agent_id: int | None = None, page_id: int 
     query = select(Post.content_type, func.count(Post.id).label("sample_size"), func.avg(latest.c.engagement_rate).label("avg_engagement_rate")).select_from(Post).join(
         Agent, Agent.id == Post.agent_id).join(Page, Page.id == Post.page_id).join(latest, and_(latest.c.post_id == Post.id, latest.c.rank == 1)).where(
             Agent.user_id == owner_id, Page.user_id == owner_id, Post.post_status == "published", Post.published_time >= since,
-            latest.c.timestamp >= since, latest.c.impressions > 0, latest.c.engagement_rate >= 0)
+            latest.c.timestamp >= since, latest.c.impressions > 0, latest.c.engagement_rate >= 0,
+            # Wave 86: a legacy inf rate averaged to inf and ranked first.
+            latest.c.engagement_rate < float('inf'))
     if agent_id is not None:
         query = query.where(Post.agent_id == agent_id)
     if page_id is not None:
@@ -321,6 +416,13 @@ def _csv_cell(value, zone=timezone.utc):
         return value
     # Spreadsheet engines may ignore leading spaces/control characters when
     # interpreting formulas. Prefix the entire untrusted value, not only '='.
+    # Wave 24 export speed: NFKC-normalising every cell (incl. full post
+    # bodies) dominated export time. A leading ASCII letter/digit can
+    # never become a formula introducer under NFKC, so only values whose
+    # first non-space character is anything else take the slow path.
+    stripped = value.lstrip()
+    if stripped and stripped[0].isascii() and stripped[0].isalnum():
+        return value
     trimmed = normalize("NFKC", value).lstrip().lstrip("\x00\ufeff").lstrip()
     return "'" + value if trimmed.startswith(("=", "+", "-", "@")) or value.startswith(("\t", "\r", "\n")) else value
 
@@ -349,10 +451,25 @@ def export_csv(request: Request, agent_id: int | None = None, page_id: int | Non
     count = db.execute(select(func.count()).select_from(base.subquery())).scalar_one()
     if count > MAX_EXPORT_ROWS:
         raise HTTPException(413, "Export exceeds 10000 posts; narrow the agent or date range")
+    # Wave 24: apply the same filters directly instead of
+    # ``Post.id IN (base)``, which re-ran the whole scoped scan as a
+    # subquery on top of the count query.
     query = select(Post.id, Agent.name.label("agent"), Page.page_name.label("page"), Post.content_type, Post.post_status,
         Post.content, Post.approved, Post.scheduled_time, Post.published_time, Post.platform_post_id,
         latest.c.likes, latest.c.comments, latest.c.shares, latest.c.impressions, latest.c.engagement_rate).select_from(Post).join(
-            Agent, Agent.id == Post.agent_id).join(Page, Page.id == Post.page_id).outerjoin(latest, and_(latest.c.post_id == Post.id, latest.c.rank == 1)).where(Post.id.in_(base)).order_by(Post.id.asc())
+            Agent, Agent.id == Post.agent_id).join(Page, Page.id == Post.page_id).outerjoin(latest, and_(latest.c.post_id == Post.id, latest.c.rank == 1)).where(
+            Agent.user_id == owner_id, Page.user_id == owner_id)
+    if agent_id is not None:
+        query = query.where(Post.agent_id == agent_id)
+    if page_id is not None:
+        query = query.where(Post.page_id == page_id)
+    if statuses:
+        query = query.where(Post.post_status.in_(statuses))
+    if start:
+        query = query.where(event_time >= start)
+    if end:
+        query = query.where(event_time < end)
+    query = query.order_by(Post.id.asc())
     columns = ["post_id", "agent", "page", "content_type", "status", "content", "approved", "scheduled_time",
                "published_time", "platform_post_id", "likes", "comments", "shares", "impressions", "engagement_rate"]
     context = []
@@ -370,9 +487,14 @@ def export_csv(request: Request, agent_id: int | None = None, page_id: int | Non
     writer.writerow(columns)
     # Stream database rows into a bounded buffer, rather than materializing every
     # content body. The response is emitted only once all limits have passed.
-    for row in db.execute(query.execution_options(yield_per=1)):
-        writer.writerow([_csv_cell(value, report_zone) for value in (*row, *context)])
-        if output.tell() > MAX_EXPORT_BYTES:
+    # Wave 24 speed: yield_per=1 forced a DB round-trip per row, the
+    # constant metadata context was re-sanitised per row, and tell()
+    # ran per row. Batch fetches, sanitise context once, check size
+    # every 256 rows (final exact check below still applies).
+    context_cells = [_csv_cell(value, report_zone) for value in context]
+    for index, row in enumerate(db.execute(query.execution_options(yield_per=500))):
+        writer.writerow([_csv_cell(value, report_zone) for value in row] + context_cells)
+        if index % 256 == 255 and output.tell() > MAX_EXPORT_BYTES:
             raise HTTPException(413, "Export exceeds 16 MiB; narrow the agent or date range")
     body = output.getvalue().encode("utf-8-sig")
     if len(body) > MAX_EXPORT_BYTES:

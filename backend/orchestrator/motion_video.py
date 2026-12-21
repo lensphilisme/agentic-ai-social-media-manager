@@ -108,6 +108,13 @@ class RenderOutcome:
     script_text: str = ""
     judge: dict = field(default_factory=dict)
     error: str | None = None
+    # Wave 85: "text"/"image" when the attempt was refused by the
+    # owner's daily generation quota (script text quota, render
+    # image quota, gateway art). The scheduler marks that owner
+    # quota-exhausted for the tick from this structured signal --
+    # never by parsing the error string, and never for provider-key
+    # quota or concurrency-busy 429s.
+    quota_kind: str | None = None
 
 
 # Renderer contract: (agent, topic, family, template_key, db) ->
@@ -370,7 +377,7 @@ def _visual_qa_or_repair(result: dict, *, template_key: str, topic: str,
     repaired = render_template_clip(
         key=template_key, script=narration, topic=topic,
         narration_audio=audio_path, db=db,
-        user_id=getattr(agent, "user_id", None),
+        user_id=getattr(agent, "user_id", None), agent=agent,
     )
     repaired_path = str(repaired["video_path"])
     repaired_qa = assert_visual_layer(repaired_path)
@@ -456,8 +463,10 @@ def _render_motion_template(agent, topic: str, template_key: str, db) -> RenderO
         from backend.media_pools import pick_pool_items
 
         # Product: up to 3 screenshots (hero/closeup/feature).
-        # Footage: exactly the 2 comparison sides.
-        want = 3 if pool_kind == "product" else 2
+        # Footage: up to 6 clips = 3 comparison pairs sequenced
+        # across beats (Wave 57); 2 still suffice (one pair reused
+        # at advancing offsets).
+        want = 3 if pool_kind == "product" else 6
         try:
             pool_items = pick_pool_items(
                 db, user_id=agent.user_id, kind=pool_kind,
@@ -511,9 +520,12 @@ def _render_motion_template(agent, topic: str, template_key: str, db) -> RenderO
     # itself hard-fails only egregious cues (motion_design gate).
     from backend.video_pipeline.motion_design import motion_caption_cues
 
+    from backend.content_engine.language import resolve_expected_language
+
     judge = score_draft(
         narration,
         guardrails=dict(agent.guardrails or {}),
+        language=resolve_expected_language(None, agent),
         topic=topic,
         topic_noun=derive_topic_noun(topic),
         caption_cues=motion_caption_cues(script_lines),
@@ -665,10 +677,12 @@ def render_slot(
                 agent, family, template_key, outcome.video_path or "")
     except Exception as exc:
         from backend.errors import safe_error_message
+        from backend.security.quotas import daily_quota_exhausted_kind
 
         outcome = RenderOutcome(
             status="render_failed", family=family,
             template_key=template_key,
+            quota_kind=daily_quota_exhausted_kind(exc),
             error=safe_error_message(
                 exc,
                 f"{family} template {template_key} render failed. "
@@ -701,6 +715,7 @@ def render_slot(
                     "template_key": template_key,
                     "judge_score": outcome.judge.get("score"),
                     "error": outcome.error,
+                    "quota_kind": outcome.quota_kind,
                 },
             ))
             db.commit()

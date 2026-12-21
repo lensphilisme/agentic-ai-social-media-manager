@@ -5,6 +5,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any
 
 import anyio
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.content_engine.engine import ContentGenerationEngine
@@ -125,10 +126,91 @@ def sync_recent_page_posts(*, db: Session, agent: Agent, page: Page, limit: int 
     return created
 
 
+def _refresh_existing_comment(existing: Comment, *, message: str,
+                              like_count: int) -> bool:
+    """Wave 93 edit semantics for an already-stored comment.
+
+    Returns True when the row changed. An edit while still
+    actionable (pending/review) resets classification + draft —
+    they describe text that no longer exists — and returns the
+    row to pending for reclassification. Replied/skipped rows
+    only take the new text/like count, never a status reset.
+    """
+    dirty = False
+    if existing.like_count != like_count:
+        existing.like_count = like_count
+        dirty = True
+    if existing.content != message:
+        existing.content = message
+        dirty = True
+        if existing.reply_status in {"pending", "review"}:
+            existing.sentiment = None
+            existing.category = None
+            existing.sentiment_label = None
+            existing.classification_confidence = None
+            existing.suggested_reply = None
+            existing.reply_status = "pending"
+    return dirty
+
+
+def _store_new_comment(db: Session, *, post_id: int, comment_id: str,
+                       parent_id: str | None, author: str | None,
+                       message: str, like_count: int) -> bool:
+    """Insert one polled comment; True when this poll created it.
+
+    Wave 94: uq_comments_post_comment_id makes the insert itself
+    the arbiter between concurrent polls of the same post. The
+    loser gets IntegrityError inside a savepoint (so the rest of
+    its batch survives, and Postgres does not poison the outer
+    transaction) and treats it as a dedupe hit: refresh the
+    winner row with Wave 93 edit semantics instead of creating
+    a duplicate inbox row or failing the whole poll.
+    """
+    try:
+        with db.begin_nested():
+            db.add(Comment(
+                post_id=post_id,
+                comment_id=comment_id,
+                parent_comment_id=parent_id,
+                author=author,
+                content=message,
+                sentiment=None,
+                reply_status="pending",
+                like_count=like_count,
+            ))
+            db.flush()
+        return True
+    except IntegrityError:
+        existing = (db.query(Comment)
+                    .filter(Comment.post_id == post_id,
+                            Comment.comment_id == comment_id)
+                    .first())
+        if existing is None:
+            raise  # not the dedupe index; do not swallow
+        _refresh_existing_comment(existing, message=message,
+                                  like_count=like_count)
+        return False
+
+
 def fetch_and_store_comments(*, db: Session, post: Post, page: Page, max_comments: int = 50) -> int:
     """
     Fetch comments from the platform (facebook) for a given internal post.
-    Store only new comment ids.
+    Store only new comment ids (at most ``max_comments`` new per poll).
+
+    Wave 93 soak fixes: edited comments refresh their stored text (and
+    reset classification/draft while still actionable) instead of being
+    auto-replied/DM'd on stale wording; hidden or emptied comments are
+    parked skipped; our own comments are recognised by Page *and*
+    linked-Instagram id, in review as well as pending; IG-shaped
+    payloads (``text``/``username``) parse instead of dropping; nested
+    replies keep their parent link at any depth; and the new-comment
+    cap counts creations, not payload position, so 50 already-known
+    comments can no longer starve a new one forever.
+
+    Wave 94: identity is (post_id, comment_id), enforced by
+    uq_comments_post_comment_id; concurrent polls of the same post
+    dedupe at insert (loser refreshes the winner row), and lookups
+    are post-scoped so tenants sharing a Page stay separate.
     """
     if page.platform != "facebook":
         return 0
@@ -140,79 +222,88 @@ def fetch_and_store_comments(*, db: Session, post: Post, page: Page, max_comment
         return await client.get_post_comments(str(post.platform_post_id))
 
     raw = anyio.run(_run)
-    created = 0
     if not isinstance(raw, dict):
         return 0
 
-    def _flatten_comments(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _flatten_comments(items: list[dict[str, Any]],
+                          parent_id: str | None = None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for it in items:
             if not isinstance(it, dict):
                 continue
+            if parent_id and not (isinstance(it.get("parent"), dict)
+                                  and it["parent"].get("id")):
+                it = {**it, "parent": {"id": parent_id}}
             out.append(it)
             replies = it.get("comments")
             if isinstance(replies, dict):
-                for r in (replies.get("data") or []):
-                    if isinstance(r, dict):
-                        out.append(r)
+                out.extend(_flatten_comments(
+                    [r for r in (replies.get("data") or [])
+                     if isinstance(r, dict)],
+                    parent_id=str(it.get("id") or "") or None))
         return out
 
     flat = _flatten_comments([x for x in (raw.get("data") or []) if isinstance(x, dict)])
 
-    own_reply_ids = {str(r[0]) for r in db.query(Comment.platform_reply_id).filter(Comment.platform_reply_id.isnot(None)).all()}
+    # Wave 94: comment identity is (post_id, comment_id) — post
+    # scopes page/account/tenant. Own-reply and existing-row
+    # lookups are scoped to this post so another tenant who
+    # connected the same Page neither suppresses nor refreshes
+    # this tenant's rows (and vice versa).
+    own_reply_ids = {str(r[0]) for r in db.query(Comment.platform_reply_id).filter(Comment.post_id == post.id, Comment.platform_reply_id.isnot(None)).all()}
+    own_author_ids = {str(v) for v in (page.page_id, getattr(page, "instagram_id", None)) if v}
     seen_ids = set()
-    for c in flat[:max_comments]:
+    created = 0
+    dirty = False
+    for c in flat:
         comment_id = c.get("id")
-        message = c.get("message") or ""
-        if not comment_id or not message:
-            continue
-        author_id = str((c.get("from") or {}).get("id") or "") if isinstance(c.get("from"), dict) else ""
-        if str(comment_id) in seen_ids:
-            continue
-        if author_id == str(page.page_id) or str(comment_id) in own_reply_ids:
-            existing_own = db.query(Comment).filter(Comment.comment_id == str(comment_id)).first()
-            if existing_own and existing_own.reply_status in {"pending", "failed"}:
-                existing_own.reply_status = "skipped"
-                db.commit()
+        if not comment_id or str(comment_id) in seen_ids:
             continue
         seen_ids.add(str(comment_id))
+        # FB shape: message/from{name,id}; IG shape: text/username.
+        message = c.get("message") or c.get("text") or ""
+        if not isinstance(message, str):
+            message = str(message)
+        author_id = str((c.get("from") or {}).get("id") or "") if isinstance(c.get("from"), dict) else ""
+        existing = db.query(Comment).filter(Comment.post_id == post.id, Comment.comment_id == str(comment_id)).first()
+        gone = c.get("is_hidden") is True or not message.strip()
+        if author_id in own_author_ids or str(comment_id) in own_reply_ids or gone:
+            # Never reply to our own, hidden, or emptied/deleted-text
+            # comments; park any actionable row so it leaves the queue.
+            if existing and existing.reply_status in {"pending", "review", "failed"}:
+                existing.reply_status = "skipped"
+                dirty = True
+            continue
         like_count = 0
         try:
             like_count = int(c.get("like_count") or 0)
         except Exception:
             like_count = 0
-
-        existing = db.query(Comment).filter(Comment.comment_id == str(comment_id)).first()
         if existing:
-            # Update like_count opportunistically for engagement ranking.
-            if existing.like_count != like_count:
-                existing.like_count = like_count
-                db.commit()
+            if _refresh_existing_comment(existing, message=message,
+                                         like_count=like_count):
+                dirty = True
             continue
-
+        if created >= max_comments:
+            continue
         author = None
         if isinstance(c.get("from"), dict):
-            author = c["from"].get("name")
-
+            author = c["from"].get("name") or c["from"].get("username")
+        author = author or c.get("username")
         parent_id = None
         if isinstance(c.get("parent"), dict) and c["parent"].get("id"):
             parent_id = str(c["parent"]["id"])
+        # Savepointed insert: losing a concurrent-poll race is a
+        # dedupe hit (refresh the winner), not a failed poll, and
+        # does not count against the new-comment cap.
+        if _store_new_comment(db, post_id=post.id,
+                              comment_id=str(comment_id),
+                              parent_id=parent_id, author=author,
+                              message=message, like_count=like_count):
+            created += 1
+        dirty = True
 
-        db.add(
-            Comment(
-                post_id=post.id,
-                comment_id=str(comment_id),
-                parent_comment_id=parent_id,
-                author=author,
-                content=message,
-                sentiment=None,
-                reply_status="pending",
-                like_count=like_count,
-            )
-        )
-        created += 1
-
-    if created:
+    if dirty:
         db.commit()
     return created
 
@@ -423,7 +514,8 @@ def reply_to_pending_comments(*, db: Session, agent: Agent, page: Page, post: Po
             audit(db, agent_id=agent.id, action_type="auto_reply_blocked", comment=c, detail={
                 "reason": reason, "category": decision.category,
                 "confidence": round(decision.confidence, 3),
-                "judge_passed": bool((decision.judge or {}).get("passed", True)),
+                # None = judge never ran (blocked earlier) — Wave 93.
+                "judge_passed": (decision.judge or {}).get("passed"),
                 "judge_reasons": (decision.judge or {}).get("reasons", []),
             })
             db.commit()

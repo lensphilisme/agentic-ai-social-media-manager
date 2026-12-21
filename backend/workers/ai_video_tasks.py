@@ -45,12 +45,30 @@ def run_ai_video_job(job_id: int) -> dict:
 
     with SessionLocal() as db:
         job = None
+        claimed = False
         try:
             job = _load_job(db, job_id)
-            job.status = "running"
-            job.progress = 10
-            job.error = None
+            # CAS claim (wave 14): acks_late + reject_on_worker_lost
+            # can redeliver, and enqueue/resume both dispatch — a
+            # duplicate delivery used to re-render (double provider
+            # spend) and overwrite a done/failed row. Only the
+            # pending->running winner renders; everyone else skips.
+            from backend.models.ai_video_job import AiVideoJob
+
+            won = (db.query(AiVideoJob)
+                   .filter(AiVideoJob.id == job_id,
+                           AiVideoJob.status == "pending")
+                   .update({AiVideoJob.status: "running",
+                            AiVideoJob.progress: 10,
+                            AiVideoJob.error: None},
+                           synchronize_session=False))
             db.commit()
+            if not won:
+                db.expire(job)
+                return {"ok": True, "job_id": job_id, "status": job.status,
+                        "skipped": True}
+            claimed = True
+            db.expire(job)
             request = json.loads(job.request_json or "{}")
             agent = db.get(Agent, job.agent_id) if job.agent_id else None
             if agent is None:
@@ -109,7 +127,21 @@ def run_ai_video_job(job_id: int) -> dict:
                 _stop.set()
                 if _hb is not None:
                     _hb.join(timeout=2)
-            job.status = "done"
+            # Guarded completion: if stale-recovery already failed
+            # this row (and refunded quota) while we rendered, do
+            # not resurrect it to done.
+            from backend.models.ai_video_job import AiVideoJob as _Job
+
+            finished = (db.query(_Job)
+                        .filter(_Job.id == job_id, _Job.status == "running")
+                        .update({_Job.status: "done", _Job.progress: 100},
+                                synchronize_session=False))
+            if not finished:
+                db.rollback()
+                db.expire(job)
+                return {"ok": False, "job_id": job_id,
+                        "status": job.status, "skipped": True}
+            db.expire(job)
             job.progress = 100
             # Durable /media-files/ path when the render was stamped
             # onto a draft (Studio preview can play it, and it survives
@@ -128,11 +160,21 @@ def run_ai_video_job(job_id: int) -> dict:
                 "estimated_cost_usd": job.estimated_cost_usd,
             }
         except Exception as exc:  # noqa: BLE001 - failure is recorded on the row
-            if job is not None:
-                job.status = "failed"
-                job.error = safe_error_message(exc, "Video generation failed. Try again.")
+            error = safe_error_message(exc, "Video generation failed. Try again.")
+            if job is not None and claimed:
+                # Only the claim winner may fail the row, and only
+                # while it is still running (stale-recovery may
+                # already have finalized + refunded it).
+                from backend.models.ai_video_job import AiVideoJob as _Job
+
+                db.rollback()
+                db.query(_Job).filter(
+                    _Job.id == job_id, _Job.status == "running").update(
+                    {_Job.status: "failed", _Job.error: error},
+                    synchronize_session=False)
                 db.commit()
-            return {"ok": False, "job_id": job_id, "status": "failed", "error": job.error}
+            return {"ok": False, "job_id": job_id, "status": "failed",
+                    "error": error}
 
 
 @celery_app.task(name="ai_video.run", acks_late=True, reject_on_worker_lost=True, soft_time_limit=1800, time_limit=1860)

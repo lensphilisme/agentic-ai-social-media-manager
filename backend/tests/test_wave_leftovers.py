@@ -75,7 +75,10 @@ class LeftoversBase(unittest.TestCase):
             agent2.pages = [db.get(Page, 2)]
             db.add(agent2)
             db.add(AuthSession(token_hash=token_digest("one-token"), user_id=1,
-                               expires_at=NOW + timedelta(hours=1)))
+                               # Wave 25: import-time NOW + 1h — a whole-suite run
+                               # imports every module up front, so this session
+                               # would expire mid-suite once runtime passes 1h.
+                               expires_at=NOW + timedelta(days=2)))
             db.commit()
 
     def client(self):

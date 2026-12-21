@@ -56,7 +56,8 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   const client = isIpv4 || isIpv6 ? rawClient : "gateway";
   const targetUrl = new URL(target);
   const signedPath = decodeURIComponent(targetUrl.pathname) + targetUrl.search;
-  for (const [name, value] of Object.entries(gatewayHeaders(request.method, signedPath, client))) headers.set(name, value);
+  // Wave 22 HMAC v2 binds sha256(body): read the (bounded) body
+  // BEFORE signing, and sign the exact bytes forwarded below.
   let body: ArrayBuffer | undefined;
   if (!["GET", "HEAD"].includes(request.method)) {
     const length = Number(request.headers.get("content-length") || 0);
@@ -81,6 +82,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
     for (const chunk of chunks) { combined.set(chunk, offset); offset += chunk.byteLength; }
     body = combined.buffer;
   }
+  for (const [name, value] of Object.entries(gatewayHeaders(request.method, signedPath, client, body ?? null))) headers.set(name, value);
   let upstream: Response;
   try {
     upstream = await fetch(target, { method: request.method, headers, body, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(280000) });

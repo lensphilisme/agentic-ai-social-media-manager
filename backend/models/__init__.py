@@ -42,7 +42,7 @@ from backend.models.agent_action_log import AgentActionLog
 from backend.models.draft import Draft
 from backend.models.draft_variant import DraftVariant
 from backend.models.engagement_task import EngagementTask
-from backend.models.operations import Job, ReplyAttempt, SecurityEvent, AlertAcknowledgement, GenerationUsage, GenerationLease, WorkerPulse
+from backend.models.operations import Job, ReplyAttempt, SecurityEvent, AlertAcknowledgement, GenerationUsage, GenerationLease, GenerationReservation, WorkerPulse
 
 __all__ = [
     "ABTest",

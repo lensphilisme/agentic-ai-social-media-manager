@@ -4,13 +4,30 @@ import Link from "next/link";
 import { apiGetJson, apiPatchJson } from "@/lib/api";
 import { PageMultiSelect, type SelectablePage } from "@/components/PageMultiSelect";
 import {
-  TemplatePicker,
   deriveTemplateCompat,
   legacySelectionFromMix,
   useTemplateCatalog,
-} from "@/components/TemplatePicker";
+} from "@/lib/template-catalog";
+import dynamic from "next/dynamic";
+import { CardGridSkeleton } from "@/components/Skeleton";
+
+// Wave 21: picker UI loads when its wizard step/editor section opens.
+const TemplatePicker = dynamic(
+  () => import("@/components/TemplatePicker").then((m) => m.TemplatePicker),
+  { loading: () => <TemplatePickerLoading /> },
+);
+function TemplatePickerLoading() {
+  const [locale] = useLocale();
+  return <CardGridSkeleton label={td(locale, "loadingTemplates", "Loading templates…")} cards={4} />;
+}
+
 import type { ManagedAgent } from "@/lib/agent-types";
-import { EditorTabBar } from "@/components/InfluencerEditor";
+import { EditorTabBar } from "@/components/EditorTabBar";
+import { DraftBanner, SearchableSelect, useAutosaveDraft } from "@/components/FormKit";
+import { timeZoneOptions } from "@/lib/form-utils";
+import { useUrlState } from "@/lib/url-state";
+import { td } from "@/lib/i18n-deep";
+import { useLocale } from "@/components/useLocale";
 
 type TextKey = "name" | "description" | "personality" | "tone" | "writing_style" | "instructions" | "hashtags_strategy" | "engagement_style";
 type NumberKey = "posting_frequency" | "max_replies_per_hour" | "max_likes_per_hour" | "hashtags_per_post" | "pin_min_like_count" | "pin_top_n" | "story_delay_seconds" | "recent_headlines_days";
@@ -29,6 +46,7 @@ const TABS = [
 type TabId = (typeof TABS)[number]["id"];
 
 export function AgentEditor({ agent }: { agent: ManagedAgent }) {
+  const [locale] = useLocale();
   const [draft, setDraft] = useState(() => ({ ...agent, instagram_crosspost_enabled: agent.instagram_crosspost_enabled === true, content_mix: Object.keys(agent.content_mix).length ? agent.content_mix : { meme: 40, educational: 30, news: 20, community: 10, story: 0 } }));
   const [zone, setZone] = useState(String(agent.posting_schedule?.timezone || ""));
   const [scheduleType, setScheduleType] = useState(String(agent.posting_schedule?.type || "frequency"));
@@ -40,18 +58,50 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [activeTab, setActiveTab] = useState<TabId>("identity");
+  // Wave 60: ?tab= deep link + Back/Forward for editor sections.
+  const [activeTab, setActiveTab] = useUrlState<TabId>(
+    "tab", TABS.map((t) => t.id), "identity");
   const [allPages, setAllPages] = useState<SelectablePage[]>([]);
   const [pagesLoaded, setPagesLoaded] = useState(false);
   const [selectedPageIds, setSelectedPageIds] = useState<number[]>(
     agent.page_ids?.length ? agent.page_ids : [agent.page_id],
   );
-  const { families: templateFamilies, catalogError } = useTemplateCatalog();
+  const { families: templateFamilies, catalogError, retryCatalog } = useTemplateCatalog();
   const [preferredTemplates, setPreferredTemplates] = useState<string[]>(
     agent.preferred_templates?.length
       ? [...agent.preferred_templates]
       : legacySelectionFromMix(agent.quote_template_mix),
   );
+
+  // Wave 17 autosave: unsaved edits survive refresh/crash. Only a state
+  // that differs from the loaded agent is stored, so a pristine editor
+  // never leaves (or offers) a draft.
+  const autosaveFields = {
+    draft, zone, scheduleType, times, forbidden, domains, advanced,
+    selectedPageIds, preferredTemplates,
+  };
+  const [initialAutosave, setInitialAutosave] = useState(() => JSON.stringify(autosaveFields));
+  const autosaveValue = JSON.stringify(autosaveFields);
+  const { restored, savedAt, clearDraft, dismissRestored } = useAutosaveDraft(
+    `agentic:agent:${agent.id}:draft`,
+    autosaveValue === initialAutosave ? "" : autosaveValue,
+  );
+  const restoreAutosave = () => {
+    if (!restored) return;
+    try {
+      const d = JSON.parse(restored) as Partial<typeof autosaveFields>;
+      if (d.draft && typeof d.draft === "object") setDraft(d.draft);
+      if (typeof d.zone === "string") setZone(d.zone);
+      if (typeof d.scheduleType === "string") setScheduleType(d.scheduleType);
+      if (typeof d.times === "string") setTimes(d.times);
+      if (typeof d.forbidden === "string") setForbidden(d.forbidden);
+      if (typeof d.domains === "string") setDomains(d.domains);
+      if (typeof d.advanced === "string") setAdvanced(d.advanced);
+      if (Array.isArray(d.selectedPageIds) && d.selectedPageIds.length) setSelectedPageIds(d.selectedPageIds);
+      if (Array.isArray(d.preferredTemplates)) setPreferredTemplates(d.preferredTemplates);
+    } catch { /* corrupted draft: ignore */ }
+    dismissRestored();
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -113,13 +163,13 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
     setError("");
     setNotice("");
     try {
-      if (!draft.name.trim()) throw new Error("Agent name is required.");
-      if (selectedPageIds.length === 0) throw new Error("Select at least one Page for this agent to feed.");
+      if (!draft.name.trim()) throw new Error(td(locale, "agentNameRequired", "Agent name is required."));
+      if (selectedPageIds.length === 0) throw new Error(td(locale, "selectPageForAgent", "Select at least one Page for this agent to feed."));
       const timezone = zone.trim();
       if (timezone) new Intl.DateTimeFormat(undefined, { timeZone: timezone });
       const zoneOverride = timezone ? { timezone } : {};
       const total = Object.values(draft.content_mix).reduce((sum, x) => sum + Number(x), 0);
-      if (total <= 0) throw new Error("At least one content weight must be greater than zero.");
+      if (total <= 0) throw new Error(td(locale, "weightAboveZero", "At least one content weight must be greater than zero."));
       const customTimes = times.split(",").map((x) => x.trim()).filter(Boolean);
       if (scheduleType === "custom" && (!customTimes.length || customTimes.some((t) => !/^([01]\d|2[0-3]):[0-5]\d$/.test(t)))) throw new Error("Use comma-separated 24-hour times, such as 09:00, 17:30.");
       const extras = JSON.parse(advanced);
@@ -142,9 +192,11 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
         posting_schedule: scheduleType === "custom" ? { type: "custom", ...zoneOverride, times: customTimes } : { type: scheduleType === "auto" ? "auto" : "frequency", ...zoneOverride, posts_per_day: draft.posting_frequency },
         guardrails: { ...draft.guardrails, forbidden_words: forbidden.split(",").map((x) => x.trim()).filter(Boolean), allow_domains: domains.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean) },
       });
-      setNotice("Agent configuration saved. Start or pause it from Agents Manager.");
+      setInitialAutosave(autosaveValue);
+      clearDraft();
+      setNotice(td(locale, "agentSavedNotice", "Agent configuration saved. Start or pause it from Agents Manager."));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not save agent");
+      setError(e instanceof Error ? e.message : td(locale, "couldNotSaveAgent", "Could not save agent"));
     } finally {
       setBusy(false);
     }
@@ -163,7 +215,12 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
         void save();
       }}
     >
-      <p className="text-sm text-muted">Editing configuration does not start the agent. Pause an active agent before changing a live strategy.</p>
+      <p className="text-sm text-muted">{td(locale, "editorIntro", "Editing configuration does not start the agent. Pause an active agent before changing a live strategy.")}</p>
+      {restored ? (
+        <DraftBanner onRestore={restoreAutosave} onDiscard={clearDraft} />
+      ) : savedAt ? (
+        <p role="status" className="text-xs text-muted">{td(locale, "autosavedAt", "Unsaved edits autosaved on this device at {time}.", { time: savedAt.toLocaleTimeString(locale) })}</p>
+      ) : null}
       {error ? (
         <p role="alert" className="panel text-sm text-danger">
           {error}
@@ -174,21 +231,21 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
           {notice}
         </p>
       ) : null}
-      <EditorTabBar tabs={TABS} active={activeTab} onChange={(id) => setActiveTab(id as TabId)} label="Agent configuration" idPrefix="agent-config" />
+      <EditorTabBar tabs={TABS.map((tab) => ({ ...tab, label: tab.id === "identity" ? td(locale, "tabIdentity", "Identity & writing") : tab.id === "schedule" ? td(locale, "tabSchedule", "Posting schedule") : tab.id === "mix" ? td(locale, "tabMix", "Content mix") : tab.id === "templates" ? td(locale, "tabTemplates", "Templates") : tab.id === "review" ? td(locale, "tabReview", "Review & engagement") : tab.id === "hashtags" ? td(locale, "tabHashtags", "Hashtags & Stories") : td(locale, "tabAdvanced", "Advanced template weights") }))} active={activeTab} onChange={(id) => setActiveTab(id as TabId)} label={td(locale, "agentConfig", "Agent configuration")} idPrefix="agent-config" />
       <section id="agent-config-panel-identity" role="tabpanel" aria-labelledby="agent-config-tab-identity" className={`panel space-y-4 ${hidden("identity")}`}>
-        <h2 className="font-semibold">Identity &amp; writing</h2>
+        <h2 className="font-semibold">{td(locale, "tabIdentity", "Identity & writing")}</h2>
         <div className="grid gap-4 sm:grid-cols-2">
           {textFields([
-            ["name", "Agent name"],
-            ["description", "Description"],
-            ["personality", "Personality"],
-            ["tone", "Tone"],
-            ["writing_style", "Writing style", true],
-            ["instructions", "Writing instructions", true],
+            ["name", td(locale, "agentName", "Agent name")],
+            ["description", td(locale, "descriptionWord", "Description")],
+            ["personality", td(locale, "personalityWord", "Personality")],
+            ["tone", td(locale, "toneWord", "Tone")],
+            ["writing_style", td(locale, "writingStyle", "Writing style"), true],
+            ["instructions", td(locale, "writingInstructions", "Writing instructions"), true],
           ])}
         </div>
         <label className="block text-sm">
-          Caption language
+          {td(locale, "captionLanguage", "Caption language")}
           <select className="field mt-1 min-h-11" value={draft.caption_language || "en"}
             onChange={(e) => setDraft((d) => ({ ...d, caption_language: e.target.value }))}>
             <option value="en">English</option>
@@ -197,43 +254,42 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
             <option value="fr">Français (French)</option>
             <option value="pt">Português (Portuguese)</option>
           </select>
-          <span className="mt-1 block text-xs text-muted">Generated captions, posts and replies are written in this language, and burned-in video captions are transcribed in it. A Page can override it on the Pages screen.</span>
+          <span className="mt-1 block text-xs text-muted">{td(locale, "captionLanguageHelp", "Generated captions, posts and replies are written in this language, and burned-in video captions are transcribed in it. A Page can override it on the Pages screen.")}</span>
         </label>
         <div>
-          <h3 className="text-sm font-medium">Pages this agent feeds</h3>
-          <p className="mb-2 text-xs text-muted">
-            Pick every Page this agent should post to. The first selected is the primary page.
-          </p>
+          <h3 className="text-sm font-medium">{td(locale, "pagesAgentFeeds", "Pages this agent feeds")}</h3>
+          <p className="mb-2 text-xs text-muted">{td(locale, "pagesAgentFeedsHelp", "Pick every Page this agent should post to. The first selected is the primary page.")}</p>
           {!pagesLoaded ? (
-            <p className="rounded-xl border border-stroke bg-inset px-3 py-3 text-sm text-muted">Loading pages…</p>
+            <p className="rounded-xl border border-stroke bg-inset px-3 py-3 text-sm text-muted">{td(locale, "loadingPages", "Loading pages…")}</p>
           ) : allPages.length ? (
             <PageMultiSelect pages={allPages} selected={selectedPageIds} onChange={setSelectedPageIds} />
           ) : (
             <p className="text-sm text-muted">
-              No Facebook Page is connected yet. <Link href="/pages/connect" className="underline">Connect a Page</Link>
+              {td(locale, "noPageConnected", "No Facebook Page is connected yet.")} <Link href="/pages/connect" className="underline">{td(locale, "connectAPage", "Connect a Page")}</Link>
             </p>
           )}
         </div>
       </section>
       <section id="agent-config-panel-schedule" role="tabpanel" aria-labelledby="agent-config-tab-schedule" className={`panel space-y-4 ${hidden("schedule")}`}>
-        <h2 className="font-semibold">Posting schedule</h2>
+        <h2 className="font-semibold">{td(locale, "tabSchedule", "Posting schedule")}</h2>
         <div className="grid gap-4 sm:grid-cols-2">
-          {numberFields([["posting_frequency", "Posts per day", 1, 48]])}
+          {numberFields([["posting_frequency", td(locale, "postsPerDay", "Posts per day"), 1, 48]])}
+          <SearchableSelect label={td(locale, "timezoneWord", "Timezone")} value={zone}
+            allowEmptyLabel={td(locale, "useAccountTimezone", "Use account timezone")}
+            placeholder={td(locale, "searchTimezonesPh", "Type to search timezones…")}
+            options={timeZoneOptions()}
+            onChange={setZone} />
           <label className="block text-sm">
-            Timezone
-            <input className="field mt-1" value={zone} onChange={(e) => setZone(e.target.value)} placeholder="Use account timezone" />
-          </label>
-          <label className="block text-sm">
-            Schedule type
+            {td(locale, "scheduleType", "Schedule type")}
             <select className="field mt-1" value={scheduleType} onChange={(e) => setScheduleType(e.target.value)}>
-              <option value="frequency">Spread across the day (default times)</option>
-              <option value="auto">Auto — best time from this Page&apos;s own results</option>
-              <option value="custom">Specific local times</option>
+              <option value="frequency">{td(locale, "scheduleSpread", "Spread across the day (default times)")}</option>
+              <option value="auto">{td(locale, "scheduleAuto", "Auto — best time from this Page's own results")}</option>
+              <option value="custom">{td(locale, "scheduleCustom", "Specific local times")}</option>
             </select>
           </label>
           {scheduleType === "custom" ? (
             <label className="block text-sm">
-              Local publishing times
+              {td(locale, "localPublishingTimes", "Local publishing times")}
               <input className="field mt-1" value={times} onChange={(e) => setTimes(e.target.value)} placeholder="09:00, 17:30" />
             </label>
           ) : null}
@@ -247,11 +303,11 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
                 : `Basis: default times for now. ${bestTime.reason || "Not enough measured posts yet to prove a best time, so no best time is claimed."} Auto switches to your proven best hours once enough posts are measured.`}
           </p>
         ) : null}
-        <p className="text-xs text-muted">Leave the timezone blank to follow your account timezone. Recurring schedules account for daylight-saving changes.</p>
+        <p className="text-xs text-muted">{td(locale, "timezoneHelp", "Leave the timezone blank to follow your account timezone. Recurring schedules account for daylight-saving changes.")}</p>
       </section>
       <section id="agent-config-panel-mix" role="tabpanel" aria-labelledby="agent-config-tab-mix" className={`panel space-y-4 ${hidden("mix")}`}>
-        <h2 className="font-semibold">Content mix</h2>
-        <p className="text-sm text-muted">Relative weights control the format mix. They do not need to total 100.</p>
+        <h2 className="font-semibold">{td(locale, "tabMix", "Content mix")}</h2>
+        <p className="text-sm text-muted">{td(locale, "mixHelp", "Relative weights control the format mix. They do not need to total 100.")}</p>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
           {Object.entries(draft.content_mix).map(([key, value]) => (
             <label key={key} className="text-sm capitalize">
@@ -269,71 +325,71 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
         </div>
       </section>
       <section id="agent-config-panel-review" role="tabpanel" aria-labelledby="agent-config-tab-review" className={`panel space-y-4 ${hidden("review")}`}>
-        <h2 className="font-semibold">Review &amp; engagement</h2>
+        <h2 className="font-semibold">{td(locale, "tabReview", "Review & engagement")}</h2>
         <label className="flex min-h-11 items-center gap-3 text-sm">
           <input
             type="checkbox"
             checked={Boolean(draft.guardrails.preview_mode)}
             onChange={(e) => setDraft((d) => ({ ...d, guardrails: { ...d.guardrails, preview_mode: e.target.checked } }))}
           />
-          Require approval before publishing
+          {td(locale, "requireApproval", "Require approval before publishing")}
         </label>
-        {!draft.guardrails.preview_mode ? <p className="text-sm text-warning">Automatic publishing is enabled. The agent can publish generated content after it starts.</p> : null}
+        {!draft.guardrails.preview_mode ? <p className="text-sm text-warning">{td(locale, "autoPublishWarning", "Automatic publishing is enabled. The agent can publish generated content after it starts.")}</p> : null}
         <div className="grid gap-3 sm:grid-cols-2">
           {toggles([
-            ["auto_reply_enabled", "Automatically reply to comments"],
-            ["autolike_enabled", "Automatically like relevant comments"],
-            ["like_comments_enabled", "Allow comment likes"],
-            ["pin_enabled", "Automatically pin top comments"],
-            ["dm_automation_enabled", "Comment-to-DM keyword automation (needs Meta messaging permission — see Growth)"],
+            ["auto_reply_enabled", td(locale, "toggleAutoReply", "Automatically reply to comments")],
+            ["autolike_enabled", td(locale, "toggleAutolike", "Automatically like relevant comments")],
+            ["like_comments_enabled", td(locale, "toggleAllowLikes", "Allow comment likes")],
+            ["pin_enabled", td(locale, "togglePin", "Automatically pin top comments")],
+            ["dm_automation_enabled", td(locale, "toggleDm", "Comment-to-DM keyword automation (needs Meta messaging permission — see Growth)")],
           ])}
           {numberFields([
-            ["max_replies_per_hour", "Maximum replies per hour", 0, 300],
-            ["max_likes_per_hour", "Maximum likes per hour", 0, 1000],
-            ["pin_min_like_count", "Minimum likes before pinning", 0, 1000000],
+            ["max_replies_per_hour", td(locale, "maxRepliesHour", "Maximum replies per hour"), 0, 300],
+            ["max_likes_per_hour", td(locale, "maxLikesHour", "Maximum likes per hour"), 0, 1000],
+            ["pin_min_like_count", td(locale, "pinMinLikes", "Minimum likes before pinning"), 0, 1000000],
           ])}
-          {textFields([["engagement_style", "Reply and engagement style", true]])}
+          {textFields([["engagement_style", td(locale, "replyStyle", "Reply and engagement style"), true]])}
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="text-sm">
-            Forbidden words (comma-separated)
+            {td(locale, "forbiddenWords", "Forbidden words (comma-separated)")}
             <textarea className="field mt-1" rows={3} value={forbidden} onChange={(e) => setForbidden(e.target.value)} />
           </label>
           <label className="text-sm">
-            Allowed link domains (comma-separated)
+            {td(locale, "allowedDomains", "Allowed link domains (comma-separated)")}
             <textarea className="field mt-1" rows={3} value={domains} onChange={(e) => setDomains(e.target.value)} />
           </label>
         </div>
       </section>
       <section id="agent-config-panel-hashtags" role="tabpanel" aria-labelledby="agent-config-tab-hashtags" className={`panel space-y-4 ${hidden("hashtags")}`}>
-        <h2 className="font-semibold">Hashtags &amp; Stories</h2>
+        <h2 className="font-semibold">{td(locale, "tabHashtags", "Hashtags & Stories")}</h2>
         <div className="grid gap-4 sm:grid-cols-2">
-          {textFields([["hashtags_strategy", "Hashtag strategy"]])}
+          {textFields([["hashtags_strategy", td(locale, "hashtagStrategy", "Hashtag strategy")]])}
           {numberFields([
-            ["hashtags_per_post", "Hashtags per post", 0, 30],
-            ["recent_headlines_days", "Avoid repeated headlines for days", 1, 30],
+            ["hashtags_per_post", td(locale, "hashtagsPerPost", "Hashtags per post"), 0, 30],
+            ["recent_headlines_days", td(locale, "avoidHeadlinesDays", "Avoid repeated headlines for days"), 1, 30],
           ])}
           <label className="text-sm">
-            Permanent hashtags
+            {td(locale, "permanentHashtags", "Permanent hashtags")}
             <input className="field mt-1" value={draft.permanent_hashtags.join(" ")} onChange={(e) => setDraft((d) => ({ ...d, permanent_hashtags: e.target.value.split(/[\s,]+/).filter(Boolean) }))} />
           </label>
           <label className="text-sm">
-            Hashtag bank
+            {td(locale, "hashtagBank", "Hashtag bank")}
             <textarea className="field mt-1" rows={3} value={draft.hashtag_bank.join("\n")} onChange={(e) => setDraft((d) => ({ ...d, hashtag_bank: e.target.value.split(/\r?\n/).filter(Boolean) }))} />
           </label>
           {toggles([
-            ["story_enabled", "Enable Stories"],
-            ["story_share_all_posts", "Share every feed post to Stories"],
-            ["instagram_crosspost_enabled", "Cross-post to linked Instagram"],
+            ["story_enabled", td(locale, "toggleStories", "Enable Stories")],
+            ["story_share_all_posts", td(locale, "toggleStoryShare", "Share every feed post to Stories")],
+            ["instagram_crosspost_enabled", td(locale, "toggleIgCrosspost", "Cross-post to linked Instagram")],
           ])}
           <p className="text-xs text-muted sm:col-span-2">
             {agent.instagram_crosspost_enabled == null
               ? "Instagram cross-posting was never chosen for this existing agent, so it is off until you turn it on and save. New agents start with it on."
               : "When on, each feed post also publishes to the Instagram account linked to its Page. Instagram captions are capped at 2,200 characters."}
           </p>
-          {numberFields([["story_delay_seconds", "Story delay after feed post (seconds)", 0, 300]])}
+          {numberFields([["story_delay_seconds", td(locale, "storyDelay", "Story delay after feed post (seconds)"), 0, 300]])}
           <label className="text-sm">
-            Story appearance
+            {td(locale, "storyAppearance", "Story appearance")}
             <select className="field mt-1 min-h-11" value={draft.story_template || "twitter_dark"} onChange={(e) => setDraft((d) => ({ ...d, story_template: e.target.value }))}>
               {(templateFamilies.find((f) => f.id === "story")?.templates ?? [
                 { id: "twitter_dark", name: "Dark card" },
@@ -347,35 +403,33 @@ export function AgentEditor({ agent }: { agent: ManagedAgent }) {
         </div>
       </section>
       <section id="agent-config-panel-templates" role="tabpanel" aria-labelledby="agent-config-tab-templates" className={`panel space-y-4 ${hidden("templates")}`}>
-        <h2 className="font-semibold">Templates</h2>
-        <p className="text-sm text-muted">
-          Pick the templates this agent may use — quote/image, carousel, video, motion and story.
-          Leave a family empty for its defaults.
-        </p>
+        <h2 className="font-semibold">{td(locale, "tabTemplates", "Templates")}</h2>
+        <p className="text-sm text-muted">{td(locale, "templatesHelp", "Pick the templates this agent may use — quote/image, carousel, video, motion and story. Leave a family empty for its defaults.")}</p>
         <TemplatePicker
           families={templateFamilies}
           catalogError={catalogError}
+          retryCatalog={retryCatalog}
           selected={preferredTemplates}
           onChange={setPreferredTemplates}
         />
       </section>
       <section id="agent-config-panel-advanced" role="tabpanel" aria-labelledby="agent-config-tab-advanced" className={`panel space-y-4 ${hidden("advanced")}`}>
-        <h2 className="font-semibold">Advanced template weights</h2>
-        <p className="text-sm text-muted">Existing template choices are preserved. Edit these weights only when you need precise template selection.</p>
+        <h2 className="font-semibold">{td(locale, "tabAdvanced", "Advanced template weights")}</h2>
+        <p className="text-sm text-muted">{td(locale, "advancedHelp", "Existing template choices are preserved. Edit these weights only when you need precise template selection.")}</p>
         <label className="block text-sm">
-          Template configuration
+          {td(locale, "templateConfig", "Template configuration")}
           <textarea className="field mt-1 font-mono text-xs" rows={10} value={advanced} onChange={(e) => setAdvanced(e.target.value)} />
         </label>
       </section>
       <div className="sticky bottom-[calc(var(--mobile-nav-h)+env(safe-area-inset-bottom,0px)+0.5rem)] z-10 flex gap-2 rounded-xl border border-stroke bg-bar p-2 backdrop-blur md:bottom-3 md:flex-wrap md:gap-3 md:p-3">
         <button className="action action-primary flex-1 px-2 md:flex-none md:px-4" disabled={busy}>
-          {busy ? "Saving…" : "Save configuration"}
+          {busy ? td(locale, "saving", "Saving…") : td(locale, "saveConfiguration", "Save configuration")}
         </button>
         <Link className="action flex-1 px-2 md:flex-none md:px-4" href="/agents">
-          Back to agents
+          {td(locale, "backToAgents", "Back to agents")}
         </Link>
         <Link className="action hidden px-2 min-[560px]:inline-flex md:px-4" href="/account">
-          Account limits &amp; security
+          {td(locale, "accountLimitsSecurity", "Account limits & security")}
         </Link>
       </div>
     </form>

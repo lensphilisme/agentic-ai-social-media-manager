@@ -144,7 +144,7 @@ class EditorActsOnOwnerTests(WorkspaceBase):
     def test_manual_upload_key_under_owner(self):
         from backend.api.routes import manual as manual_routes
 
-        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+        png = b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x02\x00\x00\x00\x02\x08\x02\x00\x00\x00\xfd\xd4\x9as\x00\x00\x00\x16IDATx\x9cc\xfc\xcf\xc0\xc0\xc0\xc0\xc0\xc4\xc0\xc0\xc0\xc0\xc0\x00\x00\r\x1d\x01\x03j\xc2\x9b\xe9\x00\x00\x00\x00IEND\xaeB`\x82'  # real 2x2 PNG (wave 19 decode check)
         upload = UploadFile(filename="pic.png", file=io.BytesIO(png))
         storage = MagicMock()
         storage.put_bytes.return_value = "/media-files/x"

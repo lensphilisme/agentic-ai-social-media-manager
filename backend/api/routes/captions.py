@@ -10,23 +10,27 @@ from pydantic import Field
 from backend.validation import StrictBaseModel
 
 from backend.captions.ass_templates import list_templates
-from backend.captions.models import CaptionStyle
-from backend.captions.service import MAX_DOWNLOAD_BYTES, start_transcription
+from backend.captions.models import CaptionStyle, Transcript
+from backend.captions.service import (
+    ACTIVE_CAPTION_STATUSES, MAX_DOWNLOAD_BYTES, insert_transcription,
+    prepare_transcription, recover_stale_burning)
 from backend.db.session import SessionLocal
 from backend.models.caption_job import CaptionJob
 from backend.security.auth import require_admin, require_user
 from backend.security.roles import effective_owner_id
-from backend.security.quotas import check_generation_concurrency, reserve_generation
+from backend.security.quotas import (
+    check_generation_concurrency, quota_snapshot, reserve_generation,
+    reserve_generation_slot)
 from backend.workers.caption_tasks import burn_in_task, transcribe_task
 
 router = APIRouter()
 
 
 class TranscribeRequest(StrictBaseModel):
-    source_path: str | None = None
-    media_url: str | None = None
+    source_path: str | None = Field(default=None, max_length=2048)
+    media_url: str | None = Field(default=None, max_length=2048)
     agent_id: int | None = None
-    model: str | None = None
+    model: str | None = Field(default=None, max_length=64)
 
 
 class BurnInRequest(StrictBaseModel):
@@ -59,6 +63,11 @@ def _job_payload(job: CaptionJob) -> dict:
         "source_path": job.source_path,
         "source_kind": job.source_kind,
         "status": job.status,
+        # Wave 77 additive honesty flags: old clients ignore them, new
+        # ones need not hard-code the active set. "burning" is a real
+        # status now (counted against the generation cap), not "done".
+        "active": job.status in ACTIVE_CAPTION_STATUSES,
+        "burning": job.status == "burning",
         "model": job.model,
         "language": job.language,
         "srt_path": job.srt_path,
@@ -79,15 +88,91 @@ def _reload(job_id: int) -> CaptionJob:
 MAX_UPLOAD_BYTES = 16 * 1024 * 1024 - 64 * 1024  # 16 MiB request cap incl. multipart overhead
 
 
-def _reserve_caption_work(user_id: int) -> None:
-    """Daily quota + queued-work concurrency for caption jobs."""
+def _active_caption_count(user_id: int) -> int:
     with SessionLocal() as db:
-        active = db.query(CaptionJob).filter(
+        return db.query(CaptionJob).filter(
             CaptionJob.user_id == user_id,
-            CaptionJob.status.in_(["pending", "running"]),
+            CaptionJob.status.in_(ACTIVE_CAPTION_STATUSES),
         ).count()
-    check_generation_concurrency(active)
-    reserve_generation(user_id, "text")
+
+
+def _reserve_caption_work(user_id: int) -> str | None:
+    """Daily quota + queued-work concurrency for caption jobs.
+
+    Wave 63: callers must hold reserve_generation_slot(owner_id,
+    "captions") across this count+reserve AND the job insert (or the
+    burn-in done->burning CAS), or concurrent enqueues overshoot the
+    cap. Wave 77: "burning" counts as active, and stale burns are
+    recovered first so an interrupted burn cannot block the cap
+    forever.
+    """
+    recover_stale_burning(user_id)
+    check_generation_concurrency(_active_caption_count(user_id))
+    # Wave 61: return the refund token so a failed start refunds
+    # exactly this reservation, exactly once.
+    return reserve_generation(user_id, "text")
+
+
+def _peek_daily_quota(user_id: int) -> None:
+    """Wave 81: advisory daily-quota check, reserving nothing.
+
+    Same account-local day / limit / message / Retry-After that
+    reserve_generation enforces (via quota_snapshot), so a
+    quota-exhausted user gets the identical 429 before paying a
+    media download instead of after it. Advisory only: concurrent
+    enqueues can both pass the peek, and the in-slot
+    _reserve_caption_work remains authoritative (its rejection
+    discards the downloaded file, as in Wave 77). No reservation,
+    no webhook — the authoritative reserve still emits on a raced
+    rejection.
+    """
+    from backend.models.user import User
+
+    with SessionLocal() as db:
+        user = db.get(User, user_id)
+        if not user:
+            raise HTTPException(
+                status_code=404, detail="Generation account not found")
+        status = quota_snapshot(db, user)["text"]
+    if status["remaining"] < 1:
+        raise HTTPException(
+            status_code=429, detail=status["message"],
+            headers={"Retry-After": str(status["retry_after_s"])})
+
+
+def _has_usable_transcript(job: CaptionJob) -> bool:
+    """Wave 81: a retained transcript the burn worker can parse.
+
+    Blank or corrupt transcript_json is not "present" — re-burning
+    it would only charge quota for the worker's certain failure.
+    """
+    if not job.transcript_json or not job.transcript_json.strip():
+        return False
+    try:
+        Transcript.model_validate_json(job.transcript_json)
+    except ValueError:
+        return False
+    return True
+
+
+def _burn_refusal(job: CaptionJob) -> str | None:
+    """Wave 81: why this job cannot start a burn, or None if it can.
+
+    "done" burns as before; "failed" re-burns only with a usable
+    retained transcript (a failed burn keeps it — Wave 77), while a
+    failed transcription has nothing to burn and must re-transcribe.
+    """
+    if job.status == "burning":
+        return "Caption burn-in is already in progress for this job"
+    if job.status == "done":
+        return None
+    if job.status == "failed":
+        if _has_usable_transcript(job):
+            return None
+        return ("Caption job failed before a usable transcript was "
+                "saved, so there is nothing to burn in — "
+                "transcribe it again first")
+    return f"Caption job is not transcribed yet (status={job.status})"
 
 
 @router.post("/transcribe")
@@ -101,23 +186,74 @@ def transcribe(payload: TranscribeRequest, request: Request) -> dict:
             agent = db.get(Agent, payload.agent_id)
             if not agent or agent.user_id != owner_id:
                 raise HTTPException(status_code=404, detail="Agent not found")
-    _reserve_caption_work(owner_id)
+    # Wave 77: prepare (validate / download media_url, up to the 60s
+    # transport timeout) runs OUTSIDE the generation slot — it used to
+    # hold the per-user slot across the whole download, queueing every
+    # other caption enqueue behind it. A cheap cap pre-check first so
+    # an already-full user does not pay a download for a certain 429;
+    # the authoritative count+reserve+insert still happens inside the
+    # slot, and a rejection there discards the downloaded file. No
+    # quota is reserved before prepare, so an invalid source is never
+    # charged (previously reserve-then-refund, net zero either way).
+    # Wave 81: the pre-check also peeks the daily quota (advisory,
+    # reserves nothing), so a quota-exhausted user does not pay the
+    # download for a certain in-slot 429 either.
+    recover_stale_burning(owner_id)
+    check_generation_concurrency(_active_caption_count(owner_id))
+    _peek_daily_quota(owner_id)
     try:
-        job = start_transcription(
+        prepared = prepare_transcription(
             user_id=owner_id,
             agent_id=payload.agent_id,
             source_path=payload.source_path,
             media_url=payload.media_url,
-            model=payload.model,
         )
     except (ValueError, FileNotFoundError) as exc:
-        # Job never started: refund the reserved daily quota.
-        from backend.security.quotas import refund_generation
-
-        refund_generation(owner_id, "text")
         raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
+    try:
+        with reserve_generation_slot(owner_id, "captions"):
+            quota_token = _reserve_caption_work(owner_id)
+            try:
+                job = insert_transcription(
+                    user_id=owner_id, agent_id=payload.agent_id,
+                    prepared=prepared, model=payload.model)
+            except Exception:
+                # Wave 59: a failed insert means no job was created —
+                # refund exactly this reservation instead of leaking it.
+                from backend.security.quotas import refund_generation
+
+                refund_generation(owner_id, "text", token=quota_token)
+                raise
+    except Exception:
+        prepared.discard()
+        raise
     transcribe_task.delay(job.id)  # eager in local dev, queued in production
     return {"job_id": job.id, "status": _reload(job.id).status}
+
+
+def _start_caption_upload(user_id: int, data: bytes, filename: str):
+    """Prepare outside the slot; count+reserve+insert inside it.
+
+    Wave 63 serialized count+insert; Wave 77 moves the validate+save
+    out of the slot too, discarding the saved file if the enqueue is
+    then rejected so a 429 never orphans media.
+    """
+    prepared = prepare_transcription(
+        user_id=user_id, file_bytes=data, filename=filename)
+    try:
+        with reserve_generation_slot(user_id, "captions"):
+            quota_token = _reserve_caption_work(user_id)
+            try:
+                return insert_transcription(
+                    user_id=user_id, agent_id=None, prepared=prepared)
+            except Exception:
+                from backend.security.quotas import refund_generation
+
+                refund_generation(user_id, "text", token=quota_token)
+                raise
+    except Exception:
+        prepared.discard()
+        raise
 
 
 @router.post("/upload")
@@ -129,16 +265,15 @@ async def upload(request: Request, file: UploadFile = File(...)) -> dict:
         raise HTTPException(status_code=413, detail="Uploaded file exceeds the 16 MB cap")
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
-    _reserve_caption_work(owner_id)
-    try:
-        job = start_transcription(
-            user_id=owner_id, file_bytes=data, filename=file.filename or "upload.mp4"
-        )
-    except Exception:
-        from backend.security.quotas import refund_generation
+    # Wave 63: the slot lock can wait on another enqueue; keep that
+    # wait (and the sync start) off the event loop.
+    from starlette.concurrency import run_in_threadpool
 
-        refund_generation(owner_id, "text")
-        raise
+    try:
+        job = await run_in_threadpool(
+            _start_caption_upload, owner_id, data, file.filename or "upload.mp4")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     transcribe_task.delay(job.id)
     return {"job_id": job.id, "status": _reload(job.id).status}
 
@@ -147,6 +282,7 @@ async def upload(request: Request, file: UploadFile = File(...)) -> dict:
 def list_jobs(request: Request) -> dict:
     user = require_user(request)
     owner_id = effective_owner_id(request, user.id)
+    recover_stale_burning(owner_id)  # Wave 77: honest status on read
     with SessionLocal() as db:
         jobs = (
             db.query(CaptionJob)
@@ -175,14 +311,14 @@ def list_caption_templates(request: Request) -> dict:
 # ---------------------------------------------------------------------------
 
 class AddFontRequest(StrictBaseModel):
-    name: str = Field(..., min_length=1, description="Google Font family name, e.g. 'Bebas Neue'")
+    name: str = Field(..., min_length=1, max_length=80, description="Google Font family name, e.g. 'Bebas Neue'")
 
 
 class StylePreviewRequest(StrictBaseModel):
-    caption_template: str | None = None
-    video_template: str | None = None
+    caption_template: str | None = Field(default=None, max_length=128)
+    video_template: str | None = Field(default=None, max_length=128)
     override: dict | None = None
-    text: str | None = None
+    text: str | None = Field(default=None, max_length=500)
 
 
 @router.get("/fonts")
@@ -387,6 +523,7 @@ def delete_caption_preset(preset_id: int, request: Request) -> dict:
 def get_job(job_id: int, request: Request) -> dict:
     user = require_user(request)
     owner_id = effective_owner_id(request, user.id)
+    recover_stale_burning(owner_id)  # Wave 77: honest status on read
     return _job_payload(_owned_job(job_id, owner_id))
 
 
@@ -394,13 +531,85 @@ def get_job(job_id: int, request: Request) -> dict:
 def burn_in(job_id: int, payload: BurnInRequest, request: Request) -> dict:
     user = require_user(request)
     owner_id = effective_owner_id(request, user.id)
+    recover_stale_burning(owner_id)
     job = _owned_job(job_id, owner_id)
-    if job.status != "done":
-        raise HTTPException(
-            status_code=409, detail=f"Caption job is not transcribed yet (status={job.status})"
-        )
-    _reserve_caption_work(owner_id)
+    refusal = _burn_refusal(job)
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
+    # Wave 77: count+reserve+CAS done->burning under the slot, so the
+    # burn counts as active work from enqueue until the worker moves
+    # it burning->done/failed. Before, the job stayed "done" through
+    # the burn and concurrent burn-ins each saw the same active count
+    # and all passed the cap. Re-reading inside the slot makes a
+    # concurrent burn of the SAME job an honest 409, not a 429.
+    # Wave 81: "failed" with a usable retained transcript re-burns
+    # through the identical count+reserve path; the CAS itself also
+    # requires the transcript on a failed row, so eligibility cannot
+    # be raced away between the re-read and the move. A failed job
+    # without one stays refused (409, no charge) — re-transcribe.
+    from datetime import datetime, timezone
+
+    from sqlalchemy import and_, func, or_
+
+    with reserve_generation_slot(owner_id, "captions"):
+        current = _reload(job_id)
+        refusal = _burn_refusal(current)
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
+        origin_status, origin_error = current.status, current.error
+        quota_token = _reserve_caption_work(owner_id)
+        with SessionLocal() as db:
+            moved = db.query(CaptionJob).filter(
+                CaptionJob.id == job_id,
+                CaptionJob.user_id == owner_id,
+                or_(
+                    CaptionJob.status == "done",
+                    and_(
+                        CaptionJob.status == "failed",
+                        CaptionJob.transcript_json.is_not(None),
+                        func.trim(CaptionJob.transcript_json) != "",
+                    ),
+                ),
+            ).update(
+                {CaptionJob.status: "burning",
+                 CaptionJob.burn_claim_token: None,
+                 CaptionJob.error: None,
+                 CaptionJob.updated_at: datetime.now(timezone.utc)},
+                synchronize_session=False)
+            db.commit()
+        if not moved:
+            from backend.security.quotas import refund_generation
+
+            refund_generation(owner_id, "text", token=quota_token)
+            raise HTTPException(
+                status_code=409,
+                detail="Caption burn-in is already in progress for this job")
     style = (payload.style or CaptionStyle()).model_dump()
-    burn_in_task.delay(job.id, style)
+    try:
+        burn_in_task.delay(job.id, style)
+    except Exception:
+        # Dispatch never queued the burn: put the job back where it
+        # came from — "done", or Wave 81 "failed" with its original
+        # error restored, never a falsified "done" — (only if still
+        # unclaimed) and refund, instead of leaving it "burning"
+        # until stale recovery.
+        with SessionLocal() as db:
+            db.query(CaptionJob).filter(
+                CaptionJob.id == job_id,
+                CaptionJob.status == "burning",
+                CaptionJob.burn_claim_token.is_(None),
+            ).update(
+                {CaptionJob.status: origin_status,
+                 CaptionJob.error: origin_error,
+                 CaptionJob.updated_at: datetime.now(timezone.utc)},
+                synchronize_session=False)
+            db.commit()
+        from backend.security.quotas import refund_generation
+
+        refund_generation(owner_id, "text", token=quota_token)
+        raise
     reloaded = _reload(job.id)
-    return {"job_id": reloaded.id, "status": reloaded.status, "output_path": reloaded.output_path}
+    return {"job_id": reloaded.id, "status": reloaded.status,
+            "active": reloaded.status in ACTIVE_CAPTION_STATUSES,
+            "burning": reloaded.status == "burning",
+            "output_path": reloaded.output_path}

@@ -97,6 +97,17 @@ def build_prompt(content_type: ContentType, spec: ViralPostSpec, style: AgentSty
         "- Avoid engagement-bait cliches (\"let me know\", \"drop a comment\", \"comment below\", \"thoughts?\").\n"
         "- If you ask a question, make it specific and natural (not generic).\n"
         "- Keep it skimmable: 1-3 short paragraphs.\n"
+        # Wave 20 caption/hook quality: the judge gates on exactly
+        # these, so the prompt must ask for them (it never did).
+        "- First line is the hook: under 80 characters, specific (a "
+        "number, a name, a question, or direct address to the reader). "
+        "Never open with a greeting or summary ('hey guys', 'hola a "
+        "todos', 'bonjou tout moun', 'in this video').\n"
+        "- End with exactly ONE call to action (save, share, comment, "
+        "or follow \u2014 pick one, never stack two asks).\n"
+        "- At most 8 hashtags total, permanent ones included.\n"
+        "- Never leave bracketed fill-in slots in the copy; write the "
+        "real words.\n"
         + (f"- Max characters (body): {max_chars}\n" if max_chars else "")
         + (("- Include one short, natural question.\n") if spec.include_question else "")
         + "\n"
@@ -114,7 +125,7 @@ def build_prompt(content_type: ContentType, spec: ViralPostSpec, style: AgentSty
         )
 
     if content_type == "hashtags":
-        return common + "\nReturn JSON with keys: hashtags (array of 6-15 strings)."
+        return common + "\nReturn JSON with keys: hashtags (array of at most 8 strings)."
 
     if content_type == "caption":
         return common + "\nReturn JSON with keys: caption, hashtags (array of strings)."
@@ -162,7 +173,7 @@ def build_prompt(content_type: ContentType, spec: ViralPostSpec, style: AgentSty
     if content_type == "story_image":
         return (
             common
-            + "\nReturn JSON with keys: story_text (short, 1-2 lines), image_prompt (optional)."
+            + "\nReturn JSON with keys: story_text (short, 1-2 lines, at most 90 characters so it fits the story card), image_prompt (optional)."
         )
 
     if content_type == "meme_post":
@@ -174,7 +185,7 @@ def build_prompt(content_type: ContentType, spec: ViralPostSpec, style: AgentSty
     if content_type == "quote_image":
         return (
             common
-            + "\nReturn JSON with keys: quote, attribution (string or null), image_prompt, caption, hashtags (array of strings)."
+            + "\nReturn JSON with keys: quote (at most 280 characters so it fits the quote card), attribution (string or null, short name only), image_prompt, caption, hashtags (array of strings)."
         )
 
     if content_type == "carousel_post":
@@ -182,6 +193,8 @@ def build_prompt(content_type: ContentType, spec: ViralPostSpec, style: AgentSty
             common
             + "\nReturn JSON with keys: title, slides (array of 5-8 objects "
             '{"role":"cover|body|end","heading":"<=8 words","body":"60-140 characters"}; '
+            "the cover heading is a 5-10 word hook; the end slide carries "
+            "EXACTLY ONE call to action; "
             "EVERY slide including cover and end MUST have a real body of at "
             "least 8 words — a heading alone is not a slide), "
             "cover_image_prompt (string or null), slide_image_prompts (array, optional), caption, hashtags (array)."
@@ -190,7 +203,7 @@ def build_prompt(content_type: ContentType, spec: ViralPostSpec, style: AgentSty
     if content_type == "reel_script":
         return (
             common
-            + "\nReturn JSON with keys: hook, beats (array of 5-8 short beats), call_to_action, "
+            + "\nReturn JSON with keys: hook (first beat, under 80 characters, no greeting), beats (array of 5-8 short beats, one idea each), call_to_action, "
             "on_screen_text (array), caption, hashtags (array)."
         )
 

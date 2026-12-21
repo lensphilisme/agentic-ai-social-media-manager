@@ -63,7 +63,8 @@ an owner task, not a code task.
 
 ## 2. App settings checklist (Meta App Dashboard)
 
-- [ ] App name, icon (`frontend/web/public/app-icon-1024.png`, 1024×1024),
+- [ ] App name, icon (download `/app-icon-1024.png` from the live site,
+      1024×1024, generated from `frontend/web/src/lib/app-icon.ts`),
       category, contact email set.
 - [ ] Privacy Policy URL: `https://agentic-ai-social-media-manager.vercel.app/privacy`
 - [ ] Terms of Service URL: `https://agentic-ai-social-media-manager.vercel.app/terms`

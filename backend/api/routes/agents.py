@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.orm import Session, selectinload
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy.orm import Session, load_only, selectinload
 
-from backend.api.schemas.agent import AgentCreateRequest, AgentResponse, AgentUpdateRequest
+from backend.api.schemas.agent import (
+    AgentCreateRequest, AgentResponse, AgentSummaryResponse,
+    AgentUpdateRequest,
+)
 from backend.validation import unwrap_query_default
 from backend.api.schemas.activity import AgentActivityItem
 from backend.db.session import get_db
@@ -27,6 +30,63 @@ def _validated_preferred(selected) -> list[str]:
         raise HTTPException(status_code=400, detail=f"Unknown templates: {', '.join(unknown)}")
     return chosen
 
+
+
+def _to_response(db: Session, agent: Agent) -> AgentResponse:
+    return AgentResponse(
+        id=agent.id, user_id=agent.user_id, page_id=agent.page_id,
+        page_ids=[int(p.id) for p in selected_pages(db, agent)],
+        name=agent.name, description=agent.description,
+        niche=getattr(agent, "niche", "") or "",
+        personality=agent.personality, tone=agent.tone,
+        writing_style=agent.writing_style,
+        instructions=getattr(agent, "instructions", "") or "",
+        posting_frequency=agent.posting_frequency,
+        content_mix=agent.content_mix, posting_schedule=agent.posting_schedule,
+        hashtags_strategy=agent.hashtags_strategy,
+        permanent_hashtags=[str(x) for x in (agent.permanent_hashtags or []) if str(x).strip()],
+        hashtag_bank=[str(x) for x in (agent.hashtag_bank or []) if str(x).strip()],
+        hashtags_per_post=int(agent.hashtags_per_post or 0),
+        engagement_style=agent.engagement_style,
+        auto_reply_enabled=bool(agent.auto_reply_enabled),
+        caption_language=getattr(agent, "caption_language", "en") or "en",
+        dm_automation_enabled=bool(getattr(agent, "dm_automation_enabled", False)),
+        max_replies_per_hour=int(agent.max_replies_per_hour),
+        autolike_enabled=bool(agent.autolike_enabled),
+        like_comments_enabled=bool(agent.like_comments_enabled),
+        max_likes_per_hour=int(agent.max_likes_per_hour),
+        pin_enabled=bool(agent.pin_enabled),
+        pin_min_like_count=int(agent.pin_min_like_count),
+        pin_top_n=int(agent.pin_top_n), guardrails=agent.guardrails or {},
+        preferred_templates=[str(t) for t in (getattr(agent, "preferred_templates", None) or [])],
+        template_mix=agent.template_mix or {},
+        quote_template_mix=getattr(agent, "quote_template_mix", None) or {},
+        story_enabled=bool(getattr(agent, "story_enabled", False)),
+        instagram_crosspost_enabled=getattr(agent, "instagram_crosspost_enabled", None),
+        story_share_all_posts=bool(getattr(agent, "story_share_all_posts", False)),
+        story_delay_seconds=int(getattr(agent, "story_delay_seconds", 20) if getattr(agent, "story_delay_seconds", None) is not None else 20),
+        story_template=str(getattr(agent, "story_template", "twitter_dark") or "twitter_dark"),
+        recent_headlines_days=int(getattr(agent, "recent_headlines_days", 10) or 10),
+        content_types=agent.content_types, status=agent.status,
+    )
+
+
+@router.post("/{agent_id}/clone", response_model=AgentResponse)
+def clone_agent_route(agent_id: int, request: Request, db: Session = Depends(get_db)) -> AgentResponse:
+    """One-click clone (wave 13B): full config copy, starts paused.
+
+    Owner-scoped like the influencer routes: another user's agent is a
+    404, never a copy of their setup.
+    """
+    from backend.agent_clone import clone_agent
+    from backend.security.auth import require_user
+    from backend.security.roles import effective_owner_id
+
+    owner_id = effective_owner_id(request, require_user(request).id)
+    source = db.get(Agent, agent_id)
+    if not source or source.user_id != owner_id:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return _to_response(db, clone_agent(db, source))
 
 
 @router.post("", response_model=AgentResponse)
@@ -140,16 +200,62 @@ def create_agent(payload: AgentCreateRequest, db: Session = Depends(get_db)) -> 
     )
 
 
-@router.get("", response_model=list[AgentResponse])
-def list_agents(user_id: int, db: Session = Depends(get_db)) -> list[AgentResponse]:
+# Wave 46: columns a summary row reads. Everything else on the Agent
+# row (persona, instructions, mixes, hashtag bank, caption styles,
+# template picks) is editor/config data list surfaces never render —
+# profiled at ~3.8KB of the ~3.8KB per agent on the wire (114KB/30).
+_SUMMARY_COLUMNS = (
+    Agent.id, Agent.user_id, Agent.page_id, Agent.name,
+    Agent.description, Agent.niche, Agent.personality, Agent.tone,
+    Agent.posting_frequency, Agent.posting_schedule,
+    Agent.auto_reply_enabled, Agent.dm_automation_enabled,
+    Agent.guardrails, Agent.story_enabled,
+    Agent.story_share_all_posts, Agent.status,
+)
+
+
+def _summary_response(db: Session, agent: Agent, primary_map) -> AgentSummaryResponse:
+    schedule = agent.posting_schedule or {}
+    return AgentSummaryResponse(
+        id=agent.id, user_id=agent.user_id, page_id=agent.page_id,
+        page_ids=[int(p.id) for p in selected_pages(db, agent, primary_map=primary_map)],
+        name=agent.name, description=agent.description,
+        niche=getattr(agent, "niche", "") or "",
+        personality=agent.personality, tone=agent.tone,
+        posting_frequency=agent.posting_frequency,
+        # Only the timezone keys: workspace/scheduler read the zone,
+        # nobody renders slot times from a list row.
+        posting_schedule={k: schedule[k] for k in
+                          ("timezone", "timezone_mode") if k in schedule},
+        auto_reply_enabled=bool(agent.auto_reply_enabled),
+        dm_automation_enabled=bool(getattr(agent, "dm_automation_enabled", False)),
+        guardrails={"preview_mode": bool((agent.guardrails or {}).get("preview_mode"))},
+        story_enabled=bool(getattr(agent, "story_enabled", False)),
+        story_share_all_posts=bool(getattr(agent, "story_share_all_posts", False)),
+        status=agent.status,
+    )
+
+
+@router.get("", response_model=list[AgentResponse] | list[AgentSummaryResponse])
+def list_agents(user_id: int, summary: bool = False,
+                db: Session = Depends(get_db)) -> list:
+    """Agent list. ``summary=true`` (wave 46) returns picker/list rows
+    only (see AgentSummaryResponse) with a column-only query; the
+    default response is byte-for-byte the pre-wave shape. Editors must
+    use the default list or ``GET /agents/{id}``, never a summary row.
+    """
     # Wave 6 perf: eager-load the pages M2M (was 1 lazy query per agent
     # in selected_pages, plus a db.get per legacy agent with empty M2M).
-    agents = (db.query(Agent).options(selectinload(Agent.pages))
-              .filter(Agent.user_id == user_id).all())
+    query = db.query(Agent).options(selectinload(Agent.pages))
+    if summary:
+        query = query.options(load_only(*_SUMMARY_COLUMNS))
+    agents = query.filter(Agent.user_id == user_id).all()
     _primary_ids = {int(a.page_id) for a in agents
                     if a.page_id and int(a.page_id) not in {int(p.id) for p in (a.pages or [])}}
     _primaries = ({int(p.id): p for p in db.query(Page).filter(Page.id.in_(_primary_ids)).all()}
                   if _primary_ids else {})
+    if summary:
+        return [_summary_response(db, a, _primaries) for a in agents]
     return [
         AgentResponse(
             id=a.id,
@@ -194,6 +300,25 @@ def list_agents(user_id: int, db: Session = Depends(get_db)) -> list[AgentRespon
         )
         for a in agents
     ]
+
+
+@router.get("/{agent_id}", response_model=AgentResponse)
+def get_agent(agent_id: int, request: Request,
+              db: Session = Depends(get_db)) -> AgentResponse:
+    """One agent's full config (wave 46).
+
+    The edit page used to download every agent's full config and find
+    one client-side; this returns just that agent. Owner-scoped like
+    clone: another user's agent is a 404, never their setup.
+    """
+    from backend.security.auth import require_user
+    from backend.security.roles import effective_owner_id
+
+    owner_id = effective_owner_id(request, require_user(request).id)
+    agent = db.get(Agent, agent_id)
+    if not agent or agent.user_id != owner_id:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return _to_response(db, agent)
 
 
 @router.get("/{agent_id}/activity", response_model=list[AgentActivityItem])

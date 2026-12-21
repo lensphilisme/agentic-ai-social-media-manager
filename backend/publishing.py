@@ -11,11 +11,12 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import anyio
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 
 from backend.db.session import SessionLocal
 from backend.errors import safe_error_message
-from backend.integrations.facebook.results import FacebookAPIError, require_object_id
+from backend.integrations.facebook.results import (
+    FacebookAPIError, FacebookCredentialError, require_object_id)
 from backend.integrations.facebook.service import build_facebook_mcp_client
 from backend.models.agent import Agent
 from backend.models.agent_action_log import AgentActionLog
@@ -355,18 +356,102 @@ def dispatch_due_posts(*, user_id: int | None = None) -> dict:
         # An interrupted worker may have published externally. Flag for review,
         # rather than send the post again and risk a duplicate.
         try:
-            stale_ids = [p.id for p in all_posts.filter(Post.post_status == "publishing", Post.publish_started_at < now - timedelta(minutes=30)).all()]
-            if stale_ids:
-                _cas_update(db, lambda: db.query(Post).filter(Post.id.in_(stale_ids), Post.post_status == "publishing"),
-                            {Post.post_status: "uncertain", Post.error_message: "Publishing interrupted; check Facebook before retrying"})
+            # Wave 18: a 'publishing' row with no start stamp (legacy/
+            # corrupt claim) was never swept and wedged forever; it is
+            # just as unknowable as a stale one -> uncertain, not resent.
+            stale_before = now - timedelta(minutes=30)
+            stale_rows = [(p.id, p.agent_id) for p in all_posts.filter(
+                Post.post_status == "publishing",
+                or_(Post.publish_started_at.is_(None),
+                    Post.publish_started_at < stale_before)).all()]
+            # Wave 83: per-row CAS in one transaction so every swept
+            # row gets its own audit log atomically -- the old bulk
+            # update left restart-interrupted posts with no audit row
+            # at all (only successes were ever logged).
+            swept = 0
+            for stale_id, stale_agent_id in stale_rows:
+                changed = db.query(Post).filter(
+                    Post.id == stale_id, Post.post_status == "publishing",
+                    or_(Post.publish_started_at.is_(None),
+                        Post.publish_started_at < stale_before),
+                ).update(
+                    {Post.post_status: "uncertain",
+                     Post.error_message: "Publishing interrupted; check Facebook before retrying"},
+                    synchronize_session=False)
+                if changed:
+                    swept += 1
+                    db.add(AgentActionLog(
+                        agent_id=stale_agent_id,
+                        action_type="publish_failed",
+                        target_id=str(stale_id),
+                        detail={"actor": f"agent:{stale_agent_id}",
+                                "status": "uncertain",
+                                "error": "Publishing interrupted; check Facebook before retrying"}))
+            if stale_rows:
+                db.commit()
         except Exception:
             # A failed stale sweep (deadlock, slow DB) must not block due
             # posts: stale 'publishing' rows are not in the due set anyway.
             db.rollback()
             logger.exception("stale publishing sweep failed; continuing with due posts")
-        ids = [p.id for p in q.filter(Post.approved.is_(True), Post.platform_post_id.is_(None)).filter(
-            or_(Post.post_status == "queued", (Post.post_status == "scheduled") & (Post.scheduled_time <= now))
-        ).order_by(Post.scheduled_time.asc(), Post.id.asc()).limit(100).all()]
+        # Wave 18 fairness: due order alone let one agent with a deep
+        # backlog monopolise every 100-post dispatch batch and starve
+        # other agents/users indefinitely. Wave 83: the candidate
+        # WINDOW itself was still due-ordered, so one agent with
+        # >1000 manual queued posts (null scheduled_time sorts first)
+        # filled the whole window and every other agent's due posts
+        # never even became candidates. Rank within each agent and
+        # take the window round-robin-major (every agent's 1st due
+        # post before anyone's 2nd), then round-robin for the batch.
+        # Queued-but-not-yet-due rows are not candidates at all: they
+        # used to occupy batch slots every tick and halve due
+        # throughput until their slot arrived.
+        due = or_(
+            (Post.post_status == "queued")
+            & or_(Post.scheduled_time.is_(None),
+                  Post.scheduled_time <= now),
+            (Post.post_status == "scheduled")
+            & (Post.scheduled_time <= now))
+        ranked = (
+            db.query(
+                Post.id.label("post_id"),
+                Post.agent_id.label("agent_id"),
+                Post.scheduled_time.label("scheduled_time"),
+                func.row_number().over(
+                    partition_by=Post.agent_id,
+                    order_by=(Post.scheduled_time.asc().nullsfirst(),
+                              Post.id.asc())).label("rn"))
+            .join(Agent, Agent.id == Post.agent_id)
+            .join(Page, Page.id == Post.page_id)
+            .filter(
+                Page.credential_issue_at.is_(None),
+                or_(Agent.status == 'active',
+                    (Agent.status == 'paused') & manual_now),
+                Post.approved.is_(True),
+                Post.platform_post_id.is_(None),
+                due)
+        )
+        if user_id is not None:
+            ranked = ranked.filter(Agent.user_id == user_id)
+        ranked = ranked.subquery()
+        candidates = (
+            db.query(ranked.c.post_id, ranked.c.agent_id)
+            .order_by(ranked.c.rn.asc(),
+                      ranked.c.scheduled_time.asc().nullsfirst(),
+                      ranked.c.post_id.asc())
+            .limit(1000).all())
+        by_agent: dict[int, list[int]] = {}
+        for post_id, agent_id in candidates:
+            by_agent.setdefault(agent_id, []).append(post_id)
+        ids: list[int] = []
+        queues = list(by_agent.values())
+        while queues and len(ids) < 100:
+            for queue in list(queues):
+                if len(ids) >= 100:
+                    break
+                ids.append(queue.pop(0))
+                if not queue:
+                    queues.remove(queue)
         failed = 0
         for post_id in ids:
             try:
@@ -436,6 +521,28 @@ def _emit_post_outcome(post_id: int, result: dict) -> dict:
         logger.exception("webhook emit after publish failed for post %s", post_id)
     return result
 
+def _fail_post(db, post: Post, agent, message: str,
+               status: str = "failed") -> dict:
+    """Terminal publish outcome + its audit row, committed together.
+
+    Wave 83: only successes wrote an AgentActionLog, so a soak/audit
+    could not account for failed/uncertain posts from the log. The
+    CAS claim in publish_prepared_post guarantees one terminal
+    transition per attempt, so one row per attempt, never a dup.
+    """
+    post.post_status = status
+    post.error_message = message
+    if agent is not None:
+        db.add(AgentActionLog(
+            agent_id=agent.id, action_type="publish_failed",
+            target_id=str(post.id),
+            detail={"actor": f"agent:{agent.id}", "status": status,
+                    "error": message}))
+    db.commit()
+    return _emit_post_outcome(
+        post.id, {"ok": False, "error": message, "status": status})
+
+
 def publish_prepared_post(post_id: int) -> dict:
     db = SessionLocal()
     try:
@@ -470,18 +577,13 @@ def publish_prepared_post(post_id: int) -> dict:
             from backend.page_selection import agent_can_use_page
 
             if not agent_can_use_page(db, agent, page.id):
-                post.post_status = "failed"
-                post.error_message = (
+                return _fail_post(db, post, agent, (
                     "Publishing blocked: this Page is not selected for the agent. "
-                    "Select it in the agent's Pages, then retry."
-                )
-                db.commit()
-                return _emit_post_outcome(post_id, {"ok": False, "error": post.error_message})
+                    "Select it in the agent's Pages, then retry."))
         if not agent or agent.status not in {'active', 'paused'} or not page or agent.user_id != page.user_id or page.platform != "facebook" or issues or not (post.content or "").strip():
-            post.post_status = "failed"
-            post.error_message = "Publishing blocked: inactive agent, invalid page, empty content or guardrails"
-            db.commit()
-            return _emit_post_outcome(post_id, {"ok": False, "error": post.error_message})
+            return _fail_post(
+                db, post, agent,
+                "Publishing blocked: inactive agent, invalid page, empty content or guardrails")
         if post.scheduled_time:
             when = post.scheduled_time
             if when.tzinfo is None:
@@ -495,10 +597,8 @@ def publish_prepared_post(post_id: int) -> dict:
         if not urls and post.media_url:
             urls = [post.media_url]
         if post.content_type.startswith("story") and not urls:
-            post.post_status = "failed"
-            post.error_message = "Story publishing requires an image"
-            db.commit()
-            return _emit_post_outcome(post_id, {"ok": False, "error": post.error_message})
+            return _fail_post(db, post, agent,
+                              "Story publishing requires an image")
 
         is_video = bool(urls) and (
             post.content_type.startswith("video")
@@ -509,10 +609,7 @@ def publish_prepared_post(post_id: int) -> dict:
             # layer, not just narration + captions on flat colour.
             refusal = caption_only_video_reason(urls[0])
             if refusal:
-                post.post_status = "failed"
-                post.error_message = refusal
-                db.commit()
-                return _emit_post_outcome(post_id, {"ok": False, "error": refusal})
+                return _fail_post(db, post, agent, refusal)
 
         async def send():
             client = build_facebook_mcp_client(page)
@@ -530,12 +627,34 @@ def publish_prepared_post(post_id: int) -> dict:
             result = anyio.run(send)
             platform_id = require_object_id(result)
         except Exception as exc:
+            if isinstance(exc, FacebookCredentialError):
+                # Wave 83: the token died mid-publish. Graph
+                # definitively did not accept the post, and the
+                # credential callback stamps the Page -- so behave
+                # exactly like the pre-send credential check: back
+                # to queued, dispatch holds it until reconnect, then
+                # it publishes. Previously this was terminal
+                # "failed" and the scheduled post was simply lost.
+                post.post_status = 'queued'
+                post.publish_started_at = None
+                post.error_message = 'Reconnect this Page before publishing.'
+                db.add(AgentActionLog(
+                    agent_id=agent.id, action_type="publish_deferred",
+                    target_id=str(post.id),
+                    detail={"actor": f"agent:{agent.id}",
+                            "status": "queued",
+                            "error": post.error_message}))
+                db.commit()
+                logger.warning(
+                    "Publishing post %s deferred: Page credential rejected",
+                    post_id)
+                return {'ok': True, 'skipped': True,
+                        'reason': 'Reconnect Page'}
             media_missing = isinstance(exc, FileNotFoundError) or getattr(exc, "status_code", None) == 404
-            post.post_status = "failed" if isinstance(exc, FacebookAPIError) or media_missing else "uncertain"
-            post.error_message = ('The media file is missing on the server (uploads do not survive redeploys). Re-upload it, then publish again.' if media_missing else 'Facebook rejected this post. Check the Page connection and post format.' if isinstance(exc, FacebookAPIError) else 'Delivery could not be confirmed. Check Facebook before reconciling.')
-            db.commit()
-            logger.warning("Publishing post %s ended in %s", post_id, post.post_status)
-            return _emit_post_outcome(post_id, {"ok": False, "error": post.error_message, "status": post.post_status})
+            status = "failed" if isinstance(exc, FacebookAPIError) or media_missing else "uncertain"
+            message = ('The media file is missing on the server (uploads do not survive redeploys). Re-upload it, then publish again.' if media_missing else 'Facebook rejected this post. Check the Page connection and post format.' if isinstance(exc, FacebookAPIError) else 'Delivery could not be confirmed. Check Facebook before reconciling.')
+            logger.warning("Publishing post %s ended in %s", post_id, status)
+            return _fail_post(db, post, agent, message, status=status)
         post.platform_post_id = platform_id
         post.post_status = "published"
         post.published_time = datetime.now(timezone.utc)

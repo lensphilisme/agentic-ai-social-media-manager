@@ -172,6 +172,7 @@ def _burn_gradient(src: Path, transcript: Transcript, out: Path,
         max_words=template.max_words,
         max_gap_s=template.max_gap_s,
         max_chars=template.max_chars,
+        balanced=template.balanced_groups,
     )
     if not groups:
         raise ValueError(
@@ -405,7 +406,8 @@ def caption_cues_for_words(words, template) -> list[dict]:
     grouping), text = the on-screen line, timing = group span."""
     groups = group_words(
         words, max_words=template.max_words,
-        max_gap_s=template.max_gap_s, max_chars=template.max_chars)
+        max_gap_s=template.max_gap_s, max_chars=template.max_chars,
+        balanced=template.balanced_groups)
     return [{"text": g.text, "start": g.start, "end": g.end}
             for g in groups if g.text.strip()]
 

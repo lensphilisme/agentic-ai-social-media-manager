@@ -61,7 +61,10 @@ def _require_secret(request: Request) -> None:
     if not secret:
         raise HTTPException(status_code=503, detail="gateway not configured")
     provided = request.headers.get("x-cron-secret") or ""
-    if not hmac.compare_digest(provided, secret):
+    # Bytes compare: a non-ASCII header value must 401, not 500
+    # (compare_digest(str, str) raises on non-ASCII; wave 101).
+    if not hmac.compare_digest(provided.encode("utf-8", "replace"),
+                               secret.encode()):
         raise HTTPException(status_code=401, detail="invalid gateway secret")
 
 
@@ -95,7 +98,7 @@ def _gateway_http(exc: gateway.GatewayError) -> HTTPException:
 
 
 class MediaBody(StrictBaseModel):
-    kind: str  # image | video
+    kind: str = Field(max_length=16)  # image | video
     prompt: str = Field(min_length=1, max_length=8000)
     params: dict = Field(default_factory=dict)
 
@@ -166,6 +169,23 @@ async def respond(request: Request) -> dict:
             if ext not in set(_MEDIA_EXT.values()):
                 ext = ".mp4" if row.kind == "video" else ".png"
                 ctype = ctype or (mimetypes.guess_type(f"x{ext}")[0] or "application/octet-stream")
+            # Wave 19: content-type/filename are claims, not proof —
+            # the stored extension drives serving mime, so verify the
+            # container magic matches before anything is written.
+            _magic_ok = {
+                ".png": data.startswith(b"\x89PNG\r\n\x1a\n"),
+                ".jpg": data.startswith(b"\xff\xd8\xff"),
+                ".jpeg": data.startswith(b"\xff\xd8\xff"),
+                ".webp": len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP",
+                ".gif": data.startswith((b"GIF87a", b"GIF89a")),
+                ".mp4": len(data) >= 12 and data[4:8] == b"ftyp",
+                ".mov": len(data) >= 12 and data[4:8] == b"ftyp",
+                ".webm": data.startswith(b"\x1a\x45\xdf\xa3"),
+            }.get(ext, False)
+            if not _magic_ok:
+                raise HTTPException(
+                    status_code=422,
+                    detail="media file content does not match its type")
             from backend.media_engine.storage import get_media_storage
 
             storage = get_media_storage()
@@ -175,7 +195,9 @@ async def respond(request: Request) -> dict:
             except RuntimeError as exc:
                 # e.g. DB media per-file/quota cap: clear 413/507, not 500.
                 raise HTTPException(
-                    status_code=getattr(exc, "status_code", 500), detail=str(exc)
+                    status_code=getattr(exc, "status_code", 500),
+                    detail=safe_error_message(
+                        exc, "That file could not be stored. Try again."),
                 ) from exc
             try:
                 done = gateway.respond(db, request_id=request_id, media_url=media_url)
@@ -281,39 +303,66 @@ def request_media(body: MediaBody, request: Request) -> dict:
         # Daily quota + queued-work concurrency before enqueueing media
         # generation (image and video both draw on the image budget).
         from backend.models.gateway_request import GatewayRequest as _GR
-        from backend.security.quotas import check_generation_concurrency, reserve_generation
+        from backend.security.quotas import (
+            check_generation_concurrency, reserve_generation,
+            reserve_generation_slot)
 
-        active = db.query(_GR).filter(
-            _GR.user_id == owner_id, _GR.status.in_(["pending", "processing"])
-        ).count()
-        check_generation_concurrency(active)
-        reserve_generation(owner_id, "image")
-        try:
-            row = gateway.enqueue(
-                db,
-                kind=body.kind,
-                prompt={"prompt": body.prompt},
-                params=body.params or {},
-                user_id=owner_id,
-                # Media takes longer than a text answer; give the
-                # agent a generous window before expiry.
-                ttl_seconds=max(settings.muse_gateway_timeout_s, 900),
-            )
-        except gateway.GatewayError as exc:
-            # Enqueue never happened (queue full / invalid): the work
-            # will not run, so give the reserved quota back instead
-            # of burning the user's daily image budget on a 429.
-            from backend.security.quotas import refund_generation
+        # Wave 63: count+reserve+enqueue serialized per user,
+        # or concurrent media enqueues overshoot the cap.
+        with reserve_generation_slot(owner_id, "gateway_media"):
+            # Expired-but-unswept rows are not active work (wave 14):
+            # counting them 429-blocked new media until some unrelated
+            # enqueue/claim happened to sweep.
+            from datetime import datetime, timezone
 
-            refund_generation(owner_id, "image")
-            raise _gateway_http(exc) from exc
-        if getattr(row, "_ai_cache_deduped", False):
-            # Identical request already pending/done: no new work was
-            # queued, so the pre-reserved quota goes back.
-            from backend.security.quotas import refund_generation
+            from sqlalchemy import or_ as _or
 
-            refund_generation(owner_id, "image")
-        return {"request": gateway.status_payload(row)}
+            _now = datetime.now(timezone.utc)
+            active = db.query(_GR).filter(
+                _GR.user_id == owner_id, _GR.status.in_(["pending", "processing"]),
+                _or(_GR.expires_at.is_(None), _GR.expires_at > _now),
+            ).count()
+            check_generation_concurrency(active)
+            quota_token = reserve_generation(owner_id, "image")
+            try:
+                row = gateway.enqueue(
+                    db,
+                    kind=body.kind,
+                    prompt={"prompt": body.prompt},
+                    params=body.params or {},
+                    user_id=owner_id,
+                    # Tie the reservation to the row so a later
+                    # fail/expire refunds it exactly once (wave 101);
+                    # a deduped row stores no token and the refund
+                    # below returns this call's reservation instead.
+                    quota_token=quota_token,
+                    quota_kind="image",
+                    # Media takes longer than a text answer; give the
+                    # agent a generous window before expiry.
+                    ttl_seconds=max(settings.muse_gateway_timeout_s, 900),
+                )
+            except gateway.GatewayError as exc:
+                # Enqueue never happened (queue full / invalid): the work
+                # will not run, so give the reserved quota back instead
+                # of burning the user's daily image budget on a 429.
+                from backend.security.quotas import refund_generation
+
+                refund_generation(owner_id, "image", token=quota_token)
+                raise _gateway_http(exc) from exc
+            except Exception:
+                # Wave 59: a non-gateway enqueue failure (DB error) also
+                # queued nothing — refund instead of leaking the charge.
+                from backend.security.quotas import refund_generation
+
+                refund_generation(owner_id, "image", token=quota_token)
+                raise
+            if getattr(row, "_ai_cache_deduped", False):
+                # Identical request already pending/done: no new work was
+                # queued, so the pre-reserved quota goes back.
+                from backend.security.quotas import refund_generation
+
+                refund_generation(owner_id, "image", token=quota_token)
+            return {"request": gateway.status_payload(row)}
     finally:
         db.close()
 

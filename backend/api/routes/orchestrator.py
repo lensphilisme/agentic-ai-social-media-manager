@@ -24,14 +24,14 @@ router = APIRouter()
 
 class RunRequest(StrictBaseModel):
     agent_id: int
-    draft_text: str | None = None
+    draft_text: str | None = Field(default=None, max_length=63206)
     # Test/dev only: skip the human gate for this one run.
     auto_approve: bool = False
     # None = read the effective setting; True/False = explicit override for this run.
     require_approval: bool | None = None
     # P3 fix (b): per-run niche override for the judge's payoff threshold
     # (e.g. "documentary" → 180s). None = agent's stored niche, then default.
-    niche: str | None = None
+    niche: str | None = Field(default=None, max_length=255)
 
 
 class DecisionRequest(StrictBaseModel):

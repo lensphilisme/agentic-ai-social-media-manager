@@ -31,6 +31,8 @@ from backend.models.ai_video_job import AiVideoJob
 from backend.models.caption_job import CaptionJob
 from backend.models.channel_asset import ChannelAsset
 from backend.models.keyword_action import KeywordAction
+from backend.models.instagram_metric import InstagramMetric
+from backend.models.media_pool import MediaPoolItem
 from backend.models.feature_stack import CompetitorPage, CompetitorSnapshot, DmSendAttempt
 from backend.models.orchestrator_run import OrchestratorRun
 from backend.models.sub_score import SubScore
@@ -80,6 +82,12 @@ def _criteria(uid: int) -> dict:
         ChannelAsset: and_(ChannelAsset.user_id == uid,
                            ChannelAsset.agent_id.in_(agents)),
         AiVideoJob: AiVideoJob.user_id == uid,
+        # Wave 19: these two were missing — routes filtered manually,
+        # but any scoped query that forgot the filter leaked across
+        # tenants. MediaPoolItem is user-owned; InstagramMetric hangs
+        # off an owned post (and page).
+        MediaPoolItem: MediaPoolItem.user_id == uid,
+        InstagramMetric: InstagramMetric.post_id.in_(posts),
         CaptionJob: CaptionJob.user_id == uid,
         OrchestratorRun: and_(OrchestratorRun.user_id == uid,
                               OrchestratorRun.agent_id.in_(agents)),
@@ -107,9 +115,22 @@ def _check_ownership(db: Session, _context, _instances) -> None:
     if uid is None:
         return
     criteria = _criteria(uid)
-    parents = {"agent_id": Agent, "page_id": Page, "post_id": Post, "draft_id": Draft, "source_id": TopicSource, "ab_test_id": ABTest}
+    from backend.models.content_series import ContentSeries as _Series
+    from backend.models.external_access import WebhookEndpoint as _Webhook
+    from backend.models.feature_stack import CompetitorPage as _Competitor
+
+    parents = {"agent_id": Agent, "page_id": Page, "post_id": Post,
+               "draft_id": Draft, "source_id": TopicSource,
+               "ab_test_id": ABTest, "series_id": _Series,
+               "competitor_id": _Competitor, "endpoint_id": _Webhook}
     for obj in set(db.new) | set(db.dirty) | set(db.deleted):
         if hasattr(obj, "user_id") and obj.user_id != uid:
+            raise HTTPException(403, "Resource does not belong to the signed-in user")
+        # MediaBlob-style ownership column (wave 19): a scoped session
+        # must not write a blob owned by another tenant. NULL (system
+        # media) stays allowed here; serving gates it by key pattern.
+        owner_user_id = getattr(obj, "owner_user_id", None)
+        if owner_user_id is not None and owner_user_id != uid:
             raise HTTPException(403, "Resource does not belong to the signed-in user")
         if isinstance(obj, User) and obj.id != uid:
             raise HTTPException(403, "Resource does not belong to the signed-in user")

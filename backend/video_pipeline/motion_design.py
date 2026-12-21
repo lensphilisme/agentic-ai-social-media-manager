@@ -735,6 +735,13 @@ def render_motion_template(key: str, out_dir: str | Path,
         return result
     result.update(_render_hyperframes(key, build_dir, out_dir,
                                       fps=fps, tmpdir=tmpdir))
+    if audio and result.get("video_path"):
+        # Wave 16: fill the silent gap (VO/pad/SFX per policy).
+        # Audio failure never fails the render — status is labeled.
+        audio_status = mux_motion_audio(
+            result["video_path"], key, beats, out_dir)
+        result["audio"] = audio_status
+        result["video_path"] = audio_status["video_path"]
     return result
 
 
@@ -784,6 +791,50 @@ def _karaoke_lines(words: list[str]) -> list[list[int]]:
     return lines
 
 
+def _phrase_chunks(beats: list[str]) -> list[list[str]]:
+    """All karaoke chunks for beats, uncapped (chunking only)."""
+    chunks: list[list[str]] = []
+    for beat in beats or []:
+        words = str(beat or "").split()
+        while words:
+            take = 0
+            for n in range(1, len(words) + 1):
+                if len(_karaoke_lines(words[:n])) <= 2:
+                    take = n
+                else:
+                    break
+            remainder = len(words) - take
+            if 0 < remainder < 3 and take > 4:
+                take -= 3 - remainder
+            chunks.append(words[:take])
+            words = words[take:]
+    return chunks
+
+
+def _count_remaining_phrases(beats, kept) -> int:
+    total = len(_phrase_chunks(beats))
+    return max(0, total - _MAX_SCRIPT_PHRASES)
+
+
+def _last_phrase(beats) -> dict | None:
+    chunks = _phrase_chunks(beats)
+    if not chunks:
+        return None
+    chunk_words = chunks[-1]
+    if len(chunk_words) > 1 and len(" ".join(chunk_words)) > _KARAOKE_LINE_CHARS:
+        split = min(range(1, len(chunk_words)),
+                    key=lambda i: max(len(" ".join(chunk_words[:i])),
+                                      len(" ".join(chunk_words[i:]))))
+        balanced = [[0, split - 1], [split, len(chunk_words) - 1]]
+        widths = [len(" ".join(chunk_words[a:b + 1])) for a, b in balanced]
+        lines = balanced if max(widths) <= _KARAOKE_LINE_CHARS else _karaoke_lines(chunk_words)
+    else:
+        lines = [[0, len(chunk_words) - 1]]
+    return {"words": chunk_words, "lines": lines, "keyword": "",
+            "duration": round(max(2.6, len(chunk_words) * 0.34 + 0.9,
+                                  len(" ".join(chunk_words)) / 16.5), 2)}
+
+
 def plan_script_phrases(beats: list[str]) -> list[dict]:
     """Split script beats into karaoke phrases the template can draw.
 
@@ -794,6 +845,7 @@ def plan_script_phrases(beats: list[str]) -> list[dict]:
     exactly like the shipped example). Pure function: no I/O.
     """
     phrases: list[dict] = []
+    _used_keywords: set[str] = set()
     for beat in beats or []:
         words = str(beat or "").split()
         while words:
@@ -835,10 +887,30 @@ def plan_script_phrases(beats: list[str]) -> list[dict]:
             phrases.append({
                 "words": chunk_words,
                 "lines": chunk_lines,
-                "keyword": _keyword_of(" ".join(chunk_words)),
-                "duration": round(max(2.6, len(chunk_words) * 0.34 + 0.9), 2),
+                "keyword": _keyword_of(" ".join(chunk_words),
+                                       used=_used_keywords),
+                # Wave 16 readability: duration also honours a
+                # chars-per-second ceiling (~16.5 cps) so long-word
+                # phrases are not flashed past faster than reading.
+                "duration": round(max(
+                    2.6, len(chunk_words) * 0.34 + 0.9,
+                    len(" ".join(chunk_words)) / 16.5), 2),
             })
+            _used_keywords.add(phrases[-1]["keyword"])
             if len(phrases) >= _MAX_SCRIPT_PHRASES:
+                # Wave 20: the cap used to silently drop the script's
+                # ending (conclusion/CTA). Keep scanning beats so the
+                # final phrase can replace the last kept slot, and
+                # record how many phrases were dropped on it.
+                dropped = _count_remaining_phrases(beats, phrases)
+                if dropped:
+                    last = _last_phrase(beats)
+                    if last and last["words"] != phrases[-1]["words"]:
+                        last["keyword"] = _keyword_of(
+                            " ".join(last["words"]),
+                            used=_used_keywords - {phrases[-1]["keyword"]})
+                        phrases[-1] = last
+                    phrases[-1]["dropped_before"] = dropped
                 return phrases
     return phrases
 
@@ -1120,28 +1192,84 @@ def _phrase_lines(phrase: dict) -> list[str]:
     ]
 
 
-def _keyword_of(text: str) -> str:
-    """Display keyword for a phrase: longest real word that fits a
-    label (4-14 chars), preferring non-adverbs. Never truncates —
-    a 15-char word cut to 14 reads as a misspelling on screen
-    (frame QA 2026-12-17: "NEUROPLASTICIT" label, "EMBARRASSINGLY."
-    twist). Falls back to a long word only when nothing else fits."""
-    words = [w.strip(".,!?;:'\"()") for w in str(text or "").split()]
-    alpha = [w for w in words if w.isalpha() and len(w) >= 4]
-    fitting = [w for w in alpha if len(w) <= 14]
-    non_adverb = [w for w in fitting if not w.lower().endswith("ly")]
-    pool = non_adverb or fitting or alpha
+_KEYWORD_FILLER = {
+    # Longest-word picking chose these as on-screen labels (Wave 20:
+    # WHATSOEVER / ENVIRONMENTAL / TOMORROW / PEOPLE headlines).
+    "whatsoever", "environmental", "tomorrow", "people", "everyone",
+    "everything", "something", "anything", "actually", "really",
+    "just", "very", "more", "most", "every", "single", "other",
+    "another", "because", "without", "through", "between", "before",
+    "after", "about", "there", "their", "these", "those", "which",
+    "while", "where", "when", "what", "with", "from", "that", "this",
+    "then", "than", "into", "over", "under", "again", "still",
+    "gente", "mañana", "siempre", "también", "porque", "cuando",
+    "moun", "demen", "toujou", "tou", "paske", "lè", "tout",
+}
+
+
+def _keyword_of(text: str, used: set[str] | None = None) -> str:
+    """Display keyword for a phrase: the most label-worthy real word
+    (4-14 chars). Wave 20 scoring instead of longest-wins: filler /
+    function words and adverbs are demoted, mid-length concrete words
+    preferred, and a keyword already used by an earlier phrase is
+    skipped so layers/headlines never repeat (HT script produced
+    K\u00d2MANSE twice). Never truncates \u2014 a cut word reads as a
+    misspelling on screen."""
+    words = [w.strip(".,!?;:'\"()\u00ab\u00bb") for w in str(text or "").split()]
+    alpha = [(i, w) for i, w in enumerate(words)
+             if w.isalpha() and len(w) >= 4]
+    fitting = [(i, w) for i, w in alpha if len(w) <= 14]
+    pool = fitting or alpha
     if not pool:
         return ""
-    best = max(pool, key=len)
+
+    def score(item: tuple[int, str]) -> float:
+        idx, w = item
+        lw = w.lower()
+        value = min(len(w), 10)  # length helps, capped
+        if lw in _KEYWORD_FILLER:
+            value -= 8
+        if lw.endswith("ly") or lw.endswith("mente"):
+            # Wave 25: -4 let a 14-char adverb (capped 10-4=6) beat
+            # every concrete word ("EMBARRASSINGLY" over START/SMALL).
+            # -7 caps any adverb at 3, below the shortest candidate
+            # (4), so an adverb only wins when nothing else exists.
+            value -= 7
+        if used and w.upper() in used:
+            value -= 20
+        # Capitalised mid-phrase words are names/topics: boost.
+        # Sentence-initial capitals are grammar, not topics.
+        if idx > 0 and w[:1].isupper() and not w.isupper():
+            value += 2
+        return value
+
+    best = max(pool, key=lambda item: (score(item), len(item[1])))[1]
     return best.upper() if len(best) <= 14 else ""
+
+
+_DANGLING = {"AND", "OR", "BUT", "SO", "THE", "A", "AN", "TO", "OF",
+             "IN", "ON", "WITH", "FOR", "THAT", "IT", "IS", "EVERY",
+             "YOUR", "MY", "OUR", "HIS", "HER", "THEIR", "THIS"}
 
 
 def _short_label(text: str, limit: int) -> str:
     label = re.sub(r"\s+", " ", str(text or "")).strip().upper()
     if len(label) <= limit:
         return label
-    cut = label[:limit].rsplit(" ", 1)[0].strip()
+    # Wave 54: only back off to the previous word when the limit
+    # actually cuts a word in half. "REWIRE YOUR BRAIN, ONE..." at
+    # limit 18 ends exactly after "BRAIN," and the unconditional
+    # rsplit dropped it, leaving the dangling title "REWIRE YOUR".
+    cut = label[:limit]
+    if len(label) > limit and label[limit] != " " and not cut.endswith(" "):
+        cut = cut.rsplit(" ", 1)[0]
+    cut = cut.strip().rstrip(",;:")
+    # Wave 16: never end a caption on a dangling conjunction /
+    # preposition ("SO START EMBARRASSINGLY SMALL, AND").
+    words = cut.split()
+    while len(words) > 1 and words[-1].strip(",;:") in _DANGLING:
+        words.pop()
+    cut = " ".join(words).rstrip(",;:")
     return cut or label[:limit]
 
 
@@ -1156,46 +1284,244 @@ _NUMBER_MULTIPLIERS = {
 }
 
 
+# Wave 118: spelled-out numbers are stated stats too ("Twenty one
+# days of tiny wins" fell back to counting ideas). EN/ES/HT number
+# words, accent-folded for lookup. Ambiguous words are guarded:
+# one/uno/yon/de/a never qualify alone (pronoun/article/preposition),
+# a bare scale word (million/mil) never starts a stat, HT "san"
+# (=100, also "without") only counts as a scale after a number.
+_SPELLED_ONES = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
+    "nineteen": 19,
+    "cero": 0, "uno": 1, "un": 1, "una": 1, "dos": 2, "tres": 3,
+    "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7, "ocho": 8,
+    "nueve": 9, "diez": 10, "once": 11, "doce": 12, "trece": 13,
+    "catorce": 14, "quince": 15, "dieciseis": 16, "diecisiete": 17,
+    "dieciocho": 18, "diecinueve": 19, "veinte": 20,
+    "veintiuno": 21, "veintiun": 21, "veintidos": 22, "veintitres": 23,
+    "veinticuatro": 24, "veinticinco": 25, "veintiseis": 26,
+    "veintisiete": 27, "veintiocho": 28, "veintinueve": 29,
+    "zewo": 0, "yon": 1, "youn": 1, "en": 1, "de": 2, "twa": 3,
+    "kat": 4, "senk": 5, "sis": 6, "set": 7, "uit": 8, "nef": 9,
+    "dis": 10, "onz": 11, "douz": 12, "trez": 13, "katoz": 14,
+    "kenz": 15, "sez": 16, "diset": 17, "dizuit": 18, "diznef": 19,
+}
+_SPELLED_TENS = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+    "treinta": 30, "cuarenta": 40, "cincuenta": 50, "sesenta": 60,
+    "setenta": 70, "ochenta": 80, "noventa": 90,
+    "ven": 20, "venn": 20, "trant": 30, "karant": 40, "senkant": 50,
+    "swasant": 60, "swasanndis": 70, "katreven": 80,
+    "katrevendis": 90,
+}
+_SPELLED_SCALES = {
+    "thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000,
+    "mil": 1_000, "millon": 1_000_000, "millones": 1_000_000,
+    "milyon": 1_000_000, "milyar": 1_000_000_000,
+}
+_SPELLED_HUNDRED = {"hundred", "cien", "ciento"}
+_SPELLED_AMBIGUOUS_SINGLE = {"one", "uno", "un", "una", "yon", "youn",
+                             "en", "de", "a",
+                             # Cross-language collisions: EN "once"
+                             # (ES once=11), EN "set"/"sis" (HT sèt=7,
+                             # sis=6) — compound use still counts.
+                             "once", "set", "sis"}
+_SPELLED_FOLLOWING_STOP = {
+    "and", "the", "upon", "more", "again", "per", "por", "para",
+    "con", "nan", "pou", "ak", "epi", "but", "so", "then",
+}
+_SPELLED_CONNECTORS = {"and", "y", "e"}
+_SPELLED_POINT = {"point", "punto", "pwen"}
+
+
+def _fold_word(word: str) -> str:
+    import unicodedata
+
+    return "".join(
+        c for c in unicodedata.normalize("NFKD", word.lower())
+        if not unicodedata.combining(c))
+
+
+def _spelled_stat_candidates(beat: str) -> list[tuple[int, float, str, int]]:
+    """Qualifying spelled-out stats in one beat:
+    [(char_pos, value, unit, end_pos)] in script order."""
+    tokens = []  # (folded word, start, end); hyphens split subwords
+    for match in re.finditer(r"[^\W\d_]+(?:-[^\W\d_]+)*", beat,
+                             re.UNICODE):
+        for sub in match.group(0).split("-"):
+            tokens.append((_fold_word(sub), match.start(), match.end()))
+    candidates = []
+    i = 0
+    while i < len(tokens):
+        word = tokens[i][0]
+        start_word = word
+        # "a hundred / a thousand" — the article counts as one only
+        # directly before a scale/hundred word.
+        a_prefix = word == "a" and i + 1 < len(tokens) and (
+            tokens[i + 1][0] in _SPELLED_HUNDRED
+            or tokens[i + 1][0] in _SPELLED_SCALES)
+        if not (word in _SPELLED_ONES or word in _SPELLED_TENS
+                or word in _SPELLED_HUNDRED or a_prefix):
+            i += 1
+            continue
+        total = 0.0
+        current = 1.0 if a_prefix else 0.0
+        seen = a_prefix
+        compound = a_prefix
+        unit = ""
+        j = i + 1 if a_prefix else i
+        decimal = None
+        while j < len(tokens):
+            w = tokens[j][0]
+            if w in _SPELLED_ONES:
+                current += _SPELLED_ONES[w]
+                seen = True
+                if j > i:
+                    compound = True
+                j += 1
+            elif w in _SPELLED_TENS:
+                current += _SPELLED_TENS[w]
+                seen = True
+                if j > i:
+                    compound = True
+                j += 1
+            elif w in _SPELLED_HUNDRED or (w == "san" and current > 0):
+                current = (current or 1) * 100
+                seen = True
+                compound = True
+                j += 1
+            elif w in _SPELLED_SCALES and (current > 0 or total > 0):
+                total += (current or 1) * _SPELLED_SCALES[w]
+                current = 0.0
+                seen = True
+                compound = True
+                j += 1
+            elif w in _SPELLED_CONNECTORS and seen and j + 1 < len(tokens) \
+                    and (tokens[j + 1][0] in _SPELLED_ONES
+                         or tokens[j + 1][0] in _SPELLED_TENS):
+                compound = True
+                j += 1
+            elif w in _SPELLED_POINT and seen and decimal is None:
+                digits = []
+                k = j + 1
+                while k < len(tokens) and tokens[k][0] in _SPELLED_ONES \
+                        and _SPELLED_ONES[tokens[k][0]] < 10:
+                    digits.append(str(_SPELLED_ONES[tokens[k][0]]))
+                    k += 1
+                if not digits:
+                    break
+                decimal = float("0." + "".join(digits))
+                compound = True
+                j = k
+                # A scale after the decimal multiplies the whole
+                # value ("three point eight billion").
+                if j < len(tokens) and tokens[j][0] in _SPELLED_SCALES:
+                    value = (total + current + decimal) \
+                        * _SPELLED_SCALES[tokens[j][0]]
+                    total, current, decimal = value, 0.0, None
+                    j += 1
+                break
+            else:
+                break
+        # Percent tail: "fifty percent" / "cincuenta por ciento" /
+        # "senkant pousan".
+        if seen and j < len(tokens):
+            if tokens[j][0] in ("percent", "pousan"):
+                unit = "%"
+                j += 1
+            elif tokens[j][0] == "por" and j + 1 < len(tokens) \
+                    and tokens[j + 1][0] == "ciento":
+                unit = "%"
+                j += 2
+        value = total + current + (decimal or 0.0)
+        end_pos = tokens[j - 1][2] if j > i else tokens[i][2]
+        following = tokens[j][0] if j < len(tokens) else ""
+        qualifies = (
+            seen and value > 0
+            and value == int(value)
+            and value <= 999_999_999_999
+            and (compound or unit == "%"
+                 or (start_word not in _SPELLED_AMBIGUOUS_SINGLE
+                     and value >= 2 and len(following) >= 3
+                     and following not in _SPELLED_FOLLOWING_STOP)))
+        if qualifies:
+            candidates.append((tokens[i][1], value, unit, end_pos))
+            i = max(j, i + 1)
+        else:
+            i += 1
+    return candidates
+
+
+def _stat_noun(beat: str, end_pos: int) -> str:
+    following = [
+        w.strip(".,!?;:'\"()") for w in beat[end_pos:].split()
+    ]
+    return next(
+        (w.upper() for w in following
+         if w.isalpha() and 3 <= len(w) <= 14
+         and w.lower() not in ("of", "the", "a", "an", "who",
+                               "that", "in", "on", "per", "and", "or",
+                               "but", "so", "then",
+                               "de", "la", "el", "los", "las",
+                               "una", "nan", "yon", "yo")),
+        "",
+    )
+
+
 def _stat_from_beats(beats: list[str]) -> dict | None:
     """The first honest number actually stated in the beats, or None.
 
-    Never invents a stat: only numerals present in the script count,
-    with their stated unit (%, k, million, x). Non-integer values are
-    skipped (the giant numeral counts in whole units; rounding 3.5 to
-    4 would falsify it). Years are skipped — a date is not a stat.
+    Never invents a stat: only numbers present in the script count —
+    numerals with their stated unit (%, k, million, x) and spelled-out
+    number words (Wave 118: "twenty one days", EN/ES/HT) — whichever
+    is stated first. Non-integer values are skipped (the giant
+    numeral counts in whole units; rounding 3.5 to 4 would falsify
+    it). Years are skipped — a date is not a stat.
     """
-    best: dict | None = None
-    for beat in beats:
+    candidates: list[tuple[int, int, dict]] = []
+    for beat_idx, beat in enumerate(beats):
+        for pos, value, unit, end_pos in _spelled_stat_candidates(beat):
+            candidates.append((beat_idx, pos, {
+                "target": int(round(value)),
+                "unit": unit,
+                "beat": beat,
+                "noun": _stat_noun(beat, end_pos),
+            }))
         for match in _NUMBER_RE.finditer(beat):
             raw, unit = match.group(1), (match.group(2) or "").lower()
             try:
                 value = float(raw.replace(",", ""))
             except ValueError:
                 continue
-            if value != int(value) or value <= 0:
+            if value <= 0:
                 continue
             if not unit and 1900 <= value <= 2099 and len(raw) == 4:
                 continue  # a year, not a statistic
             multiplier = _NUMBER_MULTIPLIERS.get(unit, 1)
-            # The FIRST stated stat is the script's own emphasis (the
-            # hook number), not whichever later number is biggest.
-            following = [
-                w.strip(".,!?;:'\"()") for w in beat[match.end():].split()
-            ]
-            noun = next(
-                (w.upper()[:14] for w in following
-                 if w.isalpha() and len(w) >= 3
-                 and w.lower() not in ("of", "the", "a", "an", "who",
-                                       "that", "in", "on", "per")),
-                "",
-            )
-            return {
-                "target": int(value) * multiplier,
-                "unit": "%" if unit in ("%", "percent") else unit,
+            # Wave 20: "3.5 million" / "1.2 billion" are whole stats
+            # after their multiplier; checking integrality first
+            # skipped them and picked a later smaller number.
+            if value * multiplier != int(value * multiplier):
+                continue
+            candidates.append((beat_idx, match.start(), {
+                "target": int(round(value * multiplier)),
+                # Multiplier already folded into target; carrying
+                # "million"/"k" as the unit rendered "3,500,000million".
+                "unit": "%" if unit in ("%", "percent")
+                        else ("x" if unit == "x" else ""),
                 "beat": beat,
-                "noun": noun,
-            }
-    return best
+                "noun": _stat_noun(beat, match.end()),
+            }))
+            break  # first qualifying numeral in this beat
+    if not candidates:
+        return None
+    # The FIRST stated stat is the script's own emphasis (the hook
+    # number), not whichever later number is biggest.
+    return min(candidates, key=lambda c: (c[0], c[1]))[2]
 
 
 def _plan_big_number(phrases: list[dict], beats: list[str],
@@ -1269,20 +1595,30 @@ def _plan_explode_view(phrases: list[dict], beats: list[str],
 def _plan_neuronvisuals(phrases: list[dict], beats: list[str],
                         title: str) -> dict:
     """neuronvisuals grammar: clay figure acting in the figure zone,
-    text only in the top band. Phrases land as a thought cascade, a
-    BEATS ticker counts them, the figure gestures per phrase, and the
-    last keyword is the twist. Duration stays under the engine's 18s
-    hard ceiling."""
-    # Frame QA 2026-12-17: 58-char lines at size 17 were unreadable
-    # and truncated with "…" (words silently dropped). Wrap each
-    # phrase into <=36-char cascade lines at a readable size instead;
-    # cap the stack at 10 lines so the bubble stays in the top band.
-    chosen = []
-    entries = []  # {text, phrase} — wrapped lines, phrase = slot index
-    for phrase in phrases[:6]:
-        wrapped = []
-        current = ""
-        for word in _phrase_text(phrase).split():
+    text only in the top band. Wave 57 beat-level cascade: the unit
+    is the BEAT, not the karaoke phrase — phrases[:6] + a 10-line cap
+    showed only the first ~3 of 6 long beats and dropped the ending
+    (Wave 54 frames). Every beat's full text lands in the cascade,
+    wrapped <=36-char lines at readable size; beats pack into pages
+    of <=10 lines (the bubble) and the page turns instead of beats
+    being dropped. The per-beat slot shortens as beats multiply so
+    duration stays under the engine's 18s ceiling; cascade lines
+    persist for their page, so reading time is cumulative, and the
+    final beat holds slot+2.1s. Scripts beyond the cascade's honest
+    capacity fail with a regeneration hint instead of silently
+    losing their ending."""
+    clean = _clean_beats(beats)
+    if len(clean) > 15:
+        raise MotionDesignError(
+            "Motion template 'neuronvisuals': script has "
+            f"{len(clean)} beats — the thought cascade honestly "
+            "holds at most 15 beats in 18s. Regenerate with <=15 "
+            "short beats (hook, beats, payoff) instead of dropping "
+            "the ending.")
+    wrapped_beats = []
+    for beat in clean:
+        wrapped, current = [], ""
+        for word in beat.split():
             candidate = f"{current} {word}".strip()
             if len(candidate) <= 36 or not current:
                 current = candidate
@@ -1291,19 +1627,60 @@ def _plan_neuronvisuals(phrases: list[dict], beats: list[str],
                 current = word
         if current:
             wrapped.append(current)
-        if len(entries) + len(wrapped) > 10 and chosen:
-            break
-        entries.extend({"text": line, "phrase": len(chosen)}
-                       for line in wrapped)
-        chosen.append(phrase)
-    slot = 2.0 if len(chosen) <= 5 else 1.8
+        if len(wrapped) > 8:
+            raise MotionDesignError(
+                "Motion template 'neuronvisuals': one beat wraps to "
+                f"{len(wrapped)} cascade lines ({beat[:60]!r}...) — "
+                "regenerate with shorter beats (<=~200 chars each) "
+                "so every beat fits the cascade page.")
+        wrapped_beats.append(wrapped)
+    if sum(len(w) for w in wrapped_beats) > 40:
+        raise MotionDesignError(
+            "Motion template 'neuronvisuals': script wraps to "
+            f"{sum(len(w) for w in wrapped_beats)} cascade lines — "
+            "the cascade honestly holds at most 40 lines (4 pages) "
+            "in 18s. Regenerate shorter instead of dropping the "
+            "ending.")
+    entries, pages = [], []
+    page_lines: list[str] = []
+    page_beats: list[int] = []
+    for beat_idx, wrapped in enumerate(wrapped_beats):
+        if page_lines and len(page_lines) + len(wrapped) > 10:
+            pages.append({"lines": page_lines, "beats": page_beats})
+            page_lines, page_beats = [], []
+        for line in wrapped:
+            entries.append({"text": line, "beat": beat_idx,
+                            "phrase": beat_idx,
+                            "page": len(pages), "row": len(page_lines)})
+            page_lines.append(line)
+        page_beats.append(beat_idx)
+    if page_lines:
+        pages.append({"lines": page_lines, "beats": page_beats})
+    used: set[str] = set()
+    keywords = []
+    for beat in clean:
+        keyword = _keyword_of(beat, used=used)
+        keywords.append(keyword)
+        if keyword:
+            used.add(keyword)
+    twist = keywords[-1] if keywords else ""
+    if not twist and clean:
+        twist = " ".join(clean[-1].split()[-2:]).strip(".,!?").upper()
+    n = len(clean)
+    slot = round(min(2.0, max(0.95, 11.4 / max(1, n))), 2)
     return {
         "lines": [e["text"] for e in entries],
         "entries": entries,
-        "keywords": [p["keyword"] for p in chosen],
+        "pages": pages,
+        "page_count": len(pages),
+        "max_page_lines": max((len(p["lines"]) for p in pages),
+                              default=0),
+        "keywords": keywords,
         "slot": slot,
-        "twist": chosen[-1]["keyword"] if chosen else "",
-        "duration": round(1.0 + len(chosen) * slot + 1.6, 2),
+        "twist": twist,
+        "beats_shown": n,
+        "beats_dropped": 0,
+        "duration": round(1.0 + n * slot + 1.6, 2),
     }
 
 
@@ -1318,8 +1695,10 @@ def _line_units(phrases: list[dict], cap: int) -> list[dict]:
             if keyword and keyword.lower() not in line.lower():
                 keyword = _keyword_of(line)
             units.append({"text": line, "keyword": keyword})
-            if len(units) >= cap:
-                return units
+    if len(units) > cap:
+        # Preserve the closing line (conclusion/CTA), flag the drop.
+        units = units[:cap - 1] + [units[-1]]
+        units[-1] = {**units[-1], "dropped_before": True}
     return units
 
 
@@ -1329,7 +1708,10 @@ def _plan_paint_mv(phrases: list[dict], beats: list[str],
     chapters with a brush wipe between. Music OFF by default (user
     rule) — the beat grid is the timeline skeleton, no track muxed."""
     units = _line_units(phrases, cap=8)
-    slot = 3.0  # 5 beats at BPM 100; every cut lands on the grid
+    # Slot from the longest line's reading time, snapped near the
+    # BPM grid (short lines no longer hang for a flat 3s).
+    longest = max((len(u["text"]) for u in units), default=0)
+    slot = round(min(3.6, max(2.4, longest / 11.0)), 2)
     return {
         "lines": units, "slot": slot, "bpm": 100, "music": False,
         "duration": round(len(units) * slot, 2),
@@ -1405,7 +1787,8 @@ def _plan_stick_toon(phrases: list[dict], beats: list[str],
     allows reusing him) acts out each caption line; washes/props are
     generic coded motifs, never the example's bed/alarm/mug gag."""
     units = _line_units(phrases, cap=6)
-    slot = 3.0  # 6 beats at 120bpm
+    longest = max((len(u["text"]) for u in units), default=0)
+    slot = round(min(3.6, max(2.4, longest / 11.0)), 2)
     return {
         "captions": units, "slot": slot,
         "duration": round(len(units) * slot, 2),
@@ -1418,20 +1801,32 @@ def _plan_vox_explainer(phrases: list[dict], beats: list[str],
     (engine asserts 8-16s), headline + VO-timed subtitles. Phrases
     group into up to 3 beats; subtitle timings are authored stand-ins
     (no VO in the silent autonomous render). Music OFF by default."""
+    # Group by spoken duration, not phrase count (Wave 20: three
+    # short phrases became three 8s beats = 24s of dead air). A beat
+    # holds ~11s of phrases; at most 3 beats.
     groups: list[list[dict]] = []
-    if len(phrases) <= 2:
-        groups = [[p] for p in phrases]
-    else:
-        per = -(-len(phrases) // 3)  # ceil
-        groups = [phrases[i:i + per] for i in range(0, len(phrases), per)]
+    current: list[dict] = []
+    current_dur = 0.0
+    for p in phrases:
+        if current and current_dur + p["duration"] > 11.0 \
+                and len(groups) < 2:
+            groups.append(current)
+            current, current_dur = [], 0.0
+        current.append(p)
+        current_dur += p["duration"]
+    if current:
+        groups.append(current)
     vox_beats = []
     for group in groups:
         headline = group[0]["keyword"] or _keyword_of(title) or "THE IDEA"
         vox_beats.append({
             "headline": _short_label(headline, 14),
             "subtitles": _line_units(group, cap=8),
+            # 8.1 floor, not 8.0: t_cursor float accumulation made an
+            # exact-8.0 beat 7.999... and the template assert killed
+            # the whole autonomous vox render (Wave 39 spot render).
             "duration": round(max(
-                8.0, min(14.0, sum(p["duration"] for p in group) + 3.0)
+                8.1, min(14.0, sum(p["duration"] for p in group) + 3.0)
             ), 2),
         })
     return {
@@ -1492,6 +1887,10 @@ def plan_autonomous_script(key: str, beats: list[str],
     )
     spec = {
         "title": (title or "Untitled")[:120],
+        # Beat-cascade plans (neuronvisuals) report their own
+        # dropped count; phrase caps do not drop their ending.
+        "phrases_dropped": plan.get("beats_dropped", sum(
+            int(p.get("dropped_before") or 0) for p in phrases)),
         "phrases": phrases,
         "beats": clean,
         "plan": plan,
@@ -1551,9 +1950,12 @@ def caption_svg_js(captions, t_start, slot, y=1740, size=40, fill="#FFFFFF"):
         svg += (f'<text id="cap{i}" x="540" y="{y}" text-anchor="middle" '
                 f'font-family="Poppins, sans-serif" font-size="{size}" '
                 f'fill="{fill}" opacity="0">{tspans}</text>')
-        js.append(f'tl.to("#cap{i}", {{opacity: 1, duration: 0.4}}, {t0:.2f});')
-        js.append(f'tl.to("#cap{i}", {{opacity: 0, duration: 0.4}}, '
-                  f'{t0 + slot - 0.4:.2f});')
+        # Wave 118: hold full opacity to the slot boundary, then a
+        # fast exit while the next caption fades in — 0.4s fades on
+        # both sides left boundary frames captionless/faint.
+        js.append(f'tl.to("#cap{i}", {{opacity: 1, duration: 0.15}}, {t0:.2f});')
+        js.append(f'tl.to("#cap{i}", {{opacity: 0, duration: 0.15}}, '
+                  f'{t0 + slot:.2f});')
     return svg, js
 
 '''
@@ -1660,7 +2062,7 @@ from template import Film
 import motifs  # noqa: F401  (attaches scene devices to Film)
 import props  # noqa: F401  (attaches floor builder)
 
-lines = plan["lines"]
+entries = plan["entries"]
 slot = plan["slot"]
 dur = plan["duration"]
 film = Film(spec.get("title") or "Untitled", dur, assets_dir=SHARED, seed=7)
@@ -1670,24 +2072,51 @@ svg += film.figure("hero", 540, 1440, H=518, pose="stand")
 svg += film.fx.dust("dua", 100, 980, 800, 1400, n=24, t0=0.0,
                     dur=max(1.0, dur - 0.6), seed=7)
 film.scene("A", svg, t0=0.0)
-n_phrases = len(plan["keywords"])
-events = [(0.4 + i * slot, i + 1) for i in range(n_phrases)]
+n_beats = len(plan["keywords"])
+events = [(0.4 + i * slot, i + 1) for i in range(n_beats)]
 film.m_ticker("nv", "BEATS", [(0.4, 0)] + events, 880, 680)
+# Wave 57 paging cascade: ONE bubble/zone (a second cascade instance
+# would HUD-collide with the first), lines appended manually with
+# unique ids so pages can turn inside the bubble. m_thought_cascade
+# with no lines creates just the bubble + zone registration; the
+# template's thought_reset reuses element ids, so it cannot page.
 film.m_thought_cascade(
-    "th", 140, 350,
-    [(0.5 + e["phrase"] * slot, e["text"]) for e in plan["entries"]],
-    bubble_w=700, size=27, lh=40, max_lines=len(lines), t0=0.4)
+    "th", 140, 350, [], bubble_w=700, size=27, lh=40,
+    max_lines=max(1, plan.get("max_page_lines") or len(entries)),
+    t0=0.4)
+page_ids = {}
+for idx, entry in enumerate(entries):
+    lid = f"nv{idx}"
+    page_ids.setdefault(entry["page"], []).append(lid)
+    t_in = 0.5 + entry["beat"] * slot
+    yy = 350 + entry["row"] * 40
+    film._ui.append(
+        f'<text id="{lid}" x="140" y="{yy}" text-anchor="start" '
+        f'class="thought" font-size="27" opacity="0">'
+        f'{film.esc(entry["text"].upper())}</text>')
+    film.js(f'tl.to("#{lid}", {{opacity: 1, y: -8, duration: 0.3, '
+            f'ease: "power2.out"}}, {t_in:.2f});', t_in + 0.3)
+# Page turns: fade the previous page out just before the next
+# page's first beat lands, so no beat is ever dropped for space.
+for page_idx, page in enumerate(plan["pages"]):
+    if page_idx == 0:
+        continue
+    t_turn = 0.5 + page["beats"][0] * slot
+    for lid in page_ids.get(page_idx - 1, []):
+        film.js(f'tl.to("#{lid}", {{opacity: 0, duration: 0.3}}, '
+                f'{max(0.0, t_turn - 0.32):.2f});', t_turn)
 poses = ["talk_a", "talk_b", "proclaim", "pump", "wave", "point_up"]
-for i in range(n_phrases):
+for i in range(n_beats):
     film.pose("hero", poses[i % len(poses)], 0.5 + i * slot, dur=0.35)
-film.pose("hero", "stand", 0.5 + n_phrases * slot, dur=0.35)
+film.pose("hero", "stand", 0.5 + n_beats * slot, dur=0.35)
 film.idle("hero", 0.0, dur - 0.6, phase=0.3)
 if plan.get("twist"):
     # Below the cascade bubble (bottom ~743), above the figure head.
     film.twist(plan["twist"] + ".", dur - 1.5, y=800)
 film.build(os.path.join(OUT, "index.html"))
 copy_assets(["gsap.min.js", "Silkscreen-Regular.ttf"])
-print(f"autonomous build: neuronvisuals {n_phrases} beats {dur:.1f}s")
+print(f"autonomous build: neuronvisuals {n_beats} beats "
+      f"{plan.get('page_count', 1)} pages {dur:.1f}s")
 '''
 
 _PAINT_BUILD = _BUILD_PREAMBLE + '''
@@ -1736,6 +2165,11 @@ def draw_points(shape):
 
 
 half = (len(lines) + 1) // 2
+# Wave 118: chapters first, then shots, then the wipe — DOM order
+# is paint order, and chapter 2's paper used to fade in OVER the
+# outgoing lyric. Shots start exactly on the slot boundary (the
+# +0.1 offset plus the scene fade left a captionless gap); the
+# lyric overlay crossfades at the boundary inside template.shot.
 for chapter in range(2):
     start = 0 if chapter == 0 else half
     end = half if chapter == 0 else len(lines)
@@ -1747,16 +2181,18 @@ for chapter in range(2):
                  t_out=end * slot,
                  washes=[(540, 700, 380, 260, wash_a),
                          (300, 1300, 300, 200, wash_b)])
-    if chapter == 1:
-        film.wipe(start * slot)
-    for i in range(start, end):
-        keyword = lines[i]["keyword"].lower() or None
-        film.shot(f"s{i + 1}", lines[i]["text"],
-                  t0=i * slot + 0.1, t1=(i + 1) * slot,
-                  draw=draw_points(i % 6),
-                  wash=(540, 840, 320, 210,
-                        wash_a if i % 2 == 0 else wash_b),
-                  keyword=keyword)
+for i, line in enumerate(lines):
+    _paper, wash_a, wash_b = palettes[(0 if i < half else 1)
+                                      % len(palettes)]
+    keyword = line["keyword"].lower() or None
+    film.shot(f"s{i + 1}", line["text"],
+              t0=i * slot, t1=(i + 1) * slot,
+              draw=draw_points(i % 6),
+              wash=(540, 840, 320, 210,
+                    wash_a if i % 2 == 0 else wash_b),
+              keyword=keyword)
+if half < len(lines):
+    film.wipe(half * slot)
 film.build(os.path.join(OUT, "index.html"))
 copy_assets(["gsap.min.js", "Poppins-Regular.ttf", "Poppins-Bold.ttf"])
 print(f"autonomous build: paint-mv {len(lines)} lines {dur:.1f}s music=off")
@@ -1907,9 +2343,14 @@ for i, cap in enumerate(captions):
     else:
         film.shake("dave", t + 0.9, dur=0.45, amp=20)
     punch = (cap["keyword"].lower(),) if cap["keyword"] else ()
-    # Tight caption window: 0.4/0.2 margins left a 0.6s caption-less
-    # gap at every beat boundary (frame QA 2026-12-17).
-    film.caption(f"c{i + 1}", t + 0.15, t + slot - 0.05, cap["text"],
+    # Wave 118: caption holds full opacity to the beat boundary.
+    # The template fades out over the last 0.12s of the window, so
+    # the window ends 0.12s PAST the boundary and the next caption
+    # starts exactly on it — the old t+0.15..t+slot-0.05 window
+    # left ~0.5s captionless/faint at every boundary (Wave 111
+    # 50% frame). Brief overlap while the old caption exits upward
+    # and the new one pops in; never an empty frame.
+    film.caption(f"c{i + 1}", t, t + slot + 0.12, cap["text"],
                  punch=punch)
 film.build(os.path.join(OUT, "index.html"))
 copy_assets(["gsap.min.js", "Poppins-Bold.ttf"])
@@ -1961,17 +2402,33 @@ t_cursor = 0.0
 for i, beat in enumerate(vox_beats):
     film.beat(f"b{i + 1}", beat["headline"], t_in=t_cursor,
               t_out=t_cursor + beat["duration"], tape=i)
-    # Frame QA 2026-12-17: img=None renders empty torn-paper
-    # rectangles — a placeholder, not a visual. Overlay a coded
-    # collage card carrying the beat's actual idea (keyword + the
-    # beat's own words) so the frame has content without art supply.
+    # Frame QA 2026-12-17: img=None renders torn-paper rectangles —
+    # a placeholder, not a visual. Overlay a coded collage card
+    # carrying the beat's actual idea (keyword + the beat's own
+    # words) so the frame has content without art supply.
+    # Wave 118: the card is sized to COVER the coded scraps behind
+    # it (dark scrap bottom ~1320px; only the patterned collage bed
+    # peeks out as a frame) and carries a coded motif row, so no
+    # empty dark rectangle reads as a missing-image slot.
     idea = " ".join(sub["text"] for sub in beat["subtitles"])
-    if len(idea) > 110:
-        idea = idea[:109].rsplit(" ", 1)[0] + "…"
+    # Wave 39: 110-char cap cut the card mid-sentence ("the new
+    # pathway…"). The card holds ~170 chars at a smaller face.
+    idea_fs = 40 if len(idea) <= 110 else 34
+    if len(idea) > 175:
+        idea = idea[:174].rsplit(" ", 1)[0] + "…"
     rot = -2 if i % 2 == 0 else 2
+    bar_heights = [46, 84, 62, 118, 92] if i % 2 == 0 \
+        else [92, 58, 118, 70, 46]
+    motif = "".join(
+        f'<div style="width:64px;height:{h}px;'
+        f'background:{accent if n % 2 == 0 else "#221C15"};'
+        f'border-radius:8px 8px 0 0"></div>'
+        for n, h in enumerate(bar_heights))
     film._html.append(
         f'<div class="scene" id="card{i + 1}" style="opacity:0">'
-        f'<div style="position:absolute;left:190px;top:620px;width:700px;'
+        f'<div style="position:absolute;left:150px;top:560px;width:780px;'
+        f'min-height:800px;box-sizing:border-box;display:flex;'
+        f'flex-direction:column;justify-content:center;'
         f'background:#FFFDF6;padding:56px 48px;transform:rotate({rot}deg);'
         f'box-shadow:0 14px 36px rgba(34,28,21,0.35);text-align:center;'
         f'font-family:Poppins,sans-serif">'
@@ -1981,8 +2438,12 @@ for i, beat in enumerate(vox_beats):
         f'color:#221C15;margin:18px 0">{esc(beat["headline"])}</div>'
         f'<div style="height:10px;background:{accent};margin:10px 120px">'
         f'</div>'
-        f'<div style="font-size:40px;line-height:1.35;color:#4A3F33;'
-        f'margin-top:22px">{esc(idea)}</div>'
+        f'<div class="vox-motif" aria-hidden="true" '
+        f'style="display:flex;align-items:flex-end;'
+        f'justify-content:center;gap:22px;margin:30px 0 6px">'
+        f'{motif}</div>'
+        f'<div style="font-size:{idea_fs}px;line-height:1.35;color:#4A3F33;'
+        f'margin-top:22px;overflow-wrap:anywhere">{esc(idea)}</div>'
         f'</div></div>')
     film.js(f'tl.to("#card{i + 1}", {{opacity: 1, duration: 0.5}}, '
             f'{t_cursor + 0.4:.2f});')
@@ -2105,14 +2566,16 @@ def render_motion_script(key: str, beats: list[str],
                          user_id: int | None = None,
                          image_supplier=None,
                          pool_media: list | None = None,
-                         pool_labels: list | None = None) -> dict:
-    """Fresh build + HyperFrames render to MP4 (silent).
+                         pool_labels: list | None = None,
+                         audio: bool = True) -> dict:
+    """Fresh build + HyperFrames render to MP4 (+ wave-16 audio).
 
     Same contract as :func:`render_motion_template`, but the
     composition is built from ``beats`` (plus gateway art or the
     user's pool media, per template) instead of the shipped
-    example. No voice-over is muxed: the karaoke timings are authored
-    stand-ins, like the example build. raw_footage_topic_video is an
+    example. Wave 16 muxes audio per ``motion_audio_policy`` (free
+    TTS VO + synthesized pad/SFX; paint-mv/raw stay silent by rule,
+    labeled in ``result["audio"]``). raw_footage_topic_video is an
     ffmpeg assembly, not a HyperFrames comp: its build already
     returns ``video_path`` and no HyperFrames pass runs.
     """
@@ -2133,7 +2596,201 @@ def render_motion_script(key: str, beats: list[str],
     build_dir = Path(built["index_html"]).parent
     result.update(_render_hyperframes(key, build_dir, out_dir,
                                       fps=fps, tmpdir=tmpdir))
+    if audio and result.get("video_path"):
+        # Wave 16: fill the silent gap (VO/pad/SFX per policy).
+        # Audio failure never fails the render — status is labeled.
+        audio_status = mux_motion_audio(
+            result["video_path"], key, beats, out_dir)
+        result["audio"] = audio_status
+        result["video_path"] = audio_status["video_path"]
     return result
+
+# ---------------------------------------------------------------------------
+# Wave 16 audio: motion renders were silent for every template.
+# Honest free supply only:
+# - VO via the existing free TTS chain (Kokoro -> edge-tts, tts.py);
+#   failure keeps the render and labels vo="unavailable: ..." —
+#   never fake/placeholder voice, never a failed render for audio.
+# - Music bed is a LOCALLY SYNTHESIZED chord pad (stdlib sine
+#   synthesis, labeled "synthesized-pad", not a music library) +
+#   soft pop SFX at beat boundaries.
+# - User rule preserved: paint-mv + vox-explainer music OFF
+#   (vox gets VO + paper pops only; paint-mv stays silent with
+#   lyric captions, labeled). raw_footage stays silent by design
+#   (neither side's audio is mixed in).
+# ---------------------------------------------------------------------------
+
+VO_TEMPLATES: frozenset[str] = frozenset({
+    "vox-explainer", "she-explained", "neuronvisuals",
+    "mindsetvibrations", "big-number", "explode-view", "stick-toon",
+    "colored-pencil", "storyboard-film",
+})
+PAD_TEMPLATES: frozenset[str] = frozenset({
+    "mindsetvibrations", "big-number", "explode-view",
+    "neuronvisuals", "she-explained", "stick-toon", "colored-pencil",
+    "storyboard-film", "product-video",
+})
+
+
+def motion_audio_policy(key: str) -> dict:
+    """What audio a template gets, and why (pure, testable)."""
+    if key == "paint-mv":
+        return {"vo": False, "pad": False, "sfx": False,
+                "reason": "music off by user rule; lyric captions carry it"}
+    if key == "raw_footage_topic_video":
+        return {"vo": False, "pad": False, "sfx": False,
+                "reason": "footage audio excluded by design"}
+    return {"vo": key in VO_TEMPLATES, "pad": key in PAD_TEMPLATES,
+            "sfx": True,
+            "reason": ("VO-first explainer, music off by user rule"
+                       if key == "vox-explainer" else
+                       "free TTS VO + synthesized pad under it"
+                       if key in VO_TEMPLATES else
+                       "synthesized pad + SFX (promo, no VO)")}
+
+
+def _synth_bed_wav(path: Path, duration: float, *, pad: bool,
+                   pop_times: list[float]) -> Path:
+    """Synthesize the bed: Am-F-C-G sine pad (slow crossfades,
+    low volume) + soft pops. Stdlib only, deterministic."""
+    import math
+    import struct
+    import wave
+
+    sr = 22050
+    n = max(1, int(duration * sr))
+    chords = [[220.0, 261.63, 329.63], [174.61, 220.0, 261.63],
+              [196.0, 261.63, 329.63], [164.81, 196.0, 246.94]]
+    chord_len = 4.0
+    samples = [0.0] * n
+    if pad:
+        for i in range(n):
+            t = i / sr
+            idx = int(t // chord_len) % len(chords)
+            frac = (t % chord_len) / chord_len
+            # crossfade into next chord over the last 25%
+            nxt = chords[(idx + 1) % len(chords)]
+            mix = max(0.0, (frac - 0.75) / 0.25)
+            v = 0.0
+            for f in chords[idx]:
+                v += math.sin(2 * math.pi * f * t) * (1 - mix)
+                v += 0.35 * math.sin(4 * math.pi * f * t) * (1 - mix)
+            for f in nxt:
+                v += math.sin(2 * math.pi * f * t) * mix
+                v += 0.35 * math.sin(4 * math.pi * f * t) * mix
+            fade = min(1.0, t / 0.8, max(0.0, (duration - t) / 1.2))
+            samples[i] += v * 0.055 * fade
+    for pt in pop_times:
+        start = int(pt * sr)
+        for j in range(int(0.09 * sr)):
+            if start + j >= n:
+                break
+            t = j / sr
+            samples[start + j] += (math.sin(2 * math.pi * (620 - 2600 * t) * t)
+                                   * math.exp(-t * 55) * 0.16)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(b"".join(
+            struct.pack("<h", int(max(-0.95, min(0.95, s)) * 32767))
+            for s in samples))
+    return path
+
+
+def _probe_duration(path: str | Path) -> float:
+    """ffprobe format duration (works for audio-only files too,
+    unlike _probe_video which requires a video stream)."""
+    probe = _which_or_none("ffprobe")
+    if not probe:
+        raise MotionDesignPrereqError("ffprobe is missing")
+    proc = subprocess.run(
+        [probe, "-v", "error", "-show_entries", "format=duration",
+         "-of", "json", str(path)], capture_output=True, text=True,
+        timeout=60)
+    if proc.returncode != 0:
+        raise MotionDesignError(
+            f"ffprobe failed for {path}: {proc.stderr.strip()[-300:]}")
+    return float(json.loads(proc.stdout)["format"]["duration"])
+
+
+def mux_motion_audio(video_path: str | Path, key: str,
+                     beats: list[str], out_dir: str | Path,
+                     *, voice_synth=None,
+                     beat_times: list[float] | None = None) -> dict:
+    """Mux VO/pad/SFX onto a silent motion render. Never raises:
+    any audio failure returns the original video + labeled status.
+    ``voice_synth(text, path)`` injectable for tests; default is the
+    free TTS chain with a bounded timeout."""
+    video = Path(video_path)
+    policy = motion_audio_policy(key)
+    status = {"policy": policy, "vo": "off", "pad": "off",
+              "sfx": "off", "video_path": str(video)}
+    if not (policy["vo"] or policy["pad"] or policy["sfx"]):
+        status["vo"] = status["pad"] = "silent-by-design"
+        return status
+    try:
+        duration = _probe_duration(video)
+        work = Path(out_dir) / "audio"
+        work.mkdir(parents=True, exist_ok=True)
+        pops = beat_times or []
+        if not pops and beats:
+            step = duration / max(1, len(beats))
+            pops = [round(i * step, 2) for i in range(len(beats))]
+        bed = _synth_bed_wav(work / "bed.wav", duration,
+                             pad=bool(policy["pad"]),
+                             pop_times=pops if policy["sfx"] else [])
+        status["pad"] = "synthesized-pad" if policy["pad"] else "off"
+        status["sfx"] = f"{len(pops)} pops" if policy["sfx"] else "off"
+        inputs = ["-i", str(video), "-i", str(bed)]
+        vo_path = None
+        if policy["vo"] and beats:
+            vo_path = work / "vo.wav"
+            try:
+                if voice_synth is not None:
+                    voice_synth(" ".join(beats), vo_path)
+                else:
+                    from backend.video_pipeline.tts import speak
+                    speak(" ".join(beats), vo_path, timeout_s=30)
+                if not vo_path.is_file() or vo_path.stat().st_size == 0:
+                    raise MotionDesignError("TTS produced no audio")
+                status["vo"] = "free-tts"
+            except Exception as exc:  # labeled, render survives
+                status["vo"] = f"unavailable: {str(exc)[:160]}"
+                vo_path = None
+        out = work / "with-audio.mp4"
+        if vo_path:
+            vo_dur = _probe_duration(vo_path)
+            tempo = min(1.25, max(1.0, vo_dur / max(1.0, duration - 0.3)))
+            if tempo > 1.01:
+                status["vo_tempo"] = round(tempo, 3)
+            filt = (f"[2:a]atempo={tempo:.3f},volume=1.0[vo];"
+                    f"[1:a]volume=0.85[bed];"
+                    f"[vo][bed]amix=inputs=2:normalize=0,"
+                    f"alimiter=limit=0.95,atrim=0:{duration:.2f}[a]")
+            inputs += ["-i", str(vo_path)]
+        else:
+            filt = (f"[1:a]volume=1.0,alimiter=limit=0.95,"
+                    f"atrim=0:{duration:.2f}[a]")
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", *inputs,
+             "-filter_complex", filt, "-map", "0:v", "-map", "[a]",
+             "-t", f"{duration:.2f}",
+             "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+             "-movflags", "+faststart", str(out)],
+            capture_output=True, text=True, timeout=300)
+        if proc.returncode != 0 or not out.is_file() \
+                or out.stat().st_size == 0:
+            raise MotionDesignError(
+                f"audio mux failed: {(proc.stderr or '')[-400:]}")
+        status["video_path"] = str(out)
+        return status
+    except Exception as exc:
+        status["error"] = str(exc)[:300]
+        status["video_path"] = str(video)
+        return status
+
 
 # ---------------------------------------------------------------------------
 # Gateway-art templates: colored-pencil + storyboard-film (wave 4).
@@ -2164,7 +2821,9 @@ COLORED_PENCIL_STYLE = (
 )
 
 
-def colored_pencil_illustration_prompt(beat: str, title: str = "") -> str:
+def colored_pencil_illustration_prompt(beat: str, title: str = "",
+                                       *, index: int = 0,
+                                       total: int = 0) -> str:
     """One style-anchored illustration prompt per beat.
 
     Skill injection: the colored-pencil template skill (compact
@@ -2176,9 +2835,19 @@ def colored_pencil_illustration_prompt(beat: str, title: str = "") -> str:
     from backend.skill_injection import inject_into_prompt
 
     topic = f" The video is titled {title!r}." if title else ""
+    # Wave 20 prompt-capture review: panels had no shot position, no
+    # character/style continuity across beats, no caption safe area,
+    # and the beat's words could be rendered as text in the drawing.
+    shot = (f" This is illustration {index + 1} of {total} in one "
+            "continuous story: keep the same characters, clothes, "
+            "palette and paper across every illustration."
+            if total > 1 else "")
     prompt, _block = inject_into_prompt(
-        f"{COLORED_PENCIL_STYLE}{topic} "
-        f"Draw exactly this moment: {beat}",
+        f"{COLORED_PENCIL_STYLE}{topic}{shot} "
+        "Vertical 9:16. Keep the main subject in the upper two-thirds "
+        "and leave the bottom quarter as calm empty paper (captions "
+        "are added there later). Draw exactly this moment as a scene "
+        f"\u2014 do not write its words in the image: {beat}",
         template_id="colored-pencil", compact=True)
     return prompt
 
@@ -2210,7 +2879,8 @@ def gateway_image_supplier(*, user_id: int | None = None,
             row = gateway.enqueue(
                 db, kind="image",
                 prompt={"prompt": prompt},
-                params={"aspect_ratio": "9:16", "purpose": purpose},
+                params={"aspect_ratio": "9:16", "purpose": purpose,
+                        "template_key": purpose},
                 user_id=user_id)
             done = gateway.wait_for_result(
                 db, request_id=row.id, timeout_s=timeout_s)
@@ -2252,8 +2922,14 @@ def gateway_image_supplier(*, user_id: int | None = None,
                 shutil.copyfile(src, dest)
         elif media_url.startswith(("http://", "https://")):
             try:
-                with urllib.request.urlopen(media_url, timeout=120) as resp:
-                    dest.write_bytes(resp.read())
+                from backend.security.http import safe_get
+                resp = safe_get(media_url, max_bytes=25 * 1024 * 1024,
+                                timeout=120)
+                if resp.status_code >= 400:
+                    raise MotionDesignError(
+                        f"{purpose} art supply unavailable: gateway "
+                        f"media download returned {resp.status_code}")
+                dest.write_bytes(resp.content)
             except Exception as exc:
                 raise MotionDesignError(
                     f"{purpose} art supply unavailable: could not "
@@ -2331,7 +3007,8 @@ def build_colored_pencil_gateway_html(beats: list[str],
     art_dir = Path(out_dir) / "colored-pencil-art"
     art_dir.mkdir(parents=True, exist_ok=True)
     for i, beat in enumerate(clean):
-        prompt = colored_pencil_illustration_prompt(beat, short_title)
+        prompt = colored_pencil_illustration_prompt(
+            beat, short_title, index=i, total=len(clean))
         prompts.append(prompt)
         dest = art_dir / f"beat{i + 1}.png"
         try:
@@ -2621,7 +3298,22 @@ _STORYBOARD_VERBS = ("zoom_in", "pan", "zoom_out", "hold",
                      "parallax", "zoom_in")
 
 
-def storyboard_panel_prompt(beat: str, title: str = "") -> str:
+_VERB_FRAMING = {
+    "zoom_in": "frame slightly wide with headroom (the shot slowly "
+               "zooms in, so keep the subject centred)",
+    "zoom_out": "frame the subject large and centred (the shot "
+                "slowly zooms out to reveal the setting)",
+    "pan": "compose with the subject off-centre and clear space "
+           "beside it (the shot pans across)",
+    "parallax": "separate foreground, subject and background layers "
+                "clearly (the shot parallaxes across them)",
+    "hold": "a locked-off, balanced composition (the shot holds)",
+}
+
+
+def storyboard_panel_prompt(beat: str, title: str = "", *,
+                            index: int = 0, total: int = 0,
+                            verb: str = "") -> str:
     """One style-anchored storyboard panel prompt per beat/shot.
 
     Skill injection: the storyboard-film template skill (compact
@@ -2631,8 +3323,19 @@ def storyboard_panel_prompt(beat: str, title: str = "") -> str:
     from backend.skill_injection import inject_into_prompt
 
     topic = f" The film is titled {title!r}." if title else ""
+    # Wave 20: the panel prompt never told the model the shot's
+    # camera verb (framing must survive the zoom/pan crop), its
+    # position in the film, or to keep characters consistent.
+    shot = (f" Panel {index + 1} of {total} in one continuous film: "
+            "same characters, wardrobe, palette and lighting across "
+            "every panel." if total > 1 else "")
+    framing = (f" Camera: {_VERB_FRAMING[verb]}."
+               if verb in _VERB_FRAMING else "")
     prompt, _block = inject_into_prompt(
-        f"{STORYBOARD_STYLE}{topic} Shot: {beat}",
+        f"{STORYBOARD_STYLE}{topic}{shot}{framing} "
+        "Vertical 9:16, subject in the upper-middle, calm darker "
+        "lower third (a caption band is burned there later). "
+        f"Shot \u2014 draw the moment, never its words: {beat}",
         template_id="storyboard-film", compact=True)
     return prompt
 
@@ -2729,7 +3432,9 @@ def _label_storyboard_panel(src: Path, dest: Path, beat: str) -> Path:
     words, lines, line = beat.split(), [], ""
     for word in words:
         trial = f"{line} {word}".strip()
-        if text_length_mixed(draw, trial, font=cap_font) > 940 and line:
+        # 760 wrap + 150..930 band: camera pan/zoom crops ~100px a
+        # side and Wave 39 frames clipped caption text at the edge.
+        if text_length_mixed(draw, trial, font=cap_font) > 760 and line:
             lines.append(line)
             line = word
         else:
@@ -2739,7 +3444,7 @@ def _label_storyboard_panel(src: Path, dest: Path, beat: str) -> Path:
     lines = lines[:3]
     band_h = 64 + len(lines) * 66
     band_bottom = 1920 - 200
-    draw.rectangle([90, band_bottom - band_h, 990, band_bottom],
+    draw.rectangle([150, band_bottom - band_h, 930, band_bottom],
                    fill=(10, 10, 14, 195))
     y = band_bottom - band_h + 30
     for text in lines:
@@ -2829,7 +3534,9 @@ def build_storyboard_gateway_html(beats: list[str],
     art_dir.mkdir(parents=True, exist_ok=True)
     shots, prompts = [], []
     for i, beat in enumerate(clean):
-        prompt = storyboard_panel_prompt(beat, short_title)
+        prompt = storyboard_panel_prompt(
+            beat, short_title, index=i, total=len(clean),
+            verb=_STORYBOARD_VERBS[i % len(_STORYBOARD_VERBS)])
         prompts.append(prompt)
         supplied = _supply_gateway_art(
             supplier, prompt, art_dir / f"raw{i + 1}.png",
@@ -3055,7 +3762,7 @@ def build_product_pool_html(beats: list[str], out_dir: str | Path,
             clean[2] if len(clean) > 2 else clean[-1], 26),
         "feature_sub": _short_label(clean[-1], 34),
         "brand": brand,
-        "tagline": _short_label(clean[-1], 40),
+        "tagline": _short_label(clean[-1], 64),
     }
     spec_doc = {"title": brand.title(), "beats": clean, "plan": plan}
     skills_loaded = load_template_skill_playbooks("product-video")
@@ -3097,9 +3804,42 @@ def build_product_pool_html(beats: list[str], out_dir: str | Path,
 
 
 def _drawtext_safe(text: str, limit: int = 42) -> str:
-    cleaned = re.sub(r"[':\\%]", " ", str(text or ""))
+    # % survives (stats matter: "87%"); _dt escapes it for drawtext
+    # expansion at filter-build time instead of stripping it.
+    cleaned = re.sub(r"[':\\]", " ", str(text or ""))
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return _short_label(cleaned, limit)
+
+
+def _dt(text: str) -> str:
+    """Escape drawtext expansion chars inside a quoted text= value."""
+    # Two backslashes: filtergraph parsing eats one level, then
+    # drawtext expansion eats the second (verified vs ffmpeg).
+    return str(text).replace("%", r"\\%")
+
+
+def _wrap_caption_lines(text: str, width: int = 38,
+                        max_lines: int = 4) -> tuple[list[str], bool]:
+    """Wrap a beat for the raw-footage caption band. Returns
+    (lines, truncated) — truncation is recorded in the EDL, never
+    silent (Wave 54 frame: caption cut mid-phrase, 'EVERY SINGLE')."""
+    words = str(text or "").split()
+    lines, current = [], ""
+    for word in words:
+        candidate = f"{current} {word}".strip()
+        if len(candidate) <= width or not current:
+            current = candidate
+        else:
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    if len(lines) > max_lines:
+        kept = lines[:max_lines]
+        kept[-1] = _short_label(" ".join(lines[max_lines - 1:]),
+                                width) or kept[-1]
+        return kept, True
+    return lines, False
 
 
 def build_raw_footage_pool_video(beats: list[str],
@@ -3109,21 +3849,25 @@ def build_raw_footage_pool_video(beats: list[str],
                                  pool_labels: list | None = None) -> dict:
     """Raw-footage comparison assembled from the user's own clips.
 
-    The EDL is built from the first two pool clips (least-recently
-    used first, chosen by the caller): up to 3 matched pairs, same
-    order both sides, fixed side-by-side layout with side labels —
-    the template's grammar. Assembly is one ffmpeg pass at
-    ultrafast/1-thread (free-tier memory lesson) with NO audio:
-    neither side's audio is mixed in, and the choice is named in
-    the result. Short/empty pool raises the upload reason.
-    """
+    Wave 57 multi-pair sequencing: pool clips pair up successively
+    — (1,2), (3,4), (5,6) — and pairs rotate across beats with
+    hard cuts, one segment per beat, the beat wrapped as the
+    segment caption (ending beat included; >10 beats keeps the
+    first 9 + the ending and records the drop). A single pair
+    (2-clip pool) still sequences every beat at advancing matched
+    offsets. Before, only the first two clips and (for short
+    clips) a single pair/first phrase ever showed. Assembly is one
+    ffmpeg pass at ultrafast/1-thread (free-tier memory lesson)
+    with NO audio: neither side's audio is mixed in, and the
+    choice is named in the result. Short/empty pool raises the
+    upload reason."""
     paths = [Path(p) for p in (pool_media or [])]
     if len(paths) < POOL_MIN_ITEMS["footage"]:
         raise _pool_shortfall("raw_footage_topic_video", len(paths))
     clean = _clean_beats(beats)
     labels = [str(x) for x in (pool_labels or [])]
-    sides = []
-    for i, path in enumerate(paths[:2]):
+    clips = []
+    for i, path in enumerate(paths[:6]):
         if not path.is_file() or path.stat().st_size == 0:
             raise MotionDesignError(
                 f"Motion template 'raw_footage_topic_video': pool "
@@ -3137,21 +3881,58 @@ def build_raw_footage_pool_video(beats: list[str],
                 f"{info['duration']:.1f}s — clips need at least 2s.")
         label = (labels[i] if i < len(labels) and labels[i]
                  else path.stem)
-        sides.append({"path": path, "duration": info["duration"],
-                      "label": _drawtext_safe(label, 26) or f"SIDE {i+1}"})
-    shortest = min(s["duration"] for s in sides)
-    pairs = 3 if shortest >= 9 else (2 if shortest >= 5 else 1)
-    pair_dur = round(min(4.0, shortest / pairs - 0.1), 2)
-    if pair_dur < 1.5:
-        pair_dur = round(shortest / pairs, 2)
+        clips.append({"path": path, "duration": info["duration"],
+                      "label": _drawtext_safe(label, 26)
+                      or f"CLIP {i + 1}"})
+    # Successive pairs; an odd trailing clip pairs with the first
+    # clip so it is sequenced too, never silently ignored.
+    pairs = []
+    for i in range(0, len(clips) - 1, 2):
+        pairs.append((clips[i], clips[i + 1]))
+    if len(clips) % 2 == 1 and len(clips) > 1:
+        pairs.append((clips[-1], clips[0]))
+    # One segment per beat (ending preserved past the cap).
+    dropped_beats = 0
+    if len(clean) > 10:
+        dropped_beats = len(clean) - 10
+        segment_beats = clean[:9] + [clean[-1]]
+    elif clean:
+        segment_beats = clean
+    else:
+        segment_beats = [f"Matched moment {i + 1}"
+                         for i in range(min(3, len(pairs)))]
+    # Segment duration from caption reading time, bounded by the
+    # shortest clip in its pair so trim never runs off the end.
+    segments = []
+    pair_uses: dict[int, int] = {}
+    for i, beat in enumerate(segment_beats):
+        pair_idx = i % len(pairs)
+        pair_uses[pair_idx] = pair_uses.get(pair_idx, 0) + 1
+        segments.append({"beat": beat, "pair_idx": pair_idx})
+    pair_use_seen: dict[int, int] = {}
     edl = []
-    for i in range(pairs):
-        start = round(i * (shortest / pairs), 2)
+    for i, seg in enumerate(segments):
+        pair_idx = seg["pair_idx"]
+        sides = pairs[pair_idx]
+        shortest = min(s["duration"] for s in sides)
+        seg_dur = round(min(shortest, max(
+            2.0, min(3.5, len(seg["beat"]) / 18.0))), 2)
+        use = pair_use_seen.get(pair_idx, 0)
+        pair_use_seen[pair_idx] = use + 1
+        uses = pair_uses[pair_idx]
+        # Reused pairs advance through matched offsets spread over
+        # the usable range; first use starts at 0.
+        span = max(0.0, shortest - seg_dur)
+        start = round(span * use / (uses - 1), 2) if uses > 1 else 0.0
+        caption_lines, truncated = _wrap_caption_lines(
+            _drawtext_safe(seg["beat"], 200))
         edl.append({
-            "id": i + 1, "start": start, "duration": pair_dur,
-            "moment": _drawtext_safe(
-                clean[i] if i < len(clean)
-                else f"Matched moment {i + 1}", 40),
+            "id": i + 1, "pair": pair_idx + 1,
+            "sides": [s["label"] for s in sides],
+            "start": start, "duration": seg_dur,
+            "moment": seg["beat"],
+            "caption_lines": caption_lines,
+            "caption_truncated": truncated,
         })
     skills_loaded = load_template_skill_playbooks(
         "raw_footage_topic_video")
@@ -3161,40 +3942,62 @@ def build_raw_footage_pool_video(beats: list[str],
     font = str((Path(out_dir) / "_shared" / "Poppins-Bold.ttf")
                .resolve())
     title_text = _drawtext_safe(title or "Two sides", 40) or "TWO SIDES"
+    # Inputs: every clip used by some pair, in pool order.
+    used_clips = []
+    for seg in edl:
+        for side in pairs[seg["pair"] - 1]:
+            if side not in used_clips:
+                used_clips.append(side)
+    input_idx = {id(c): n for n, c in enumerate(used_clips)}
     filters = []
-    for i, pair in enumerate(edl):
+    for i, seg in enumerate(edl):
+        sides = pairs[seg["pair"] - 1]
         for side_idx, tag in enumerate(("a", "b")):
+            src = input_idx[id(sides[side_idx])]
             filters.append(
-                f"[{side_idx}]trim=start={pair['start']}:"
-                f"duration={pair['duration']},setpts=PTS-STARTPTS,"
+                f"[{src}]trim=start={seg['start']}:"
+                f"duration={seg['duration']},setpts=PTS-STARTPTS,"
                 "fps=30,scale=540:960:force_original_aspect_ratio="
                 "increase,crop=540:960,setsar=1,"
                 f"drawtext=fontfile={font}:"
-                f"text='{sides[side_idx]['label']}':fontsize=34:"
+                f"text='{_dt(sides[side_idx]['label'])}':fontsize=34:"
                 "fontcolor=white:borderw=2:bordercolor=black:"
                 f"x=(w-text_w)/2:y=28[v{i}{tag}]")
+        caption_filters = [
+            f"drawtext=fontfile={font}:"
+            f"text='PAIR {seg['pair']} OF {len(pairs)} - "
+            f"BEAT {i + 1} OF {len(edl)}':fontsize=30:"
+            "fontcolor=#F4D375:borderw=2:bordercolor=black:"
+            "x=(w-text_w)/2:y=1360",
+        ]
+        lines = seg["caption_lines"]
+        size = 36 if len(lines) <= 2 else (32 if len(lines) == 3 else 28)
+        for j, line in enumerate(lines):
+            caption_filters.append(
+                f"drawtext=fontfile={font}:text='{_dt(line)}':"
+                f"fontsize={size}:fontcolor=white:borderw=2:"
+                "bordercolor=black:x=(w-text_w)/2:"
+                f"y={1416 + j * (size + 12)}")
         filters.append(
             f"[v{i}a][v{i}b]hstack=inputs=2,"
             "pad=1080:1920:0:360:black,"
-            f"drawtext=fontfile={font}:text='{title_text}':"
+            f"drawtext=fontfile={font}:text='{_dt(title_text)}':"
             "fontsize=46:fontcolor=white:borderw=2:"
             "bordercolor=black:x=(w-text_w)/2:y=170,"
+            + ",".join(caption_filters) + ","
             f"drawtext=fontfile={font}:"
-            f"text='PAIR {i + 1} - {pair['moment']}':fontsize=36:"
-            "fontcolor=#F4D375:borderw=2:bordercolor=black:"
-            "x=(w-text_w)/2:y=1400,"
-            f"drawtext=fontfile={font}:"
-            f"text='{sides[0]['label']} - {sides[1]['label']}':"
+            f"text='{_dt(sides[0]['label'])} - {_dt(sides[1]['label'])}':"
             "fontsize=26:fontcolor=white:borderw=1:"
             "bordercolor=black:x=(w-text_w)/2:y=1760"
             f"[p{i}]")
     filters.append(
-        "".join(f"[p{i}]" for i in range(pairs))
-        + f"concat=n={pairs}:v=1:a=0[vout]")
+        "".join(f"[p{i}]" for i in range(len(edl)))
+        + f"concat=n={len(edl)}:v=1:a=0[vout]")
     out_mp4 = build_dir / "out.mp4"
-    cmd = [
-        "ffmpeg", "-y", "-v", "error",
-        "-i", str(sides[0]["path"]), "-i", str(sides[1]["path"]),
+    cmd = ["ffmpeg", "-y", "-v", "error"]
+    for clip in used_clips:
+        cmd += ["-i", str(clip["path"])]
+    cmd += [
         "-filter_complex", ";".join(filters),
         "-map", "[vout]", "-an",
         "-c:v", "libx264", "-preset", "ultrafast", "-threads", "1",
@@ -3208,7 +4011,7 @@ def build_raw_footage_pool_video(beats: list[str],
             "Motion template 'raw_footage_topic_video' ffmpeg "
             f"assembly failed (exit {proc.returncode}): "
             f"{(proc.stderr or '')[-1200:]}")
-    duration = round(pair_dur * pairs, 2)
+    duration = round(sum(s["duration"] for s in edl), 2)
     review = build_dir / "index.html"
     review.write_text(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
@@ -3219,24 +4022,27 @@ def build_raw_footage_pool_video(beats: list[str],
         "<video src=\"out.mp4\" controls loop "
         "style=\"width:540px\"></video>"
         "<p>Sources: your own uploaded footage pool — "
-        f"A: {sides[0]['label']} ({sides[0]['path'].name}), "
-        f"B: {sides[1]['label']} ({sides[1]['path'].name}). "
-        "Audio: none (neither side mixed in).</p>"
-        f"<p>EDL pairs: {json.dumps(edl)}</p>"
+        + ", ".join(f"{c['label']} ({c['path'].name})"
+                    for c in used_clips)
+        + ". Audio: none (neither side mixed in).</p>"
+        f"<p>EDL segments: {json.dumps(edl)}</p>"
         "</body></html>", encoding="utf-8")
     return {
         "key": "raw_footage_topic_video",
         "index_html": str(review),
         "work_dir": str(work),
         "skills_loaded": skills_loaded,
-        "scenes": pairs,
+        "scenes": len(edl),
+        "pairs": len(pairs),
+        "beats_dropped": dropped_beats,
         "duration_seconds": duration,
         "video_path": str(out_mp4),
         "media_source": "user-footage-pool",
-        "pool_media": [s["path"].name for s in sides],
-        "pool_labels": [s["label"] for s in sides],
+        "pool_media": [c["path"].name for c in used_clips],
+        "pool_labels": [c["label"] for c in used_clips],
         "edl": edl,
         "audio": None,
-        "stdout": (f"autonomous build: raw_footage {pairs} pairs "
-                   f"{duration:.1f}s source=user-footage-pool"),
+        "stdout": (f"autonomous build: raw_footage {len(pairs)} pairs "
+                   f"{len(edl)} segments {duration:.1f}s "
+                   "source=user-footage-pool"),
     }

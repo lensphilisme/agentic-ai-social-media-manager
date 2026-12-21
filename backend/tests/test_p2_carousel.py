@@ -303,7 +303,7 @@ class KeywordActionTests(unittest.TestCase):
         )
 
         with self.sessions() as db:
-            create_keyword_action(db, agent_id=1, keyword="GUIDE")
+            create_keyword_action(db, agent_id=1, keyword="GUIDE", dm_text="guide")
             agent = db.get(Agent, 1)
             agent.auto_reply_enabled = False
             with self.assertRaises(RuntimeError) as ctx:

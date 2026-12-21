@@ -26,6 +26,7 @@ Per-render parameters (all templates, via ``render_template(..., **kwargs)``):
 from __future__ import annotations
 
 import io
+import re
 from typing import Tuple
 
 from PIL import Image, ImageDraw
@@ -257,6 +258,29 @@ def _watermark_args(kwargs: dict, default_position: str = "bottom-right") -> dic
     }
 
 
+# Wave 20: template chrome (swipe cue, answer footer, default end
+# line, binary options) in the render language — ES/HT cards used to
+# carry English chrome over Spanish/Creole copy.
+_CHROME = {
+    "en": {"swipe": "Swipe \u2192", "answer": "Answer in the comments",
+           "follow": "Follow for more.", "this": "This", "that": "That"},
+    "es": {"swipe": "Desliza \u2192", "answer": "Responde en los comentarios",
+           "follow": "S\u00edgueme para m\u00e1s.", "this": "Esto", "that": "Eso"},
+    "ht": {"swipe": "Glise \u2192", "answer": "Reponn nan k\u00f2mant\u00e8 yo",
+           "follow": "Swiv mwen pou plis.", "this": "Sa a", "that": "Sa a l\u00e0"},
+    "fr": {"swipe": "Glissez \u2192", "answer": "R\u00e9pondez en commentaire",
+           "follow": "Suivez-moi pour plus.", "this": "Ceci", "that": "Cela"},
+    "pt": {"swipe": "Deslize \u2192", "answer": "Responda nos coment\u00e1rios",
+           "follow": "Siga-me para mais.", "this": "Isto", "that": "Isso"},
+}
+
+
+def _chrome(kwargs: dict) -> dict:
+    lang = str(kwargs.get("language") or kwargs.get("caption_language")
+               or "en").strip().lower().replace("_", "-").split("-")[0]
+    return _CHROME.get(lang, _CHROME["en"])
+
+
 def _finish(img: Image.Image, prompt: str, kwargs: dict, default_position: str = "bottom-right") -> RenderResult:
     wm = _watermark_args(kwargs, default_position)
     if wm["enabled"]:
@@ -307,15 +331,24 @@ def _fit_block(draw, text: str, font_key: str, size: int, max_width: int,
             return font, lines
         size -= 4
     font = _bundled_font(font_key, min_size, weight=weight)
-    return font, _wrap_text(draw, text or "", font, max_width)
+    lines = _wrap_text(draw, text or "", font, max_width)
+    # Wave 20 long-text stress: at the readability floor the block
+    # used to return every line and callers drew past the canvas /
+    # over footers and swipe cues. Truncate visibly ("...") to the
+    # box instead — honest, never silent overflow.
+    if sum(_text_height(draw, ln, font) for ln in lines) > max_height:
+        lines = _truncate_lines(draw, lines, font, max_width,
+                                max(1, int(max_height)))
+    return font, lines
 
 
 def _ellipsize(draw, text: str, font, max_width: int) -> str:
     """One line, honestly truncated with "..." to fit ``max_width``."""
-    if draw.textlength(text, font=font) <= max_width:
+    if text_length_mixed(draw, text, font=font) <= max_width:
         return text
     trimmed = text.rstrip()
-    while trimmed and draw.textlength(trimmed + "...", font=font) > max_width:
+    while trimmed and text_length_mixed(
+            draw, trimmed + "...", font=font) > max_width:
         trimmed = trimmed[:-1].rstrip()
     return (trimmed + "...") if trimmed else "..."
 
@@ -365,6 +398,169 @@ def _compact_count(n) -> str:
     return str(n)
 
 
+def _clean_attribution(attribution: str | None) -> str:
+    """One em-dash, whoever supplied it (Wave 39: "— — Name" shipped
+    when the copy already carried its dash)."""
+    name = re.sub(r"^[\s\-—–·]+", "", str(attribution or "")).strip()
+    return f"— {name}" if name else ""
+
+
+# --- Wave 39: structure-from-text -------------------------------------------
+# The autonomous adapt path passes ONLY draft text (+ style/handle) —
+# never options/label/support kwargs. Stat/question/binary therefore
+# rendered the whole draft as one block (giant yellow paragraph, no
+# option rows, generic This/That) on every autonomous post. Parse the
+# structure out of the copy when kwargs do not supply it; explicit
+# kwargs always win. Parsers never invent content: no number/options
+# in the copy -> the previous whole-text rendering.
+
+_STAT_RE = re.compile(
+    r"(?P<num>[$€£]?\s?\d(?:[\d,]*\d)?(?:\.\d+)?"
+    r"(?:\s?(?:%|×)|\s?(?:x|k|M|B|million|billion|thousand|"
+    r"millones|mil|milyon|milya)\b)?)",
+    re.IGNORECASE)
+
+
+def parse_stat_text(text: str) -> tuple[str, str, str]:
+    """(hero, label, support) from draft copy. The first real number
+    is the hero; the sentence around it becomes the label, later
+    sentences the support. No number -> ("", "", "") and the caller
+    keeps whole-text rendering."""
+    body = " ".join((text or "").split())
+    if not body:
+        return "", "", ""
+    m = _STAT_RE.search(body)
+    if not m:
+        return "", "", ""
+    hero = m.group("num").strip()
+    # A bare year is a date, not a stat hero ("in 2024, ...").
+    if re.fullmatch(r"(?:19|20)\d{2}", hero):
+        m2 = _STAT_RE.search(body, m.end())
+        if not m2:
+            return "", "", ""
+        m, hero = m2, m2.group("num").strip()
+    # Compact a very long grouped number so it never breaks mid-digit
+    # ("1,250,000,0 / 00" in the Wave 39 stress sheet).
+    digits = re.sub(r"[^\d.]", "", hero)
+    if len(hero) > 12 and digits:
+        try:
+            value = float(digits)
+            for div, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+                if value >= div:
+                    hero = f"{value / div:.2f}".rstrip("0").rstrip(".") + suffix
+                    break
+        except ValueError:
+            pass
+    rest = (body[:m.start()] + " " + body[m.end():]).strip(" .—–-:")
+    rest = re.sub(r"\s+", " ", rest)
+    if not rest:
+        return hero, "", ""
+    sentences = re.split(r"(?<=[.!?])\s+", rest)
+    label = sentences[0].strip()
+    support = " ".join(sentences[1:]).strip()
+    # Label reads as a fragment when the number sat mid-sentence;
+    # capitalise it so the card does not look broken.
+    label = re.sub(r"^(?:of|de)\s+", "", label, flags=re.IGNORECASE)
+    # Wave 54: a long first sentence became a bold multi-line label
+    # competing with the hero number. Keep the label short; the
+    # overflow words lead the support line instead of vanishing.
+    words = label.split()
+    if len(words) > 9:
+        overflow = " ".join(words[9:])
+        label = " ".join(words[:9]).rstrip(",;:") + "."
+        support = (overflow[:1].upper() + overflow[1:] +
+                   (". " + support if support else ".")).strip()
+    if label:
+        label = label[:1].upper() + label[1:]
+    return hero, label, support
+
+
+_OPTION_LINE = re.compile(
+    r"^(?:[A-Da-d][).:]|\d{1,2}[).:]|[-•*])\s*(.+)$")
+
+
+def parse_question_text(text: str) -> tuple[str, list[str]]:
+    """(question, options) from draft copy: newline list, A)/1. markers,
+    or an inline "A, B or C?" tail. No list -> (text, [])."""
+    raw = (text or "").strip()
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if len(lines) >= 3:
+        options = []
+        for ln in lines[1:]:
+            m = _OPTION_LINE.match(ln)
+            options.append((m.group(1) if m else ln).strip())
+        options = [o for o in options if o][:4]
+        if len(options) >= 2:
+            return lines[0], options
+    # Inline markers: "Which wins? A) Sunrise B) Coffee C) Sleep"
+    m = re.search(r"^(.*?\?)\s*(?:A[).:]\s*.+)$", raw, re.IGNORECASE | re.DOTALL)
+    if m:
+        tail = raw[m.start(1) + len(m.group(1)):]
+        parts = re.split(r"\b[A-D][).:]\s*", tail)
+        options = [p.strip(" .") for p in parts if p.strip(" .")][:4]
+        if len(options) >= 2:
+            return m.group(1).strip(), options
+    return raw, []
+
+
+_BINARY_PREFIX = re.compile(
+    r"^[¿¡]?(?:would you rather|do you prefer|which (?:one )?do you prefer|"
+    r"prefieres|qué prefieres|ki(?:sa)? ou prefere)\b[\s:,-]*",
+    re.IGNORECASE)
+
+
+def parse_binary_text(text: str) -> tuple[str, list[str]]:
+    """(question, [left, right]) from "X or Y?" copy (EN/ES/HT).
+    No or-pair -> (text, []) and the caller keeps This/That."""
+    raw = " ".join((text or "").split()).strip()
+    body = _BINARY_PREFIX.sub("", raw).strip()
+    m = re.match(r"^(.{2,120}?)\s+(?:or|o|oswa|ou byen)\s+(.{2,120}?)\??$",
+                 body, re.IGNORECASE)
+    if not m:
+        return raw, []
+    left, right = m.group(1).strip(" .?,"), m.group(2).strip(" .?,")
+    # A full sentence with an incidental "or" is not a binary choice.
+    # Wave 54: the old 9-word cap rejected real long options
+    # ("building quietly for six months with no audience at all or
+    # posting every day in public while you learn?") and the card
+    # fell back to generic This/That. The option boxes shrink to
+    # fit, so allow 16 words a side — but a long copy only parses
+    # when it is shaped like a question (ends "?" or a would-you-
+    # rather prefix was stripped), never a stray "or" in prose.
+    if len(left.split()) > 16 or len(right.split()) > 16:
+        return raw, []
+    if (len(body.split()) > 14 and not raw.endswith("?")
+            and body == raw):
+        return raw, []
+    cap = lambda s: s[:1].upper() + s[1:]  # noqa: E731
+    return raw, [cap(left), cap(right)]
+
+
+def split_heading_body(text: str) -> tuple[str, str]:
+    """(heading, body) from one block of slide copy (Wave 54).
+
+    Autonomous/manual carousel copy often arrives as a paragraph, not
+    heading+body. Rendering the whole paragraph as the bold heading
+    and synthesising an echo body ("Most people rush past this, but
+    habit 1: make the bed...") made every slide read duplicated.
+    First sentence (or first clause when it is long) is the heading;
+    the rest is the real body. One short sentence stays heading-only
+    so the caller can synthesise a body for a true stub."""
+    body = " ".join((text or "").split()).strip()
+    if not body:
+        return "", ""
+    sentences = re.split(r"(?<=[.!?])\s+", body)
+    if len(sentences) >= 2 and len(sentences[0]) <= 110:
+        return sentences[0].strip(), " ".join(sentences[1:]).strip()
+    # One long sentence: split at the first clause boundary that
+    # leaves a substantive remainder.
+    m = re.match(r"^(.{20,90}?)(?:,|;| — | – )\s+(.{40,})$", body)
+    if m:
+        return m.group(1).strip(), (m.group(2).strip()[:1].upper()
+                                    + m.group(2).strip()[1:])
+    return body, ""
+
+
 # ---------------------------------------------------------------------------
 # Phase 2 originals (kept, with colour params + the §9 X-card fix)
 # ---------------------------------------------------------------------------
@@ -390,7 +586,7 @@ def render_quote_template(*, text: str, attribution: str | None = None, size=(10
     if attribution:
         attr_font = _bundled_font("sans", max(26, w // 36))
         y += 30
-        draw_text_mixed(draw, (pad, y), strip_unsupported_glyphs(f"\u2014 {attribution}", attr_font), font=attr_font, fill=st["accent"])
+        draw_text_mixed(draw, (pad, y), _ellipsize(draw, strip_unsupported_glyphs(_clean_attribution(attribution), attr_font), attr_font, w - 2 * pad), font=attr_font, fill=st["accent"])
     return _finish(img, f"quote template: {text[:120]}", kwargs, default_position="bottom-center")
 
 
@@ -431,9 +627,15 @@ def _render_x_post_image(*, text: str, display_name: str = "Influencer", handle:
     # truncated with a visible ellipsis (reserve the engagement row).
     body_floor = max(X_POST_BODY_MIN_FONT, int(X_POST_BODY_MIN_FONT * scale))
     body_max_h = h - y - pad - (56 if kwargs.get("engagement") else 20)
-    body_font, lines = _fit_block(draw, text or "", "sans", max(28, int(32 * scale)),
+    # Wave 39: short copy sat tiny at the top of a mostly-empty card.
+    # Start larger (the fit still shrinks long copy to the floor) and
+    # centre the block in the space under the header.
+    body_font, lines = _fit_block(draw, text or "", "sans", max(34, int(46 * scale)),
                                   w - 2 * pad, body_max_h, min_size=body_floor)
     lines = _truncate_lines(draw, lines, body_font, w - 2 * pad, body_max_h)
+    _block_h = sum(_text_height(draw, ln, body_font) for ln in lines)
+    if not kwargs.get("engagement"):
+        y = y + max(0, (body_max_h - _block_h) // 2)
     for line in lines:
         draw_text_mixed(draw, (pad, y), line, font=body_font, fill=fg)
         y += _text_height(draw, line, body_font)
@@ -509,7 +711,8 @@ def render_story_template(*, text: str, handle: str = "@influencer", size=(1080,
     y = min(max(260, h // 2 - total_h // 2), h - 450 - total_h)
     y = _draw_centered(draw, lines, font, y, w, st["text"])
     footer_font = _bundled_font("sans", max(28, w // 34))
-    handle = strip_unsupported_glyphs(handle, footer_font)
+    handle = _ellipsize(draw, strip_unsupported_glyphs(handle, footer_font),
+                        footer_font, w - 2 * pad)
     fb = text_bbox_mixed(draw, (0, 0), handle, font=footer_font)
     draw_text_mixed(draw, ((w - (fb[2] - fb[0])) // 2, h - 380), handle, font=footer_font, fill=st["accent"])
     return _finish(img, f"story_9_16 template: {text[:120]}", kwargs, default_position="bottom-center")
@@ -539,7 +742,7 @@ def render_serif_quote_template(*, text: str, attribution: str | None = None, si
     if attribution:
         attr_font = _bundled_font("sans", max(32, w // 30), weight=700)
         y += 36
-        y = _draw_centered(draw, [strip_unsupported_glyphs(f"\u2014 {attribution}", attr_font)], attr_font, y, w, st["text"])
+        y = _draw_centered(draw, [_ellipsize(draw, strip_unsupported_glyphs(_clean_attribution(attribution), attr_font), attr_font, w - 2 * pad)], attr_font, y, w, st["text"])
     return _finish(img, f"{template_id} template: {text[:120]}", kwargs, default_position="bottom-center")
 
 
@@ -620,6 +823,11 @@ def render_stat_card_template(*, text: str, size=(1080, 1080), **kwargs) -> Rend
     pad = max(60, w // 12)
     label = str(kwargs.get("label") or "")
     support = str(kwargs.get("support") or kwargs.get("body") or "")
+    if not label and not support:
+        # Wave 39: autonomous copy is a sentence, not a bare number.
+        _hero, _label, _support = parse_stat_text(text or "")
+        if _hero:
+            text, label, support = _hero, _label, _support
     source = str(kwargs.get("source") or "")
     source_font = _bundled_font("sans", max(24, w // 42))
     # Shrink-to-fit BOTH dimensions: a short stat ("87%") keeps the
@@ -653,7 +861,8 @@ def render_stat_card_template(*, text: str, size=(1080, 1080), **kwargs) -> Rend
             draw_text_mixed(draw, ((w - (bbox[2] - bbox[0])) // 2, y), line, font=f, fill=fill)
             y += _text_height(draw, line, f)
         y += 28 if i == 0 else 20
-    source = strip_unsupported_glyphs(source, source_font)
+    source = _ellipsize(draw, strip_unsupported_glyphs(source, source_font),
+                        source_font, w - 2 * pad)
     if source:
         sb = text_bbox_mixed(draw, (0, 0), source, font=source_font)
         draw_text_mixed(draw, ((w - (sb[2] - sb[0])) // 2, h - pad - 20), source, font=source_font, fill=MUTED)
@@ -669,6 +878,8 @@ def render_question_template(*, text: str, size=(1080, 1080), template_id: str =
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
     options = [str(o) for o in (kwargs.get("options") or kwargs.get("choices") or []) if str(o).strip()][:4]
+    if not options:
+        text, options = parse_question_text(text or "")
     q_font, q_lines = _fit_block(draw, text or "", "grotesque_black",
                                  max(64, w // 15), w - 2 * pad,
                                  h - 2 * pad - len(options) * (max(72, w // 12) + 18) - 140,
@@ -678,6 +889,11 @@ def render_question_template(*, text: str, size=(1080, 1080), template_id: str =
         draw_text_mixed(draw, (pad, y), line, font=q_font, fill=st["text"])
         y += _text_height(draw, line, q_font)
     y += 40
+    # Wave 20: long question + 4 options ran off the canvas over the
+    # footer. Keep only rows that fit above the footer reserve.
+    _row_h = max(72, w // 12)
+    _avail_rows = max(0, (h - pad - 70 - y) // (_row_h + 18))
+    options = options[:_avail_rows]
     opt_font = _bundled_font("sans", max(32, w // 30))
     chip_font = _bundled_font("sans", max(28, w // 36), weight=700)
     for idx, opt in enumerate(options):
@@ -699,7 +915,7 @@ def render_question_template(*, text: str, size=(1080, 1080), template_id: str =
             oy += _text_height(draw, ln, of)
         y += row_h + 18
     footer_font = _bundled_font("sans", max(28, w // 36))
-    draw_text_mixed(draw, (pad, h - pad - 10), "Answer in the comments", font=footer_font, fill=MUTED)
+    draw_text_mixed(draw, (pad, h - pad - 10), _chrome(kwargs)["answer"], font=footer_font, fill=MUTED)
     return _finish(img, f"{template_id} template: {text[:120]}", kwargs)
 
 
@@ -711,8 +927,12 @@ def render_question_binary_template(*, text: str, size=(1080, 1080), **kwargs) -
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
     options = [str(o) for o in (kwargs.get("options") or kwargs.get("choices") or []) if str(o).strip()][:2]
+    if len(options) < 2:
+        _q, _parsed = parse_binary_text(text or "")
+        if _parsed:
+            options = _parsed
     while len(options) < 2:
-        options.append("This" if len(options) == 0 else "That")
+        options.append(_chrome(kwargs)["this"] if len(options) == 0 else _chrome(kwargs)["that"])
     q_font, q_lines = _fit_block(draw, text or "", "grotesque_black",
                                  max(64, w // 15), w - 2 * pad, h // 4,
                                  min_size=36)
@@ -736,8 +956,8 @@ def render_question_binary_template(*, text: str, size=(1080, 1080), **kwargs) -
             draw_text_mixed(draw, ((w - (bbox[2] - bbox[0])) // 2, ly), line, font=of, fill=fg)
             ly += _text_height(draw, line, of)
     footer_font = _bundled_font("sans", max(28, w // 36))
-    fb = text_bbox_mixed(draw, (0, 0), "Answer in the comments", font=footer_font)
-    draw_text_mixed(draw, ((w - (fb[2] - fb[0])) // 2, h - pad - 10), "Answer in the comments",
+    fb = text_bbox_mixed(draw, (0, 0), _chrome(kwargs)["answer"], font=footer_font)
+    draw_text_mixed(draw, ((w - (fb[2] - fb[0])) // 2, h - pad - 10), _chrome(kwargs)["answer"],
               font=footer_font, fill=MUTED)
     return _finish(img, f"question_binary template: {text[:120]}", kwargs)
 
@@ -775,7 +995,7 @@ def render_carousel_cover_template(*, text: str, size=(1080, 1350), **kwargs) ->
             draw_text_mixed(draw, (pad, y), line, font=body_font, fill=st["text"])
             y += _text_height(draw, line, body_font)
     cue_font = _bundled_font("sans", max(28, w // 36), weight=700)
-    draw_text_mixed(draw, (pad, h - pad - 60), "Swipe →", font=cue_font, fill=st["accent"])
+    draw_text_mixed(draw, (pad, h - pad - 60), _chrome(kwargs)["swipe"], font=cue_font, fill=st["accent"])
     count_font = _bundled_font("sans", max(28, w // 36))
     count = f"1/{total}"
     cb = text_bbox_mixed(draw, (0, 0), count, font=count_font)
@@ -798,6 +1018,10 @@ def render_carousel_body_template(*, text: str, size=(1080, 1350), **kwargs) -> 
     heading, body = text or "", str(kwargs.get("body") or "")
     if not body and "\n\n" in (text or ""):
         heading, body = (text or "").split("\n\n", 1)
+    if not body.strip():
+        # Wave 54: paragraph copy with no blank line rendered as one
+        # giant bold heading (no heading/body hierarchy at all).
+        heading, body = split_heading_body(heading)
     # Heading + body fitted as one block and vertically centred in the
     # slide (was top-anchored with a 6-line cap: title-only look + huge
     # empty bottom). Body is larger (44px at 1080) for phone reading.
@@ -844,7 +1068,7 @@ def render_carousel_end_template(*, text: str, size=(1080, 1350), **kwargs) -> R
         body = body or text_body
     sub = str(kwargs.get("subtext") or "") or body
     if "subtext" not in kwargs and not sub:
-        sub = "Follow for more."
+        sub = _chrome(kwargs)["follow"]
     sub_font, sub_lines = (None, [])
     if sub.strip():
         sub_font, sub_lines = _fit_block(draw, sub, "sans", max(38, w // 26),
@@ -897,7 +1121,17 @@ def render_story_headline_template(*, text: str, size=(1080, 1920), **kwargs) ->
     img = Image.new("RGB", (w, h), st["background"])
     draw = ImageDraw.Draw(img)
     pad = max(60, w // 12)
-    head_font, lines = _fit_block(draw, text or "", "grotesque_black",
+    # Wave 54: multi-sentence copy squeezed into the 520px headline
+    # box truncated mid-thought while the support zone sat empty.
+    # First sentence is the headline, the rest is the support copy
+    # (explicit subtext/body kwargs still win).
+    head_text = text or ""
+    sub = str(kwargs.get("subtext") or kwargs.get("body") or "")
+    if not sub and len(head_text.split()) > 15:
+        split_h, split_b = split_heading_body(head_text)
+        if split_b:
+            head_text, sub = split_h, split_b
+    head_font, lines = _fit_block(draw, head_text, "grotesque_black",
                                   max(72, w // 13), w - 2 * pad, 520,
                                   min_size=44)
     y = 300  # inside the safe block, top third
@@ -905,7 +1139,6 @@ def render_story_headline_template(*, text: str, size=(1080, 1920), **kwargs) ->
         bbox = text_bbox_mixed(draw, (0, 0), line, font=head_font)
         draw_text_mixed(draw, ((w - (bbox[2] - bbox[0])) // 2, y), line, font=head_font, fill=st["text"])
         y += _text_height(draw, line, head_font)
-    sub = str(kwargs.get("subtext") or kwargs.get("body") or "")
     if sub:
         # Body fits between mid-canvas and the 340px reply-bar reserve.
         body_font, body_lines = _fit_block(draw, sub, "sans", max(40, w // 26),
@@ -918,7 +1151,8 @@ def render_story_headline_template(*, text: str, size=(1080, 1920), **kwargs) ->
             y += _text_height(draw, line, body_font)
     handle = str(kwargs.get("handle") or "@influencer")
     hf = _bundled_font("sans", max(30, w // 34))
-    handle = strip_unsupported_glyphs(handle, hf)
+    handle = _ellipsize(draw, strip_unsupported_glyphs(handle, hf), hf,
+                        w - 2 * pad)
     hb = text_bbox_mixed(draw, (0, 0), handle, font=hf)
     draw_text_mixed(draw, ((w - (hb[2] - hb[0])) // 2, h - 380), handle, font=hf, fill=st["accent"])
     return _finish(img, f"story_headline template: {text[:120]}", kwargs, default_position="bottom-center")
@@ -988,6 +1222,14 @@ def render_carousel_set(*, title: str, items: list, cta: str = "Save this for la
             body = str(item.get("body") or item.get("text") or "")
         else:
             heading, body = str(item), ""
+        if not body_is_substantive(body):
+            # Wave 54: a paragraph item carries its own body after
+            # the first sentence; only a true stub needs synthesis,
+            # and synthesis then echoes a short heading, not the
+            # whole paragraph truncated mid-thought.
+            split_h, split_b = split_heading_body(heading)
+            if split_b:
+                heading, body = split_h, split_b
         if not body_is_substantive(body):
             # Heading-only item: formula body, never a title-only slide.
             body = synthesize_body(heading, title, i)
@@ -1110,6 +1352,8 @@ def style_kwargs_for_agent(agent) -> dict:
     handle = (_get("watermark_text") or persona.get("username")
               or f"@{(_get('name') or 'influencer')}")
     kwargs: dict = {
+        "language": str(_get("caption_language") or _get("language")
+                        or "en"),
         "watermark_enabled": bool(_get("watermark_enabled", True)),
         "watermark_text": str(handle or ""),
         "watermark_position": str(_get("watermark_position") or "bottom-right"),
@@ -1123,7 +1367,20 @@ def style_kwargs_for_agent(agent) -> dict:
         kwargs["accent"] = colors["accent"]
     logo = _get("watermark_logo")
     if logo:
-        kwargs["watermark_logo"] = logo
+        # Wave 114: the stored value is user input — only an own-media
+        # key may render (legacy rows with a raw local path or another
+        # tenant's key silently lose the logo, never leak the file).
+        # Bytes are read through the media store so DB/S3-backed logos
+        # work too; draw_watermark re-confines string keys as a backstop.
+        try:
+            from backend.security.media import read_media, validate_watermark_logo
+            key = validate_watermark_logo(
+                logo, user_id=int(_get("user_id")), agent_id=_get("id"))
+            data, _mime = read_media(key)
+            if len(data) <= 10 * 1024 * 1024:
+                kwargs["watermark_logo"] = data
+        except Exception:
+            pass
     return kwargs
 
 

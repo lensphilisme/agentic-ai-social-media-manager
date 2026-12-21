@@ -41,7 +41,6 @@ from backend.api.routes.account import router as account_router
 from backend.api.routes.ai_settings import router as ai_settings_router
 from backend.api.routes.jobs import router as jobs_router
 from backend.api.routes.operations import router as operations_router
-from backend.api.routes.private_media import router as private_media_router
 from backend.api.routes.learning import router as learning_router
 from backend.api.routes.pacing import router as pacing_router
 from backend.api.routes.ab import router as ab_router
@@ -50,6 +49,7 @@ from backend.api.routes.workspace import router as workspace_router
 from backend.api.routes.ideas import router as ideas_router
 from backend.api.routes.series import router as series_router
 from backend.api.routes.wave4 import search_router, health_router as agent_health_router, evergreen_router
+from backend.api.routes.health_actions import agents_router as agent_bulk_router, operations_router as alert_bulk_router
 from backend.api.routes.gateway import app_router as gateway_app_router
 from backend.security.quotas import guard_legacy_generation
 from backend.api.routes.feature_stack import (
@@ -62,7 +62,8 @@ api_router.include_router(ai_settings_router, prefix="/account/ai-settings", tag
 api_router.include_router(gateway_app_router, prefix="/gateway", tags=["gateway"])
 api_router.include_router(jobs_router, prefix="/jobs", tags=["jobs"])
 api_router.include_router(operations_router, prefix="/operations", tags=["operations"])
-api_router.include_router(private_media_router, prefix="/media-files", tags=["private media"])
+# /media-files is mounted in main.py outside api_router: signed URLs
+# must work without a session (Wave 67); the handler auths itself.
 
 api_router.include_router(pages_router, prefix="/pages", tags=["pages"])
 api_router.include_router(agents_router, prefix="/agents", tags=["agents"])
@@ -106,6 +107,8 @@ api_router.include_router(ideas_router, prefix="/ideas", tags=["ideas"])
 api_router.include_router(series_router, prefix="/series", tags=["series"])
 api_router.include_router(search_router, prefix="/search", tags=["search"])
 api_router.include_router(agent_health_router, prefix="/agent-health", tags=["agents"])
+api_router.include_router(agent_bulk_router, prefix="/agents", tags=["agents"])
+api_router.include_router(alert_bulk_router, prefix="/operations", tags=["operations"])
 api_router.include_router(evergreen_router, prefix="/evergreen", tags=["evergreen"])
 
 api_router.include_router(team_router, prefix="/team", tags=["team"])

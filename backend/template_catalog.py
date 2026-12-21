@@ -24,6 +24,10 @@ weights for the quote renderer; first story id selected ->
 """
 from __future__ import annotations
 
+import copy
+import threading
+import time
+
 from backend.media_engine.providers.phase2_templates import TEMPLATES
 from backend.media_engine.quote_templates import QUOTE_TEMPLATES
 
@@ -103,8 +107,75 @@ def _legacy_item(tid: str, label: str, description: str) -> dict:
     }
 
 
+# Wave 44 perf: building the catalog re-reads every motion skill file
+# from disk (profiled: 336 files, ~35-95ms per call) and it sits on the
+# picker endpoint, global search, and every preferred-template
+# validation. The registries are deploy-time data, so cache the built
+# families process-wide for a short TTL (a skill edited on a live box
+# shows up within the TTL; reset_template_catalog_cache() forces it).
+# Callers always get a deep copy — mutating a returned family must
+# never poison the cache — and per-user pool counts re-annotate the
+# motion badges on the copy, exactly as a fresh build would.
+_CATALOG_TTL_S = 300.0
+_catalog_lock = threading.Lock()
+_catalog_cache: dict = {"built_at": 0.0, "families": None}
+
+
+def reset_template_catalog_cache() -> None:
+    with _catalog_lock:
+        _catalog_cache["built_at"] = 0.0
+        _catalog_cache["families"] = None
+
+
+def _cached_families() -> list[dict]:
+    now = time.monotonic()
+    families = _catalog_cache["families"]
+    if families is not None and now - _catalog_cache["built_at"] < _CATALOG_TTL_S:
+        return families
+    with _catalog_lock:
+        families = _catalog_cache["families"]
+        if families is None or time.monotonic() - _catalog_cache["built_at"] >= _CATALOG_TTL_S:
+            families = _build_picker_families(None)
+            _catalog_cache["families"] = families
+            _catalog_cache["built_at"] = time.monotonic()
+        return families
+
+
+def picker_families_readonly() -> list[dict]:
+    """The cached families themselves, NO deep copy (wave 46).
+
+    For read-only scans (global search matched template names on every
+    keystroke; the deep copy of ~330 templates cost more than the
+    match). Callers must never mutate the returned dicts — use
+    picker_families() for anything that annotates or hands data out.
+    """
+    return _cached_families()
+
+
 def picker_families(pool_counts: dict | None = None) -> list[dict]:
     """Grouped catalog for the picker UI, previews included."""
+    families = copy.deepcopy(_cached_families())
+    if pool_counts is not None:
+        from backend.video_pipeline.motion_design import autonomous_status
+
+        for family in families:
+            if family.get("id") != "motion":
+                continue
+            for item in family.get("templates", []):
+                status = autonomous_status(item["id"], pool_counts)
+                item["autonomous"] = bool(status["autonomous"])
+                item["autonomous_mode"] = status["mode"]
+                item["autonomous_note"] = status["note"] or (
+                    "silent render: authored caption timing, "
+                    "no voiceover or music yet"
+                )
+                item["pool_kind"] = status["pool_kind"]
+                item["pool_count"] = status["pool_count"]
+                item["pool_min_items"] = status["pool_min_items"]
+    return families
+
+
+def _build_picker_families(pool_counts: dict | None = None) -> list[dict]:
     from backend.video_pipeline.motion_design import list_motion_templates
     from backend.video_pipeline.video_templates import list_video_templates
 
@@ -188,38 +259,34 @@ def picker_families(pool_counts: dict | None = None) -> list[dict]:
     ]
 
 
+def _family_ids(family_id: str) -> set[str]:
+    # Wave 44: read ids off the cached catalog instead of rescanning
+    # the motion/video registries (skill files) on every validation.
+    try:
+        for family in _cached_families():
+            if family.get("id") == family_id:
+                return {str(t["id"]) for t in family.get("templates", [])}
+    except Exception:  # registries are local data; never block validation
+        pass
+    return set()
+
+
 def all_template_ids() -> set[str]:
     """Every selectable template id across all registries."""
     ids: set[str] = set(TEMPLATES) | set(QUOTE_TEMPLATES) | set(LEGACY_STORY_LABELS)
-    try:
-        from backend.video_pipeline.motion_design import list_motion_templates
-        from backend.video_pipeline.video_templates import list_video_templates
-
-        ids |= {t["key"] for t in list_video_templates()}
-        ids |= {t["key"] for t in list_motion_templates()}
-    except Exception:  # registries are local data; never block validation
-        pass
+    ids |= _family_ids("video")
+    ids |= _family_ids("motion")
     return ids
 
 
 def motion_template_ids() -> set[str]:
     """Ids in the motion-design family (HyperFrames templates)."""
-    try:
-        from backend.video_pipeline.motion_design import list_motion_templates
-
-        return {t["key"] for t in list_motion_templates()}
-    except Exception:  # registries are local data; never block selection
-        return set()
+    return _family_ids("motion")
 
 
 def video_template_ids() -> set[str]:
     """Ids in the deep video-template family."""
-    try:
-        from backend.video_pipeline.video_templates import list_video_templates
-
-        return {t["key"] for t in list_video_templates()}
-    except Exception:
-        return set()
+    return _family_ids("video")
 
 
 def template_family(template_id: str) -> str | None:

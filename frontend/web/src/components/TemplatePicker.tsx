@@ -1,90 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { apiGetJson, apiPostJson } from "@/lib/api";
+import type { PickerFamily } from "@/lib/template-catalog";
+
+export {
+  LEGACY_QUOTE_IDS,
+  STORY_TEMPLATE_IDS,
+  deriveTemplateCompat,
+  legacySelectionFromMix,
+  prefetchTemplateCatalog,
+  useTemplateCatalog,
+  type PickerFamily,
+  type PickerTemplate,
+} from "@/lib/template-catalog";
 import { cleanDescription } from "@/lib/template-names";
 import { LazyPreviewImage } from "@/components/LazyPreviewImage";
-
-export type PickerTemplate = {
-  id: string;
-  name: string;
-  description: string;
-  preview_path: string;
-  /** True when the template can auto-render for this user today
-   * (script, gateway-art, ready pool, or plain render). */
-  autonomous?: boolean;
-  /** Supply mode: script | gateway-art | pool. */
-  autonomous_mode?: string | null;
-  /** Why a motion template cannot auto-render yet (pool upload). */
-  autonomous_note?: string | null;
-  pool_kind?: string | null;
-  pool_count?: number | null;
-  pool_min_items?: number | null;
-};
-export type PickerFamily = { id: string; label: string; templates: PickerTemplate[] };
-
-/** Legacy quote/story ids, for deriving compat fields from a selection. */
-export const LEGACY_QUOTE_IDS = [
-  "quote_1_black_serif_big",
-  "quote_2_white_minimal_left",
-  "quote_3_photo_bold_center",
-  "quote_4_photo_bottom_center",
-  "quote_5_paper_angle",
-  "quote_6_sunset_serif",
-  "quote_7_handdrawn",
-  "quote_8_black_center",
-  "quote_9_white_center",
-  "twitter_light",
-  "twitter_dark",
-];
-export const STORY_TEMPLATE_IDS = [
-  "twitter_dark",
-  "twitter_light",
-  "text_only",
-  "story_9_16",
-  "story_headline",
-];
-
-/** Map a picker selection onto the legacy renderer fields. */
-export function deriveTemplateCompat(selected: string[]): {
-  quote_template_mix: Record<string, number>;
-  story_template: string | null;
-} {
-  const quote_template_mix = Object.fromEntries(
-    LEGACY_QUOTE_IDS.map((id) => [id, selected.includes(id) ? 1 : 0]),
-  );
-  const story_template = selected.find((id) => STORY_TEMPLATE_IDS.includes(id)) ?? null;
-  return { quote_template_mix, story_template };
-}
-
-/** Preselect legacy quote ids from an existing agent's quote mix. */
-export function legacySelectionFromMix(mix: Record<string, number> | undefined): string[] {
-  if (!mix) return [];
-  return LEGACY_QUOTE_IDS.filter((id) => Number(mix[id] ?? 0) > 0);
-}
-
-export function useTemplateCatalog() {
-  const [families, setFamilies] = useState<PickerFamily[]>([]);
-  const [catalogError, setCatalogError] = useState("");
-  useEffect(() => {
-    let mounted = true;
-    apiGetJson<{ families: PickerFamily[] }>("/templates/picker")
-      .then((data) => {
-        if (mounted) setFamilies(data.families || []);
-      })
-      .catch((cause: unknown) => {
-        if (mounted) {
-          setCatalogError(
-            cause instanceof Error ? cause.message : "Could not load the template catalog.",
-          );
-        }
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
-  return { families, catalogError };
-}
+import { filterTemplateFamilies, type TemplateFilter } from "@/lib/studio-speed";
+import { CardGridSkeleton, ErrorRetry } from "@/components/Skeleton";
 
 /**
  * Registry-driven template picker (2026-12-14 audit item 2): every
@@ -95,15 +28,24 @@ export function useTemplateCatalog() {
 export function TemplatePicker({
   families,
   catalogError,
+  retryCatalog,
   selected,
   onChange,
 }: {
   families: PickerFamily[];
   catalogError?: string;
+  retryCatalog?: () => void;
   selected: string[];
   onChange: (next: string[]) => void;
 }) {
   const [openFamily, setOpenFamily] = useState<string>("quote");
+  // Wave 29: search + filter across all ~54 templates. Typing or picking
+  // a chip shows matches in every family at once (no opening 5 sections
+  // and scrolling each grid to find one template).
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<TemplateFilter>("all");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const [favorites, setFavorites] = useState<string[]>([]);
   const [recent, setRecent] = useState<string[]>([]);
   useEffect(() => {
@@ -117,7 +59,23 @@ export function TemplatePicker({
       .catch(() => { /* shortcuts are optional; picker still works */ });
     return () => { mounted = false; };
   }, []);
-  const byId = new Map(families.flatMap((f) => f.templates.map((t) => [t.id, t] as const)));
+  const byId = useMemo(
+    () => new Map(families.flatMap((f) => f.templates.map((t) => [t.id, t] as const))),
+    [families],
+  );
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const favoriteSet = useMemo(() => new Set(favorites), [favorites]);
+  const recentSet = useMemo(() => new Set(recent), [recent]);
+  const filtering = query.trim() !== "" || filter !== "all";
+  const visibleFamilies = useMemo(
+    () => filterTemplateFamilies(families, query, filter, {
+      favourites: favoriteSet, recent: recentSet, selected: selectedSet,
+    }),
+    [families, query, filter, favoriteSet, recentSet, selectedSet],
+  );
+  const shownCount = visibleFamilies.reduce((n, f) => n + f.templates.length, 0);
+  const totalCount = families.reduce((n, f) => n + f.templates.length, 0);
+  const shownIds = visibleFamilies.flatMap((f) => f.templates.map((t) => t.id));
   function toggleFavorite(id: string) {
     const next = !favorites.includes(id);
     setFavorites(next ? [...favorites, id] : favorites.filter((x) => x !== id));
@@ -140,9 +98,9 @@ export function TemplatePicker({
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-xs font-medium text-muted">{label}</span>
         {items.map((id) => (
-          <button key={id} type="button" aria-pressed={selected.includes(id)}
+          <button key={id} type="button" aria-pressed={selectedSet.has(id)}
             onClick={() => toggle(id)}
-            className={`min-h-11 rounded-full border px-3 py-1 text-xs ${selected.includes(id) ? "border-emerald-400/70 bg-emerald-400/10 text-foreground" : "border-stroke bg-surface text-foreground/80 hover:bg-surface-2"}`}>
+            className={`min-h-11 rounded-full border px-3 py-1 text-xs ${selectedSet.has(id) ? "border-[color-mix(in_srgb,var(--success)_55%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] text-foreground" : "border-stroke bg-surface text-foreground/80 hover:bg-surface-2"}`}>
             {byId.get(id)?.name || id}
           </button>
         ))}
@@ -152,13 +110,15 @@ export function TemplatePicker({
 
   if (catalogError) {
     return (
-      <p role="alert" className="rounded-xl border border-rose-400/40 bg-rose-400/10 px-3 py-2 text-sm text-danger">
-        Template catalog failed to load ({catalogError}). You can continue — defaults will be used.
-      </p>
+      <ErrorRetry
+        message={`Template catalog failed to load (${catalogError}). You can continue — defaults will be used.`}
+        onRetry={retryCatalog ?? (() => window.location.reload())}
+        retryLabel="Retry catalog"
+      />
     );
   }
   if (!families.length) {
-    return <p className="text-sm text-muted">Loading templates…</p>;
+    return <CardGridSkeleton label="Loading templates…" cards={4} />;
   }
 
   const motionTemplates = families.find((f) => f.id === "motion")?.templates ?? [];
@@ -171,40 +131,102 @@ export function TemplatePicker({
           ? `${selected.length} template${selected.length === 1 ? "" : "s"} selected. Picks guide autonomous posts — video picks and motion templates badged "Auto-renders" are made and scheduled for you; motion templates badged "Needs upload" post automatically only after you add media in Templates → Media pools. Leave a family empty for defaults.`
           : "Nothing selected — autonomous posts use default quote/carousel/story templates. Select video templates (or motion templates badged \"Auto-renders\") to have them rendered and scheduled automatically."}
       </p>
-      {shortcutRow("★ Favourites", favorites)}
-      {shortcutRow("Recently used", recent)}
-      {families.map((family) => {
-        const open = openFamily === family.id;
-        const chosen = family.templates.filter((t) => selected.includes(t.id)).length;
+      {!filtering ? shortcutRow("★ Favourites", favorites) : null}
+      {!filtering ? shortcutRow("Recently used", recent) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="sr-only" htmlFor="template-picker-search">Search templates</label>
+        <input
+          id="template-picker-search"
+          ref={searchRef}
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Escape") { setQuery(""); } }}
+          placeholder="Search templates — name, style, family…"
+          className="min-h-11 min-w-0 flex-1 rounded-lg border border-stroke bg-surface px-3 py-2 text-sm text-foreground"
+        />
+        {query ? (
+          <button type="button" onClick={() => { setQuery(""); searchRef.current?.focus(); }}
+            className="min-h-11 rounded-lg border border-stroke bg-surface px-3 py-1 text-xs text-foreground/80 hover:bg-surface-2">
+            Clear search
+          </button>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter templates">
+        {([
+          ["all", "All", totalCount],
+          ["favourites", "★ Favourites", favorites.filter((id) => byId.has(id)).length],
+          ["recent", "Recent", recent.filter((id) => byId.has(id)).length],
+          ["selected", "Selected", selected.length],
+          ["auto", "Auto-renders", families.flatMap((f) => f.templates).filter((t) => t.autonomous === true).length],
+          ["needs-upload", "Needs upload", families.flatMap((f) => f.templates).filter((t) => t.autonomous === false).length],
+        ] as [TemplateFilter, string, number][]).map(([id, label, count]) => (
+          <button key={id} type="button" aria-pressed={filter === id}
+            onClick={() => setFilter(id)}
+            className={`min-h-11 rounded-full border px-3 py-1 text-xs ${filter === id ? "border-[color-mix(in_srgb,var(--success)_55%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] text-foreground" : "border-stroke bg-surface text-foreground/80 hover:bg-surface-2"}`}>
+            {label} ({count})
+          </button>
+        ))}
+        <span className="text-xs text-muted" role="status">
+          {filtering ? `Showing ${shownCount} of ${totalCount}` : `${totalCount} templates`}
+        </span>
+        {filtering && shownIds.length ? (
+          <>
+            <button type="button"
+              onClick={() => onChange([...new Set([...selected, ...shownIds])])}
+              className="min-h-11 rounded-lg border border-stroke bg-surface px-3 py-1 text-xs text-foreground/80 hover:bg-surface-2">
+              Select all shown ({shownIds.length})
+            </button>
+            <button type="button"
+              onClick={() => onChange(selected.filter((id) => !shownIds.includes(id)))}
+              className="min-h-11 rounded-lg border border-stroke bg-surface px-3 py-1 text-xs text-foreground/80 hover:bg-surface-2">
+              Clear shown
+            </button>
+          </>
+        ) : null}
+      </div>
+      {filtering && shownCount === 0 ? (
+        <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted" role="status">
+          No templates match{query.trim() ? ` “${query.trim()}”` : ""} in this filter.{" "}
+          <button type="button" className="underline"
+            onClick={() => { setQuery(""); setFilter("all"); searchRef.current?.focus(); }}>
+            Show all {totalCount} templates
+          </button>
+        </p>
+      ) : null}
+      {visibleFamilies.map(({ family, templates: shownTemplates }) => {
+        const open = filtering || openFamily === family.id;
+        const chosen = family.templates.filter((t) => selectedSet.has(t.id)).length;
         return (
           <div key={family.id} className="rounded-xl border border-stroke bg-surface-2/40">
             <button
               type="button"
               aria-expanded={open}
+              aria-controls={open ? `template-family-${uid}-${family.id}` : undefined}
               onClick={() => setOpenFamily(open ? "" : family.id)}
               className="flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm font-medium text-foreground"
             >
               <span>
                 {family.label}
                 <span className="ml-2 text-xs font-normal text-muted">
-                  {family.templates.length} templates{chosen ? ` · ${chosen} selected` : ""}
+                  {filtering ? `${shownTemplates.length} of ${family.templates.length}` : family.templates.length} templates{chosen ? ` · ${chosen} selected` : ""}
                 </span>
               </span>
               <span aria-hidden="true" className="text-muted">{open ? "▾" : "▸"}</span>
             </button>
             {open ? (
-              <div className="space-y-2 px-3 pb-3">
+              <div id={`template-family-${uid}-${family.id}`} className="space-y-2 px-3 pb-3">
                 {family.id === "video" ? (
                   <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">Automatic templates — selected picks are made, quality-checked and scheduled for you, one at a time. You can also create one by hand in Content Studio.</p>
                 ) : family.id === "motion" ? (
-                  <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">{motionAuto} of {motionTemplates.length} motion templates make themselves for you today (a fresh script each post, one at a time) — look for the "Auto-renders" badge. Product videos and raw footage use only your own uploads (Templates → Media pools) and are badged "Needs upload" until media is ready; AI art never stands in for your product or footage.</p>
+                  <p className="rounded-lg border border-stroke bg-inset px-3 py-2 text-xs text-muted">{motionAuto} of {motionTemplates.length} motion templates make themselves for you today (a fresh script each post, one at a time) — look for the &quot;Auto-renders&quot; badge. Product videos and raw footage use only your own uploads (Templates → Media pools) and are badged &quot;Needs upload&quot; until media is ready; AI art never stands in for your product or footage.</p>
                 ) : null}
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     className="min-h-11 rounded-lg border border-stroke bg-surface px-3 py-1 text-xs text-foreground/80 hover:bg-surface-2"
                     onClick={() =>
-                      onChange([...new Set([...selected, ...family.templates.map((t) => t.id)])])
+                      onChange([...new Set([...selected, ...shownTemplates.map((t) => t.id)])])
                     }
                   >
                     Select all {family.label}
@@ -213,21 +235,21 @@ export function TemplatePicker({
                     type="button"
                     className="min-h-11 rounded-lg border border-stroke bg-surface px-3 py-1 text-xs text-foreground/80 hover:bg-surface-2"
                     onClick={() =>
-                      onChange(selected.filter((id) => !family.templates.some((t) => t.id === id)))
+                      onChange(selected.filter((id) => !shownTemplates.some((t) => t.id === id)))
                     }
                   >
                     Clear {family.label}
                   </button>
                 </div>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                  {family.templates.map((t) => {
-                    const checked = selected.includes(t.id);
+                <div className="cv-grid grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+                  {shownTemplates.map((t) => {
+                    const checked = selectedSet.has(t.id);
                     return (
                       <div
                         key={t.id}
                         className={`flex flex-col gap-1 rounded-xl border p-2 text-xs transition ${
                           checked
-                            ? "border-emerald-400/70 bg-emerald-400/10"
+                            ? "border-[color-mix(in_srgb,var(--success)_55%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)]"
                             : "border-stroke bg-surface hover:bg-surface-2"
                         }`}
                       >
@@ -252,7 +274,7 @@ export function TemplatePicker({
                               {!t.autonomous && t.pool_kind ? (
                                 <a
                                   href="/templates"
-                                  className="ml-1 mt-0.5 inline-block rounded-full border border-emerald-400/60 bg-emerald-400/10 px-1.5 py-0.5 text-[10px] font-medium text-foreground"
+                                  className="ml-1 mt-0.5 inline-block rounded-full border border-[color-mix(in_srgb,var(--success)_55%,transparent)] bg-[color-mix(in_srgb,var(--success)_10%,transparent)] px-1.5 py-0.5 text-[10px] font-medium text-foreground"
                                   onClick={(e) => e.stopPropagation()}
                                 >
                                   Upload {t.pool_kind} media
@@ -265,11 +287,11 @@ export function TemplatePicker({
                             </span>
                           </span>
                           </label>
-                          <button type="button" aria-pressed={favorites.includes(t.id)}
-                            aria-label={`${favorites.includes(t.id) ? "Remove" : "Add"} ${t.name} ${favorites.includes(t.id) ? "from" : "to"} favourites`}
+                          <button type="button" aria-pressed={favoriteSet.has(t.id)}
+                            aria-label={`${favoriteSet.has(t.id) ? "Remove" : "Add"} ${t.name} ${favoriteSet.has(t.id) ? "from" : "to"} favourites`}
                             onClick={() => toggleFavorite(t.id)}
                             className="min-h-11 min-w-11 shrink-0 rounded-lg border border-stroke bg-surface text-base text-foreground/80 hover:bg-surface-2">
-                            <span aria-hidden="true">{favorites.includes(t.id) ? "★" : "☆"}</span>
+                            <span aria-hidden="true">{favoriteSet.has(t.id) ? "★" : "☆"}</span>
                           </button>
                         </span>
                         <LazyPreviewImage

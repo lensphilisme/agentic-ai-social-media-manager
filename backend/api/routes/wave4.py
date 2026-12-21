@@ -39,10 +39,13 @@ def search(request: Request, q: str = Query("", max_length=120),
 
 
 @health_router.get("")
-def health(request: Request, db: Session = Depends(get_db)) -> dict:
+def health(request: Request, summary: bool = False,
+           quota_only: bool = False,
+           db: Session = Depends(get_db)) -> dict:
     user = require_user(request)
     owner_id = effective_owner_id(request, user.id)
-    return agent_health(db, user_id=owner_id)
+    return agent_health(db, user_id=owner_id, summary=summary,
+                        quota_only=quota_only)
 
 
 class EvergreenUpdateRequest(StrictBaseModel):
@@ -54,12 +57,27 @@ class EvergreenUpdateRequest(StrictBaseModel):
 
 def _evergreen_item(post: Post, agent_name: str, now: datetime) -> dict:
     eligible = next_eligible_at(post)
+    # Wave 32 remix preview: the deterministic formula variation the
+    # next recycle falls back to when AI variation is on but returns
+    # an identical/failed caption. Previewing it is free (no AI call)
+    # and honest: labelled as the fallback, not the AI rewrite.
+    remix_preview = None
+    if post.evergreen and post.evergreen_vary_caption:
+        from backend.wave5_features import remix_evergreen_content
+
+        remix_preview = remix_evergreen_content(
+            post.content or "",
+            recycle_number=int(post.evergreen_recycle_count or 0) + 1)[:500]
     return {
         "post_id": int(post.id),
         "agent_id": int(post.agent_id),
         "agent_name": agent_name,
         "page_id": int(post.page_id),
-        "content": post.content,
+        # Bounded preview: the panel clamps to a few lines, a list of
+        # 150 full captions is megabytes for nothing.
+        "content": (post.content or "")[:500],
+        "content_truncated": len(post.content or "") > 500,
+        "remix_preview": remix_preview,
         "post_status": post.post_status,
         "published_time": (post.published_time.isoformat()
                            if post.published_time else None),
@@ -145,6 +163,57 @@ def update_evergreen(post_id: int, payload: EvergreenUpdateRequest,
     db.commit()
     db.refresh(post)
     return _evergreen_item(post, agent_name, datetime.now(timezone.utc))
+
+
+class EvergreenBulkRequest(StrictBaseModel):
+    ids: list[int] = Field(min_length=1, max_length=50)
+    evergreen: bool
+    cooldown_days: int = Field(default=30, ge=1, le=365)
+    max_recycles: int = Field(default=6, ge=0, le=100)
+    vary_caption: bool = False
+
+
+@evergreen_router.post("/bulk")
+def bulk_evergreen(payload: EvergreenBulkRequest, request: Request,
+                   db: Session = Depends(get_db)) -> dict:
+    """Mark/unmark many posts evergreen in one request (wave 32).
+
+    Per-item results like /posts/bulk: a foreign or unpublished post
+    in the selection never blocks the rest, and is reported exactly
+    like a missing one. Settings apply to every marked post.
+    """
+    user = require_user(request)
+    owner_id = effective_owner_id(request, user.id)
+    if any(not isinstance(i, int) or isinstance(i, bool) or i <= 0
+           for i in payload.ids):
+        raise HTTPException(422, "Post ids must be positive integers")
+    ids = list(dict.fromkeys(payload.ids))
+    owned = {
+        int(post.id): post
+        for post in db.query(Post).join(Agent, Agent.id == Post.agent_id)
+        .filter(Post.id.in_(ids), Agent.user_id == owner_id).all()
+    }
+    results = []
+    for post_id in ids:
+        post = owned.get(post_id)
+        if post is None:
+            results.append({"id": post_id, "ok": False,
+                            "error": "Post not found"})
+            continue
+        if payload.evergreen and post.post_status != "published":
+            results.append({"id": post_id, "ok": False,
+                            "error": "Only a published post can be marked evergreen."})
+            continue
+        post.evergreen = bool(payload.evergreen)
+        post.evergreen_cooldown_days = int(payload.cooldown_days)
+        post.evergreen_max_recycles = int(payload.max_recycles)
+        post.evergreen_vary_caption = bool(payload.vary_caption)
+        results.append({"id": post_id, "ok": True,
+                        "evergreen": bool(payload.evergreen)})
+    db.commit()
+    succeeded = sum(1 for r in results if r["ok"])
+    return {"results": results, "succeeded": succeeded,
+            "failed": len(results) - succeeded}
 
 
 @evergreen_router.post("/run")

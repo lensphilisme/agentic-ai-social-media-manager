@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
 from backend.api.schemas.page import (
@@ -18,11 +18,13 @@ from backend.api.schemas.page import (
     FacebookOAuthStartRequest,
     FacebookOAuthStartResponse,
     FacebookOAuthStatusResponse,
-    PageConnectRequest, PageLanguageRequest,
+    PageBulkSettingsRequest, PageBulkSettingsResponse,
+    PageBulkSettingsResult, PageConnectRequest, PageLanguageRequest,
     PageResponse,
 )
 from backend.db.session import get_db
 from backend.errors import safe_error_message
+from backend.validation import unwrap_query_default
 from backend.integrations.facebook import oauth as facebook_oauth
 from backend.integrations.facebook.graph import list_managed_pages
 from backend.models.page import Page
@@ -111,6 +113,36 @@ def _store_connection(
     return page
 
 
+def connection_status(page: Page) -> str:
+    """connected | needs_reconnect | disconnected (wave 34).
+
+    Disconnect deletes the token and stamps credential_issue_at, so the
+    empty token wins: that Page was disconnected on purpose, Facebook did
+    not reject anything."""
+    if not (getattr(page, "access_token", "") or "").strip():
+        return "disconnected"
+    if getattr(page, "credential_issue_at", None):
+        return "needs_reconnect"
+    return "connected"
+
+
+def instagram_status(page: Page) -> str:
+    """linked | linked_paused | not_recorded | disconnected.
+
+    not_recorded is deliberately not "none": manual-token connects never
+    asked Facebook about Instagram, so an empty link proves nothing."""
+    status = connection_status(page)
+    linked = bool(getattr(page, "instagram_id", None)
+                  or getattr(page, "instagram_username", None))
+    if status == "disconnected":
+        return "disconnected"
+    if linked and status == "needs_reconnect":
+        return "linked_paused"
+    if linked:
+        return "linked"
+    return "not_recorded"
+
+
 def _page_data(page: Page) -> PageResponse:
     return PageResponse(
         id=page.id,
@@ -122,6 +154,9 @@ def _page_data(page: Page) -> PageResponse:
         instagram_username=getattr(page, "instagram_username", None),
         credential_issue_at=getattr(page, "credential_issue_at", None),
         caption_language=getattr(page, "caption_language", None),
+        token_stored=bool((getattr(page, "access_token", "") or "").strip()),
+        connection_status=connection_status(page),
+        instagram_status=instagram_status(page),
     )
 
 
@@ -140,8 +175,12 @@ def connect_page(payload: PageConnectRequest, request: Request = None,
 
 
 @router.get("", response_model=list[PageResponse])
-def list_pages(user_id: int, db: Session = Depends(get_db)) -> list[PageResponse]:
-    pages = db.query(Page).filter(Page.user_id == user_id).all()
+def list_pages(user_id: int, db: Session = Depends(get_db),
+               limit: int = Query(500, ge=1, le=1000),
+               offset: int = Query(0, ge=0, le=100000)) -> list[PageResponse]:
+    limit, offset = unwrap_query_default(limit), unwrap_query_default(offset)
+    pages = (db.query(Page).filter(Page.user_id == user_id)
+             .order_by(Page.id.asc()).offset(offset).limit(limit).all())
     return [_page_data(p) for p in pages]
 
 
@@ -193,8 +232,13 @@ def connect_facebook_pages_from_user_token(
         for page in discovered
         if page.page_access_token and (selected is None or page.page_id in selected)
     ]
+    connected_ids = {page.page_id for page in pages}
+    # A selected Page Facebook did not return (or returned tokenless) is
+    # reported, never silently dropped (wave 34).
+    skipped = sorted(selected - connected_ids) if selected is not None else sorted(
+        page.page_id for page in discovered if not page.page_access_token)
     db.commit()
-    return BulkConnectResponse(pages=pages)
+    return BulkConnectResponse(pages=pages, skipped_page_ids=skipped)
 
 
 @router.post("/facebook/connect-groups-from-user-token", status_code=410)
@@ -312,8 +356,13 @@ def facebook_oauth_connect(
         for page in selected
         if page.page_access_token
     ]
+    connected_ids = {page.page_id for page in pages}
+    requested = ({page_id.strip() for page_id in payload.page_ids}
+                 if payload.page_ids is not None
+                 else {page.page_id for page in selected})
+    skipped = sorted(requested - connected_ids)
     db.commit()
-    return BulkConnectResponse(pages=pages)
+    return BulkConnectResponse(pages=pages, skipped_page_ids=skipped)
 
 
 @router.get("/health")
@@ -338,6 +387,97 @@ def list_page_health(user_id: int, db: Session = Depends(get_db)) -> dict:
     pages = (db.query(Page).filter(Page.user_id == user_id)
              .order_by(Page.id).limit(100).all())
     return {"pages": [page_health(db, page) for page in pages]}
+
+
+@router.post("/bulk-settings", response_model=PageBulkSettingsResponse)
+def bulk_page_settings(payload: PageBulkSettingsRequest,
+                       request: Request = None,
+                       db: Session = Depends(get_db)) -> PageBulkSettingsResponse:
+    """Apply settings to many Pages at once (wave 34).
+
+    caption_language is per-Page. Story/Instagram defaults live on agents,
+    so those flags update every distinct agent feeding a selected Page —
+    including an agent that also feeds an unselected Page (the UI warns;
+    agents_updated says how many actually changed). Foreign/missing ids
+    are per-item failures, never a batch abort and never a leak.
+    """
+    sent = payload.model_fields_set
+    if not (sent & {"caption_language", "story_enabled",
+                    "story_share_all_posts", "instagram_crosspost_enabled"}):
+        raise HTTPException(422, "Choose at least one setting to apply")
+    language = None
+    if "caption_language" in sent and payload.caption_language is not None:
+        from backend.content_engine.language import validate_language
+        try:
+            language = validate_language(payload.caption_language)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    tenant_id = db.info.get("tenant_id")
+    # Dedupe, keep caller order for the results list.
+    wanted = list(dict.fromkeys(int(i) for i in payload.page_ids))
+    rows = {page.id: page for page in db.query(Page)
+            .filter(Page.id.in_(wanted)).all()}
+    results: list[PageBulkSettingsResult] = []
+    ok_pages: list[Page] = []
+    for page_id in wanted:
+        page = rows.get(page_id)
+        if page is None or (tenant_id is not None and page.user_id != tenant_id):
+            results.append(PageBulkSettingsResult(
+                page_id=page_id, ok=False, detail="Page not found"))
+        elif page.platform != "facebook":
+            results.append(PageBulkSettingsResult(
+                page_id=page_id, ok=False,
+                detail="Only Facebook Pages have these settings"))
+        else:
+            ok_pages.append(page)
+            results.append(PageBulkSettingsResult(page_id=page_id, ok=True))
+
+    for page in ok_pages:
+        if "caption_language" in sent and page.caption_language != language:
+            page.caption_language = language
+
+    agents_updated = 0
+    agent_fields = [f for f in ("story_enabled", "story_share_all_posts",
+                                "instagram_crosspost_enabled")
+                    if f in sent and getattr(payload, f) is not None]
+    if agent_fields and ok_pages:
+        from backend.models.agent import Agent
+        from backend.models.agent_page import agent_pages
+        ok_ids = [page.id for page in ok_pages]
+        agent_ids = {row[0] for row in db.query(Agent.id)
+                     .filter(Agent.page_id.in_(ok_ids)).all()}
+        agent_ids |= {row[0] for row in db.query(agent_pages.c.agent_id)
+                      .filter(agent_pages.c.page_id.in_(ok_ids)).all()}
+        for agent in (db.query(Agent).filter(Agent.id.in_(agent_ids)).all()
+                      if agent_ids else []):
+            touched = False
+            for field in agent_fields:
+                value = bool(getattr(payload, field))
+                if bool(getattr(agent, field, False)) != value:
+                    setattr(agent, field, value)
+                    touched = True
+            # Story sharing without Stories enabled does nothing; turning
+            # share-all on turns Stories on too instead of a dead setting.
+            if (payload.story_share_all_posts and not agent.story_enabled
+                    and "story_enabled" not in sent):
+                agent.story_enabled = True
+                touched = True
+            if touched:
+                agents_updated += 1
+
+    if ok_pages:
+        actor = _actor_id(request, ok_pages[0].user_id)
+        applied = ",".join(sorted(sent - {"page_ids"}))
+        for page in ok_pages:
+            db.add(SecurityEvent(
+                user_id=page.user_id, event_type="page_bulk_settings",
+                detail=f"page={page.id} actor={actor} fields={applied} "
+                       f"language={page.caption_language or 'inherit'}"))
+    db.commit()
+    return PageBulkSettingsResponse(
+        results=results, updated=len(ok_pages),
+        agents_updated=agents_updated)
 
 
 @router.get("/{page_internal_id}/health")

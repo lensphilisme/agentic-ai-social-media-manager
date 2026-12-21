@@ -34,7 +34,10 @@ _RANK = {role: i for i, role in enumerate(reversed(ROLES))}  # viewer=0..owner=3
 WORKSPACE_HEADER = "x-workspace-owner-id"
 
 # Path fragments (after /api) that need at least admin, and owner-only ones.
-_ADMIN_PATHS = ("/pages", "/team", "/notifications/webhooks")
+# /dm-automation (wave 19): the DM safety toggle is admin+, like Pages/
+# team — an editor must not switch on automated DMs for the owner.
+_ADMIN_PATHS = ("/pages", "/team", "/notifications/webhooks",
+                "/dm-automation")
 _OWNER_ONLY_PATHS = ("/account",)
 # Sensitive workspace data movement (Wave 5 fuzz): a full export is a
 # backup exfiltration surface and import overwrites agents/settings —
@@ -82,7 +85,7 @@ def workspace_owner_id(request: Request, user_id: int) -> int:
         owner_id = int(str(raw).strip())
     except ValueError:
         raise HTTPException(400, "Invalid workspace header") from None
-    if owner_id <= 0:
+    if owner_id <= 0 or owner_id > 2**63 - 1:
         # Fail closed like a non-numeric header: silently falling back
         # to the actor's own workspace would act on the wrong tenant's
         # data instead of surfacing the bad header.
@@ -180,27 +183,58 @@ def effective_owner_user(db, request: Request, user):
     return owner
 
 
+
+def normalize_route_path(raw_path: str | None) -> str:
+    """Canonical route-ish path for authorization prefix checks.
+
+    Wave 19 fuzz variants that must not slip past a prefix/exact check
+    if any proxy/router layer normalises them into the real route:
+    duplicate slashes, dot segments, backslashes, percent-encoded
+    separators/dots (incl. double-encoding), ``;params`` segments, and
+    a trailing slash on exact paths (``/workspace/export/``).
+    Mount prefixes (``/api``, ``/api/backend``) are stripped only on a
+    path boundary, repeatedly, so ``/apiary/pages`` is not mangled and
+    ``/api/api/pages`` still matches the ``/pages`` guard.
+    """
+    import posixpath
+    import re as _re
+    from urllib.parse import unquote
+
+    path = str(raw_path or "/")
+    for _ in range(3):
+        decoded = unquote(path)
+        if decoded == path:
+            break
+        path = decoded
+    path = path.replace("\\", "/")
+    path = _re.sub(r";[^/]*", "", path)
+    path = posixpath.normpath(_re.sub(r"/+", "/", path or "/"))
+    if not path.startswith("/"):
+        path = "/" + path
+    while True:
+        stripped = False
+        for marker in ("/api/backend", "/api"):
+            if path == marker:
+                path = "/"
+                stripped = True
+                break
+            if path.startswith(marker + "/"):
+                path = path[len(marker):]
+                stripped = True
+                break
+        if not stripped:
+            break
+    if len(path) > 1:
+        path = path.rstrip("/") or "/"
+    return path
+
+
 def enforce_workspace_role(request: Request) -> None:
     """Router-level guard: role check for every (mutating) API route."""
     _owner_id, role = resolve_workspace(request)
     if role == "owner":
         return
-    path = request.url.path
-    # Normalise duplicate slashes / dot segments before matching so
-    # "/api//pages" or "/api/./pages" cannot slip past the prefix
-    # checks if a proxy/router later normalises them into the route.
-    import posixpath
-    import re as _re
-
-    path = posixpath.normpath(_re.sub(r"/+", "/", path or "/"))
-    if not path.startswith("/"):
-        path = "/" + path
-    # Strip mount prefix(es): match on the route-ish suffix.
-    suffix = path
-    for marker in ("/api/backend", "/api"):
-        if suffix.startswith(marker):
-            suffix = suffix[len(marker):]
-            break
+    suffix = normalize_route_path(request.url.path)
     def _under(prefix: str) -> bool:
         # Boundary-aware: "/pages" must not match a future "/pagesXYZ",
         # and "/account" must not match "/accounting".
@@ -211,6 +245,14 @@ def enforce_workspace_role(request: Request) -> None:
     if suffix in _ADMIN_EXACT_PATHS and not role_at_least(role, "admin"):
         raise HTTPException(
             403, "Workspace export/import needs an admin or the owner")
+    # Wave 67 tenant fuzz: webhook reads were open to viewer/editor
+    # members — the list exposes endpoint URLs, which are often
+    # credential-bearing (secret path segments), plus delivery
+    # history. Webhooks are an admin surface (mutations already were;
+    # API keys are refused outright), so reads need admin+ too.
+    if _under("/notifications/webhooks") and not role_at_least(role, "admin"):
+        raise HTTPException(
+            403, "Webhooks need an admin or the owner")
     mutating = request.method not in {"GET", "HEAD", "OPTIONS"}
     if not mutating:
         return

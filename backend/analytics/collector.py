@@ -87,6 +87,8 @@ def collect_page_fans(*, db: Session, user_id: int | None = None) -> int:
         try:
             audience = anyio.run(_fans)
             fan_count = audience['fan_count']
+            if isinstance(fan_count, bool) or not isinstance(fan_count, int) or fan_count < 0:
+                continue  # malformed audience payload; never store it
         except Exception as exc:
             logger.warning("Page metrics collection failed for page %s (%s)", page.id, type(exc).__name__)
             continue
@@ -108,7 +110,7 @@ def collect_post_metrics(*, db: Session, lookback_days: int = 7, limit: int = 50
     Collect post reach + engagement metrics and write Analytics snapshots.
     """
     now = _utcnow()
-    since = now - timedelta(days=lookback_days)
+    since = now - timedelta(days=max(1, min(int(lookback_days or 7), 365)))
     # Oldest-sampled posts first: a busy page cannot starve the rest of the lookback window.
     last_sample = select(func.max(Analytics.timestamp)).where(Analytics.post_id == Post.id).correlate(Post).scalar_subquery()
     q = db.query(Post)
@@ -156,14 +158,19 @@ def collect_post_metrics(*, db: Session, lookback_days: int = 7, limit: int = 50
             logger.warning("Post metrics collection failed for post %s (%s)", post.id, type(exc).__name__)
             continue
 
+        # Wave 18: negative/garbage counts from a malformed Graph
+        # payload must not poison points/rate (or crash int()).
+        def _count(value) -> int:
+            try:
+                return max(0, int(value or 0))
+            except (TypeError, ValueError):
+                return 0
+
         likes = 0
         if isinstance(m.get("reactions"), dict):
-            try:
-                likes = int(m["reactions"].get("post_reactions_like_total") or 0)
-            except Exception:
-                likes = 0
-        comments = int(m.get("comment_count") or 0)
-        shares = int(m.get("shares") or 0)
+            likes = _count(m["reactions"].get("post_reactions_like_total"))
+        comments = _count(m.get("comment_count"))
+        shares = _count(m.get("shares"))
 
         impressions = None
         imp_raw = m.get("impressions")
@@ -231,7 +238,7 @@ def collect_instagram_metrics(*, db: Session, lookback_days: int = 7, limit: int
     from backend.analytics import instagram_insights
 
     now = _utcnow()
-    since = now - timedelta(days=lookback_days)
+    since = now - timedelta(days=max(1, min(int(lookback_days or 7), 365)))
     last_sample = (select(func.max(InstagramMetric.timestamp))
                    .where(InstagramMetric.post_id == Post.id)
                    .correlate(Post).scalar_subquery())

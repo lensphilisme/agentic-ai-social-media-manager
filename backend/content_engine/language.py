@@ -51,6 +51,22 @@ def resolve_language(agent=None, page=None) -> str:
     return normalize_language(agent_lang)
 
 
+def resolve_expected_language(explicit=None, agent=None, page=None):
+    """Expected language for a judge/QA gate (Wave 82).
+
+    Explicit request language wins (strictly validated — an unknown
+    code is a client error, never silently coerced); else the Page
+    override / agent ``caption_language``; else ``None`` = no language
+    context, so the gate stays off rather than assuming English for a
+    caller that never named an agent or a language.
+    """
+    if explicit is not None and str(explicit).strip():
+        return validate_language(explicit)
+    if agent is not None or page is not None:
+        return resolve_language(agent, page)
+    return None
+
+
 def language_directive(code: str) -> str:
     """Prompt block forcing generated copy into the resolved language."""
     code = normalize_language(code)

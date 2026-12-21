@@ -153,7 +153,7 @@ def validate_script(script: str) -> dict:
     return {"ok": not violations, "violations": violations, "hook_type": hook_type}
 
 
-def gate_script(script: str, *, topic: str | None = None, guardrails: dict | None = None) -> dict:
+def gate_script(script: str, *, topic: str | None = None, guardrails: dict | None = None, language: str | None = None, agent=None, page=None) -> dict:
     """Judge a script with the P0 judge; raise if below threshold.
 
     Below-threshold scripts regenerate — they are NEVER rendered. The
@@ -161,8 +161,12 @@ def gate_script(script: str, *, topic: str | None = None, guardrails: dict | Non
     not have, so it is skipped here (never fabricated); the hook, AI-tell
     and swap-the-noun checks still run.
     """
+    from backend.content_engine.language import resolve_expected_language
+
     check = validate_script(script)
-    judge = score_draft(script, guardrails=guardrails or {}, topic=topic)
+    judge = score_draft(
+        script, guardrails=guardrails or {}, topic=topic,
+        language=resolve_expected_language(language, agent, page))
     reasons = list(judge.get("reasons", []))
     if not check["ok"]:
         reasons.extend(f"script rule: {v}" for v in check["violations"])
@@ -368,6 +372,43 @@ def variable_clip_duration(sentence_seconds: float, *, kind: str = DEFAULT_HOLD_
     return round(min(max(float(sentence_seconds) + VARIABLE_CLIP_HOLD_S, low), high), 2)
 
 
+def segment_durations(sentence_starts: list[float], narration_duration: float,
+                      *, kind: str = DEFAULT_HOLD_KIND,
+                      max_clip: float | None = None) -> list[tuple[int, float]]:
+    """(sentence_index, shot length) pairs, cuts on sentence boundaries.
+
+    Wave 106 frame check: giving every segment sentence+0.5 s made
+    each cut lag the narration by another 0.5 s; the segments summed
+    past the narration+0.5 s total cap, so the concat trim deleted
+    the closing beat entirely (8 beats rendered, 7 shown, the final
+    question never appeared). A shot instead runs until the next
+    sentence starts (the pause belongs to the outgoing shot); only
+    the final shot gets the +0.5 s tail. A sentence longer than the
+    hold ceiling / max_clip splits into equal shots of the same
+    visual (hard cut, clip loops) so no shot breaks the cap and the
+    total still covers the narration — extending the final segment
+    past the cap was the old deficit path.
+    """
+    if not sentence_starts:
+        return []
+    import math
+
+    _low, high = HOLD_TABLE.get(kind, HOLD_TABLE[DEFAULT_HOLD_KIND])
+    cap = high if max_clip is None else min(high, float(max_clip))
+    shots: list[tuple[int, float]] = []
+    for i, start in enumerate(sentence_starts):
+        boundary = (sentence_starts[i + 1] if i + 1 < len(sentence_starts)
+                    else float(narration_duration) + VARIABLE_CLIP_HOLD_S)
+        span = boundary - float(start)
+        if i == 0 and start > 0:  # leading silence plays over shot 1
+            span += float(start)
+        if span <= 0:  # degenerate timings: fall back to the hold rule
+            span = variable_clip_duration(0.5, kind=kind)
+        parts = max(1, math.ceil(span / cap)) if cap > 0 else 1
+        shots.extend((i, round(span / parts, 2)) for _ in range(parts))
+    return shots
+
+
 # ---------------------------------------------------------------------------
 # Patch §6.6 — music ducking + BPM selection
 # ---------------------------------------------------------------------------
@@ -434,7 +475,9 @@ def score_finished_video(transcript_text: str, *, topic: str | None = None,
                          transcript: Transcript | None = None,
                          visual_qa: dict | None = None,
                          caption_cues=None, caption_fg: str = "#FFFFFF",
-                         caption_bg: str = "#000000") -> dict:
+                         caption_bg: str = "#000000",
+                         language: str | None = None, agent=None,
+                         page=None) -> dict:
     """Run §4.2 scoring over the finished video's transcript.
 
     Hook/flow/value come from the P0 judge (hook is its own dimension);
@@ -446,9 +489,13 @@ def score_finished_video(transcript_text: str, *, topic: str | None = None,
     """
     # Wave 6: caption cues (when the caller burned captions) run the
     # judge's readability check — soft deduction, recorded in checks.
-    judge = score_draft(transcript_text, topic=topic, transcript=transcript,
-                        visual_qa=visual_qa, caption_cues=caption_cues,
-                        caption_fg=caption_fg, caption_bg=caption_bg)
+    from backend.content_engine.language import resolve_expected_language
+
+    judge = score_draft(
+        transcript_text, topic=topic, transcript=transcript,
+        visual_qa=visual_qa, caption_cues=caption_cues,
+        caption_fg=caption_fg, caption_bg=caption_bg,
+        language=resolve_expected_language(language, agent, page))
     checks = judge.get("checks", {})
     visual_ok = visual_qa is None or (
         bool(visual_qa.get("passed"))
@@ -598,6 +645,9 @@ def render_mpt_style_video(
     hold_kind: str = DEFAULT_HOLD_KIND,
     video_template: str | None = None,
     watermark_text: str = "",
+    language: str | None = None,
+    agent=None,
+    page=None,
 ) -> dict:
     """Script -> voice -> visuals -> captions -> sound (spec §5 order).
 
@@ -616,7 +666,8 @@ def render_mpt_style_video(
     so a render can always be traced to the template that produced it.
     """
     # 0. Script gate FIRST — below-threshold scripts never render (§6.5).
-    gate = gate_script(script, topic=topic)
+    gate = gate_script(script, topic=topic, language=language,
+                       agent=agent, page=page)
     sentences = split_sentences(strip_prosody_tags(script))
     if not sentences:
         raise ScriptRejectedError("Script has no sentences after stripping prosody tags.")
@@ -669,6 +720,7 @@ def render_mpt_style_video(
     # Sentence durations from real word timings when available: the words
     # of each sentence span its narration time.
     sentence_durations: list[float] = []
+    sentence_starts: list[float] = []
     words = list(transcript.words)
     cursor = 0
     for sentence in sentences:
@@ -677,17 +729,25 @@ def render_mpt_style_video(
         cursor += n_words
         if chunk:
             sentence_durations.append(max(0.5, chunk[-1].end - chunk[0].start))
+            sentence_starts.append(float(chunk[0].start))
         else:
-            sentence_durations.append(narration_duration / max(1, len(sentences)))
+            share = narration_duration / max(1, len(sentences))
+            sentence_durations.append(share)
+            sentence_starts.append(
+                (sentence_starts[-1] + share) if sentence_starts else 0.0)
 
+    # Cuts on sentence boundaries (Wave 106): sentence+0.5 s per
+    # segment drifted every cut later until the closing beat was
+    # trimmed off the end of the video.
+    shots = segment_durations(sentence_starts, narration_duration,
+                              kind=hold_kind, max_clip=max_clip)
     segments: list[dict] = []
-    for i, (item, sent_dur) in enumerate(zip(plan, sentence_durations)):
-        duration = variable_clip_duration(sent_dur, kind=hold_kind)
-        if max_clip is not None:
-            duration = round(min(duration, float(max_clip)), 2)
+    for shot_no, (i, duration) in enumerate(shots):
+        item = plan[i]
+        sent_dur = sentence_durations[i]
         zoom = bool(_PUNCHLINE_RE.search(item["sentence"])) and transition_mode == "ZoomIn"
         seg_path = _cut_vertical(Path(item["clip_path"]),
-                                 out_dir / f"seg-{i + 1}.mp4",
+                                 out_dir / f"seg-{shot_no + 1}.mp4",
                                  duration, zoom_in=zoom)
         # Record the ACTUAL segment duration (a filter bug once halved a
         # 15 fps zoom clip; the report must never claim a planned length
@@ -696,6 +756,7 @@ def render_mpt_style_video(
         segments.append({**item, "duration_s": duration,
                          "actual_duration_s": actual_duration,
                          "sentence_duration_s": round(sent_dur, 2),
+                         "sentence_index": i,
                          "zoom_in": zoom, "segment_path": str(seg_path)})
     total_video = sum(s["actual_duration_s"] for s in segments)
     # Segment durations come from word spans + the max-clip clamp, which
@@ -804,7 +865,8 @@ def render_mpt_style_video(
                                 visual_qa=visual_qa,
                                 caption_cues=caption_cues,
                                 caption_fg=caption_fg,
-                                caption_bg=caption_bg)
+                                caption_bg=caption_bg,
+                                language=language, agent=agent, page=page)
     report = {
         "job_id": job_id,
         "template": template_key,

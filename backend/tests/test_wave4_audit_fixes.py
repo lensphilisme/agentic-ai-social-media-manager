@@ -90,7 +90,8 @@ class Wave4AuditTests(unittest.TestCase):
                                    json={"kind": "image", "prompt": "a cat"})
         self.assertEqual(res.status_code, 429, res.text)
         reserve.assert_called_once_with(1, "image")
-        refund.assert_called_once_with(1, "image")
+        # Wave 61: refund carries the reservation token (exactly-once).
+        refund.assert_called_once_with(1, "image", token=reserve.return_value)
 
     def test_gateway_respond_invalid_json_is_422_not_500(self):
         from config.settings import settings

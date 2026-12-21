@@ -1,12 +1,33 @@
 import { TopBar } from "@/components/TopBar";
 import { SectionTabs } from "@/components/SectionTabs";
-import { CaptionStylesSection } from "@/components/CaptionStylesSection";
+import dynamic from "next/dynamic";
 import { MotionTemplateCard } from "@/components/MotionTemplateCard";
-import { MediaPoolsPanel } from "@/components/MediaPoolsPanel";
 import { LazyPreviewImage } from "@/components/LazyPreviewImage";
-import { TemplateStyleEditor } from "@/components/TemplateStyleEditor";
+import { ListSkeleton } from "@/components/Skeleton";
+import { GalleryFilter } from "@/components/GalleryFilter";
+
+// Wave 21: tab panels load on first visit, not with the gallery.
+// (CaptionStylesSection pulls the 34kB caption editor behind it.)
+const PanelLoading = () => <ListSkeleton label="Loading panel…" rows={2} />;
+const CaptionStylesSection = dynamic(
+  () => import("@/components/CaptionStylesSection").then((m) => m.CaptionStylesSection),
+  { loading: PanelLoading },
+);
+const MediaPoolsPanel = dynamic(
+  () => import("@/components/MediaPoolsPanel").then((m) => m.MediaPoolsPanel),
+  { loading: PanelLoading },
+);
+const TemplateStyleEditor = dynamic(
+  () => import("@/components/TemplateStyleEditor").then((m) => m.TemplateStyleEditor),
+  { loading: PanelLoading },
+);
 import { cleanDescription, humanTitle } from "@/lib/template-names";
 import { apiGetJson } from "@/lib/server-api";
+import { asArr, bool, cleanRows, isRec, num, str } from "@/lib/api-shape";
+import Link from "next/link";
+
+/** Wave 13A per-route tab/history title. */
+export const metadata = { title: "Templates · Agentic Panel" };
 
 type Template = {
   id: string;
@@ -105,12 +126,34 @@ function sampleSlideText(role: string, bodyIndex: number, coverHook: string): st
 async function carouselSample(): Promise<{ set: CarouselSet; texts: string[] } | null> {
   try {
     const items = CAROUSEL_SAMPLE.ideas.map((i) => `${i.heading}: ${i.body}`).join(" | ");
-    const set = await apiGetJson<CarouselSet>(
+    const rawSet = await apiGetJson<unknown>(
       `/templates/carousel/set?style=${CAROUSEL_SAMPLE.style}` +
       `&title=${encodeURIComponent(CAROUSEL_SAMPLE.topic)}` +
       `&items=${encodeURIComponent(items)}` +
       `&keyword=${CAROUSEL_SAMPLE.keyword}&hook_formula=${CAROUSEL_SAMPLE.hookFormula}`
     );
+    if (!isRec(rawSet) || !Array.isArray(rawSet.slides)) return null;
+    const slides = cleanRows<CarouselSetSlide>(rawSet.slides, (row) => {
+      const id = str(row.id, "", 120);
+      const role = str(row.role, "", 60);
+      if (!id || !role) return null;
+      const size = asArr(row.size).map((v) => num(v, 0));
+      return {
+        id, role,
+        size: [size[0] || 1080, size[1] || 1350],
+        bytes: Math.max(0, num(row.bytes, 0)),
+        word_count: Math.max(0, num(row.word_count, 0)),
+        preview_url: str(row.preview_url, "", 2000),
+      };
+    }, (slide, i) => `${slide.role}-${i}`).rows;
+    if (!slides.length) return null;
+    const set: CarouselSet = {
+      slides,
+      keyword: str(rawSet.keyword, "", 120) || undefined,
+      hook_formula: str(rawSet.hook_formula, "", 120) || undefined,
+      cover_hook: str(rawSet.cover_hook, "", 500) || undefined,
+      total_slides: Math.max(0, num(rawSet.total_slides, slides.length)),
+    };
     // The style-aware endpoint returns the cover hook; older responses
     // don't, so fall back to the H-01 numbered-promise hook for this sample
     // instead of rendering "undefined" on the cover.
@@ -185,12 +228,97 @@ type MotionTemplate = {
 };
 
 export default async function TemplatesPage() {
-  const [{ templates }, sample, videoTemplates, motionTemplates] = await Promise.all([
-    apiGetJson<{ templates: Template[] }>("/templates"),
+  const [templatesRaw, sample, videoRaw, motionRaw] = await Promise.all([
+    apiGetJson<unknown>("/templates").catch(() => null),
     carouselSample(),
-    apiGetJson<{ templates: VideoTemplate[] }>("/templates/video").catch(() => ({ templates: [] as VideoTemplate[] })),
-    apiGetJson<{ templates: MotionTemplate[] }>("/templates/motion").catch(() => ({ templates: [] as MotionTemplate[] })),
+    apiGetJson<unknown>("/templates/video").catch(() => null),
+    apiGetJson<unknown>("/templates/motion").catch(() => null),
   ]);
+  // Wave 66: bad rows are dropped and counted; a feed in the wrong
+  // shape degrades to its empty/error tab instead of white-screening
+  // the page that hosts the caption + media-pool panels.
+  const strList = (v: unknown) => asArr(v)
+    .filter((x): x is string => typeof x === "string").map((x) => x.slice(0, 200)).slice(0, 50);
+  const templatesClean = cleanRows<Template>(isRec(templatesRaw) ? templatesRaw.templates : null, (row) => {
+    const id = str(row.id, "", 120);
+    if (!id) return null;
+    const size = asArr(row.size).map((v) => num(v, 0));
+    const palette = isRec(row.palette) ? {
+      background: str(row.palette.background, "", 40) || undefined,
+      text: str(row.palette.text, "", 40) || undefined,
+      accent: str(row.palette.accent, "", 40) || undefined,
+    } : undefined;
+    return {
+      id,
+      name: str(row.name, id, 200) || id,
+      size: [size[0] || 1080, size[1] || 1350],
+      form: str(row.form, "quote", 80) || "quote",
+      description: str(row.description, "", 2000),
+      family: str(row.family, "", 80) || undefined,
+      fonts: strList(row.fonts),
+      palette,
+      preview_text: str(row.preview_text, "", 1000) || undefined,
+      engines: strList(row.engines),
+      is_carousel_family: bool(row.is_carousel_family),
+      carousel_set: Array.isArray(row.carousel_set) ? strList(row.carousel_set) : null,
+      slide_role: typeof row.slide_role === "string" ? row.slide_role.slice(0, 80) : null,
+      spec_ref: str(row.spec_ref, "", 200) || undefined,
+    };
+  }, (t) => t.id);
+  const templates = templatesClean.rows;
+  const videoClean = cleanRows<VideoTemplate>(isRec(videoRaw) ? videoRaw.templates : null, (row) => {
+    const key = str(row.key, "", 120);
+    if (!key) return null;
+    const grammar = isRec(row.visual_grammar) ? row.visual_grammar : {};
+    const pipeline = isRec(row.pipeline) ? row.pipeline : {};
+    const g = (k: string) => str(grammar[k], "", 500);
+    return {
+      key,
+      name: str(row.name, key, 200) || key,
+      system: str(row.system, "", 120),
+      description: str(row.description, "", 2000),
+      default: bool(row.default),
+      visual_grammar: {
+        framing: g("framing"), text_placement: g("text_placement"),
+        text_size_pct: num(grammar.text_size_pct, 0),
+        broll_rules: g("broll_rules"), cut_rhythm_s: g("cut_rhythm_s"),
+        cuts_per_min: g("cuts_per_min"), transitions: g("transitions"),
+        color_palette: g("color_palette"), caption_template: g("caption_template"),
+        caption_notes: g("caption_notes"), shot_hold_s: g("shot_hold_s"),
+        zoom_rules: g("zoom_rules"), sound: g("sound"), ending: g("ending"),
+      },
+      pipeline: {
+        caption_template: str(pipeline.caption_template, "", 120),
+        pacing_niche: str(pipeline.pacing_niche, "", 120),
+        bpm_category: str(pipeline.bpm_category, "", 120),
+        hold_kind: str(pipeline.hold_kind, "", 120),
+        render_style: str(pipeline.render_style, "", 120),
+        mpt_overrides: isRec(pipeline.mpt_overrides) ? pipeline.mpt_overrides : {},
+      },
+      thumbnail_url: str(row.thumbnail_url, "", 2000),
+      thumbnail_exists: bool(row.thumbnail_exists),
+    };
+  }, (t) => t.key);
+  const videoTemplates = { templates: videoClean.rows };
+  const motionClean = cleanRows<MotionTemplate>(isRec(motionRaw) ? motionRaw.templates : null, (row) => {
+    const key = str(row.key, "", 120);
+    if (!key) return null;
+    return {
+      key,
+      name: str(row.name, key, 200) || key,
+      kind: str(row.kind, "", 80),
+      description: str(row.description, "", 2000),
+      path: str(row.path, "", 500),
+      has_template_py: bool(row.has_template_py),
+      has_readme: bool(row.has_readme),
+      has_script_example: bool(row.has_script_example),
+      thumbnail_url: str(row.thumbnail_url, "", 2000),
+      thumbnail_exists: bool(row.thumbnail_exists),
+    };
+  }, (t) => t.key);
+  const motionTemplates = { templates: motionClean.rows };
+  const dropped = templatesClean.dropped + videoClean.dropped + motionClean.dropped
+    + (isRec(templatesRaw) && Array.isArray(templatesRaw.templates) ? 0 : 1);
   // Previews/thumbnails are NOT fetched here: each card loads its own
   // image lazily when it nears the viewport (LazyPreviewImage), so this
   // page no longer renders ~50 preview images before first paint.
@@ -198,6 +326,13 @@ export default async function TemplatesPage() {
   return (
     <div className="space-y-4 sm:space-y-7">
       <TopBar title="Templates" />
+      {dropped > 0 ? (
+        <p role="alert" className="panel text-sm text-warning">
+          {dropped} template record{dropped === 1 ? "" : "s"} could not be shown because{" "}
+          {dropped === 1 ? "its" : "their"} data was incomplete. The rest are shown below.{" "}
+          <Link className="underline" href="/templates">Try again</Link>
+        </p>
+      ) : null}
       <p className="line-clamp-2 text-sm text-muted sm:line-clamp-none">
         Quote-with-text posts are always rendered from these templates — never from an
         AI image generator. The AI picks the first preferred template that fits the channel form; an
@@ -211,6 +346,7 @@ export default async function TemplatesPage() {
           scroll. Tabs keep each family one focused screen. */}
       <SectionTabs
         defaultTab="video"
+        urlTabParam="tab"
         keepMounted
         tabs={[
           {
@@ -225,10 +361,11 @@ export default async function TemplatesPage() {
           The thumbnail under each one is a real frame from a test render with that
           template, not a stock photo. Pick one in Studio → Prompt / link → AI video.
         </p>
+        <GalleryFilter targetId="video-gallery" label="video templates" total={videoTemplates.templates.length} />
         {videoTemplates.templates.length ? (
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div id="video-gallery" className="cv-grid grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {videoTemplates.templates.map((t) => (
-              <article className="panel space-y-3" key={t.key}>
+              <article className="panel space-y-3" key={t.key} data-gallery-item data-search={`${t.name} ${t.key} ${t.system} ${cleanDescription(t.description)}`}>
                 <LazyPreviewImage
                   path={`/templates/video/${t.key}/thumbnail`}
                   alt={`${t.name} — real frame from a test render`}
@@ -264,8 +401,9 @@ export default async function TemplatesPage() {
           involved. The thumbnail under each one is a real frame from that
           template&apos;s own render, not a stock photo.
         </p>
+        <GalleryFilter targetId="motion-gallery" label="motion templates" total={motionTemplates.templates.length} />
         {motionTemplates.templates.length ? (
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div id="motion-gallery" className="cv-grid grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {motionTemplates.templates.map((t) => (
               <MotionTemplateCard key={t.key} name={t.name} kind={t.kind} description={t.description} thumbnailPath={`/templates/motion/${t.key}/thumbnail`} />
             ))}
@@ -310,7 +448,7 @@ export default async function TemplatesPage() {
           Studio → Create carousel.
         </p>
         {sample ? (
-          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div className="cv-grid grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {sample.set.slides.map((s, i) => (
               <article className="panel space-y-3" key={`${s.role}-${i}`}>
                 <LazyPreviewImage
@@ -363,9 +501,10 @@ export default async function TemplatesPage() {
             content: (
       <section className="space-y-4">
         <h2 className="text-lg font-semibold">Quote templates ({templates.length})</h2>
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+      <GalleryFilter targetId="quote-gallery" label="quote templates" total={templates.length} />
+      <div id="quote-gallery" className="cv-grid grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {templates.map((t) => (
-          <article className="panel space-y-3" key={t.id}>
+          <article className="panel space-y-3" key={t.id} data-gallery-item data-search={`${t.name} ${t.id} ${t.form} ${t.family ?? ""} ${t.description}`}>
             <LazyPreviewImage
               path={previewPath(t.id, SAMPLE_TEXT[t.id] ?? t.preview_text ?? "Hello, world.")}
               alt={`${t.name} preview`}

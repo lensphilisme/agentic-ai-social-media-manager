@@ -20,8 +20,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text,
-    UniqueConstraint,
+    Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String,
+    Text, UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -35,6 +35,8 @@ def _now() -> datetime:
 class TeamMember(Base):
     __tablename__ = "team_members"
     __table_args__ = (
+        Index("idx_team_members_owner", "owner_id", "id"),
+        Index("idx_team_members_member", "member_id", "id"),
         UniqueConstraint("owner_id", "member_id", name="uq_team_owner_member"),
     )
 
@@ -52,6 +54,9 @@ class TeamMember(Base):
 
 class TeamInvite(Base):
     __tablename__ = "team_invites"
+    __table_args__ = (
+        Index("idx_team_invites_owner_pending", "owner_id", "accepted_at", "revoked_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     owner_id: Mapped[int] = mapped_column(
@@ -71,6 +76,8 @@ class TeamInvite(Base):
 class CompetitorPage(Base):
     __tablename__ = "competitor_pages"
     __table_args__ = (
+        Index("idx_competitor_pages_user", "user_id", "id"),
+        Index("idx_competitor_pages_refresh", "last_checked_at"),
         UniqueConstraint("user_id", "platform", "platform_page_id",
                          name="uq_competitor_user_page"),
     )
@@ -92,6 +99,10 @@ class CompetitorPage(Base):
 
 class CompetitorSnapshot(Base):
     __tablename__ = "competitor_snapshots"
+    __table_args__ = (
+        Index("idx_competitor_snapshots_competitor", "competitor_id", "id"),
+        Index("idx_competitor_snapshots_history", "competitor_id", "status", "id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     competitor_id: Mapped[int] = mapped_column(
@@ -112,6 +123,7 @@ class CompetitorSnapshot(Base):
 class DmSendAttempt(Base):
     __tablename__ = "dm_send_attempts"
     __table_args__ = (
+        Index("idx_dm_attempts_agent", "agent_id", "id"),
         UniqueConstraint("agent_id", "platform_comment_id",
                          name="uq_dm_agent_comment"),
     )

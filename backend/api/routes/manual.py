@@ -84,8 +84,8 @@ def _upload_magic_ok(suffix: str, data: bytes) -> bool:
 class ManualPostRequest(StrictBaseModel):
     agent_id: int
     page_ids: list[int] | None = Field(default=None, max_length=100)
-    text: str
-    template_id: str | None = None
+    text: str = Field(max_length=63206)
+    template_id: str | None = Field(default=None, max_length=128)
     # Invalid/huge media references are a 422 here, never a stored
     # broken post or a downstream fetch hang (wave 11). Blank = omitted.
     media_url: str | None = None
@@ -93,7 +93,7 @@ class ManualPostRequest(StrictBaseModel):
     _media_url = field_validator('media_url')(optional_media_url)
     _media_urls = field_validator('media_urls')(
         lambda urls: [validate_media_url(u) for u in urls] if urls else urls)
-    content_type: str = "text_post"
+    content_type: str = Field(default="text_post", max_length=50)
     scheduled_time: datetime | None = None
     _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
     publish_now: bool = False
@@ -114,13 +114,13 @@ _DraftContentType = Literal[
 
 class DraftRequest(StrictBaseModel):
     agent_id: int
-    topic: str
+    topic: str = Field(max_length=2000)
     content_type: _DraftContentType = "text_post"
 
 
 class LinkDraftRequest(StrictBaseModel):
     agent_id: int
-    url: str
+    url: str = Field(max_length=2048)
     _url = field_validator('url')(validate_http_url)
     content_type: _DraftContentType = "text_post"
 
@@ -128,12 +128,12 @@ class LinkDraftRequest(StrictBaseModel):
 class ScreenshotRepostRequest(StrictBaseModel):
     agent_id: int
     page_ids: list[int] | None = Field(default=None, max_length=100)
-    url: str
+    url: str = Field(max_length=2048)
     _url = field_validator('url')(validate_http_url)
-    caption: str
+    caption: str = Field(max_length=2000)
     # Author handle, only needed when it cannot be derived from the URL
     # (e.g. a bare example.com link). Derived handles win over this.
-    handle: str | None = None
+    handle: str | None = Field(default=None, max_length=255)
     scheduled_time: datetime | None = None
     _scheduled = field_validator('scheduled_time')(validate_scheduled_time)
     publish_now: bool = False
@@ -141,34 +141,34 @@ class ScreenshotRepostRequest(StrictBaseModel):
 
 class AiVideoRequest(StrictBaseModel):
     agent_id: int
-    prompt: str | None = None
-    url: str | None = None
+    prompt: str | None = Field(default=None, max_length=10000)
+    url: str | None = Field(default=None, max_length=2048)
     _url = field_validator('url')(optional_http_url)
     # None means "no choice" — generate_ai_video resolves it from the
     # template's pipeline caption (proposal 2 follow-up: the old default
     # "hormozi_classic" was a sentinel with this same meaning; None says
     # it plainly, so no default anywhere still resolves to classic).
-    template_key: str | None = None
+    template_key: str | None = Field(default=None, max_length=128)
     # Proposal 4 route caveat (fixed, proposal 1): None means "not
     # passed" — generate_ai_video resolves it from the template's
     # pipeline mode. Previously this defaulted to "captions" and the
     # route always passed it, so Studio API calls overrode a
     # template's wordless default. An explicit value still wins over
     # the template.
-    captions_mode: str | None = None
+    captions_mode: str | None = Field(default=None, max_length=50)
     # "classic" = P0 colour-base render (judge reported, not blocking);
     # "moneyprinter" = P1 MPT-style render (§6 defaults, script gate blocks);
     # "ai" = P5 hosted AI video via fal.ai (template prompt → ~5 s clips
     # chained, judge gate blocks a failing script before any paid call,
     # no FAL_API_KEY = 400 with the setup step, never a fake video).
     # The template's pipeline render style applies unless "ai" is passed.
-    render_style: str = "classic"
+    render_style: str = Field(default="classic", max_length=50)
     # P4 — deep video template. REQUIRED: there is no silent default —
     # null here is a 400 (ValueError from generate_ai_video). The Studio
     # picker always sends the template the user picked (it pre-selects one
     # and shows the selection). The template owns the prompt block,
     # caption template and render style. An unknown key is a 400.
-    video_template: str | None = None
+    video_template: str | None = Field(default=None, max_length=128)
     # P3 fix (a): when given, the rendered video is also stamped onto a
     # draft Post for this page (template_key + ab_test_id), so caption-
     # template A/B tests can be fed from the burn. Without a page the
@@ -188,54 +188,54 @@ class AiVideoJobRequest(StrictBaseModel):
     narration, caption burn-in, draft-Post stamping.
     """
     agent_id: int
-    prompt: str | None = None
-    url: str | None = None
+    prompt: str | None = Field(default=None, max_length=10000)
+    url: str | None = Field(default=None, max_length=2048)
     _url = field_validator('url')(optional_http_url)
     # None = no choice; the job resolves it from the template's pipeline
     # caption (same sentinel as AiVideoRequest — see there).
-    template_key: str | None = None
-    captions_mode: str | None = None
-    video_template: str | None = None
+    template_key: str | None = Field(default=None, max_length=128)
+    captions_mode: str | None = Field(default=None, max_length=50)
+    video_template: str | None = Field(default=None, max_length=128)
     page_id: int | None = None
     ab_test_id: int | None = None
-    provider: str | None = None
+    provider: str | None = Field(default=None, max_length=32)
 
 
 class LongToShortsRequest(StrictBaseModel):
     agent_id: int | None = None
-    source_url: str | None = None
+    source_url: str | None = Field(default=None, max_length=2048)
     _source_url = field_validator('source_url')(optional_http_url)
-    source_path: str | None = None
+    source_path: str | None = Field(default=None, max_length=2048)
     own_or_licensed: bool = False
-    topic: str | None = None
+    topic: str | None = Field(default=None, max_length=2000)
     top_n: int = Field(default=3, ge=1, le=10)
 
 
 class CarouselIdea(StrictBaseModel):
-    heading: str
-    body: str = ""
+    heading: str = Field(max_length=500)
+    body: str = Field(default="", max_length=10000)
 
 
 class CarouselSlideIn(StrictBaseModel):
-    role: str = "body"
-    heading: str
-    body: str = ""
+    role: str = Field(default="body", max_length=32)
+    heading: str = Field(max_length=500)
+    body: str = Field(default="", max_length=10000)
 
 
 class CarouselRequest(StrictBaseModel):
     agent_id: int
-    topic: str
+    topic: str = Field(max_length=2000)
     ideas: list[CarouselIdea | str] | None = Field(default=None, max_length=10)
-    style: str = "general"
-    keyword: str | None = None
-    hook_formula: str = "numbered"
-    hook_text: str | None = None
+    style: str = Field(default="general", max_length=50)
+    keyword: str | None = Field(default=None, max_length=100)
+    hook_formula: str = Field(default="numbered", max_length=50)
+    hook_text: str | None = Field(default=None, max_length=500)
     # typed=True: the slides are the user's own words — no judge gate.
     typed: bool = False
     # Edited draft slides: used verbatim (publish-the-draft), never rebuilt
     # from the formula. caption overrides the generated caption/intro.
     slides: list[CarouselSlideIn] | None = Field(default=None, max_length=10)
-    caption: str | None = None
+    caption: str | None = Field(default=None, max_length=63206)
     # Per-post Story cross-post: None = agent default.
     story_share: bool | None = None
     # save_draft: persist draft Post rows (content_json) for page_ids
@@ -250,17 +250,17 @@ class CarouselRequest(StrictBaseModel):
 
 class CarouselAiWriteRequest(StrictBaseModel):
     agent_id: int
-    topic: str
+    topic: str = Field(max_length=2000)
     count: int = Field(default=7, ge=2, le=10)
 
 
 class CarouselAiRewriteRequest(StrictBaseModel):
     agent_id: int
-    topic: str = ""
-    kind: str = "slide"  # slide | intro
-    heading: str = ""
-    body: str = ""
-    caption: str = ""
+    topic: str = Field(default="", max_length=2000)
+    kind: str = Field(default="slide", max_length=32)  # slide | intro
+    heading: str = Field(default="", max_length=500)
+    body: str = Field(default="", max_length=10000)
+    caption: str = Field(default="", max_length=63206)
 
 
 class CarouselPublishDraftRequest(StrictBaseModel):
@@ -281,23 +281,23 @@ class ShortsDraftRequest(StrictBaseModel):
 
 class CarouselDraftUpdate(StrictBaseModel):
     slides: list[CarouselSlideIn] = Field(min_length=1, max_length=10)
-    caption: str | None = None
+    caption: str | None = Field(default=None, max_length=63206)
     story_share: bool | None = None
 
 
 class KeywordActionRequest(StrictBaseModel):
     agent_id: int
-    keyword: str
-    reply_text: str = "Sent! Check your DMs."
-    dm_text: str = ""
-    action: str = "dm_guide"
+    keyword: str = Field(max_length=32)
+    reply_text: str = Field(default="Sent! Check your DMs.", max_length=5000)
+    dm_text: str = Field(default="", max_length=5000)
+    action: str = Field(default="dm_guide", max_length=50)
     post_id: int | None = None
 
 
 class KeywordActionUpdate(StrictBaseModel):
-    reply_text: str | None = None
-    dm_text: str | None = None
-    action: str | None = None
+    reply_text: str | None = Field(default=None, max_length=5000)
+    dm_text: str | None = Field(default=None, max_length=5000)
+    action: str | None = Field(default=None, max_length=50)
     active: bool | None = None
     post_id: int | None = None
 
@@ -329,7 +329,9 @@ def _render_template_media(agent: Agent, user_id: int, template_id: str, text: s
         # Durable-storage cap/quota: clear 413/507, not a bare 500
         # (same mapping as the upload route).
         raise HTTPException(
-            status_code=getattr(exc, "status_code", 500), detail=str(exc)
+            status_code=getattr(exc, "status_code", 500),
+            detail=safe_error_message(
+                exc, "That file could not be stored. Try again."),
         ) from exc
 
 
@@ -764,42 +766,57 @@ def manual_ai_video_enqueue(payload: AiVideoJobRequest, request: Request, db: Se
         raise HTTPException(status_code=400, detail=safe_error_message(exc, "That request could not be completed. Check the details and try again.")) from exc
     # Daily quota + queued-work concurrency at enqueue time (the render
     # itself runs in a worker, outside any in-request generation slot).
-    from backend.security.quotas import check_generation_concurrency, reserve_generation
+    from backend.security.quotas import (
+        check_generation_concurrency, reserve_generation,
+        reserve_generation_slot)
 
-    # Crashed renders (host OOM/restart) leave jobs "running" forever
-    # and would block enqueueing; stale ones are failed honestly first.
-    _fail_stale_ai_video_jobs(db, owner_id)
-    active = db.query(AiVideoJob).filter(
-        AiVideoJob.user_id == owner_id,
-        AiVideoJob.status.in_(["pending", "running"]),
-    ).count()
-    check_generation_concurrency(active)
-    reserve_generation(owner_id, "image")
-    job_request = {
-        "prompt": payload.prompt,
-        "source_text": source_text,
-        "template_key": payload.template_key,
-        "captions_mode": payload.captions_mode,
-        "video_template": payload.video_template,
-        "page_id": payload.page_id,
-        "ab_test_id": payload.ab_test_id,
-    }
-    job = AiVideoJob(
-        user_id=owner_id,
-        agent_id=agent.id,
-        status="pending",
-        progress=0,
-        provider=provider_name,
-        video_template=payload.video_template,
-        prompt=payload.prompt,
-        source_url=payload.url,
-        captions_mode=payload.captions_mode,
-        page_id=payload.page_id,
-        request_json=json.dumps(job_request),
-    )
-    db.add(job)
-    db.commit()
-    db.refresh(job)
+    # Wave 63: stale-sweep+count+reserve+insert serialized per
+    # user (shared with resume), dispatch outside the lock.
+    with reserve_generation_slot(owner_id, "ai_video"):
+        db.rollback()  # fresh snapshot; nothing pending yet
+        # Crashed renders (host OOM/restart) leave jobs "running" forever
+        # and would block enqueueing; stale ones are failed honestly first.
+        _fail_stale_ai_video_jobs(db, owner_id)
+        active = db.query(AiVideoJob).filter(
+            AiVideoJob.user_id == owner_id,
+            AiVideoJob.status.in_(["pending", "running"]),
+        ).count()
+        check_generation_concurrency(active)
+        quota_token = reserve_generation(owner_id, "image")
+        job_request = {
+            "prompt": payload.prompt,
+            "source_text": source_text,
+            "template_key": payload.template_key,
+            "captions_mode": payload.captions_mode,
+            "video_template": payload.video_template,
+            "page_id": payload.page_id,
+            "ab_test_id": payload.ab_test_id,
+        }
+        job = AiVideoJob(
+            user_id=owner_id,
+            agent_id=agent.id,
+            status="pending",
+            progress=0,
+            provider=provider_name,
+            video_template=payload.video_template,
+            prompt=payload.prompt,
+            source_url=payload.url,
+            captions_mode=payload.captions_mode,
+            page_id=payload.page_id,
+            request_json=json.dumps(job_request),
+        )
+        db.add(job)
+        try:
+            db.commit()
+        except Exception:
+            # Wave 59: quota was reserved above but no job row exists —
+            # refund instead of charging for work that never queued.
+            db.rollback()
+            from backend.security.quotas import refund_generation
+
+            refund_generation(owner_id, "image", token=quota_token)
+            raise
+        db.refresh(job)
     _dispatch_ai_video_job(job.id)
     db.refresh(job)
     return {"ok": True, **_ai_video_job_payload(job)}
@@ -850,7 +867,9 @@ def manual_ai_video_job_resume(job_id: int, request: Request, db: Session = Depe
     real new render.
     """
     from backend.models.ai_video_job import AiVideoJob
-    from backend.security.quotas import check_generation_concurrency, reserve_generation
+    from backend.security.quotas import (
+        check_generation_concurrency, reserve_generation,
+        reserve_generation_slot)
     from backend.workers.ai_video_tasks import ai_video_task
 
     user = require_user(request)
@@ -863,49 +882,61 @@ def manual_ai_video_job_resume(job_id: int, request: Request, db: Session = Depe
             status_code=409,
             detail=f"Job {job_id} is {job.status} — only a failed or interrupted job can be resumed",
         )
-    # Interrupted rows are dead, not active work — they must not block
-    # their own (or another job's) resume.
-    active = sum(
-        1 for other in db.query(AiVideoJob).filter(
-            AiVideoJob.user_id == owner_id,
-            AiVideoJob.status.in_(["pending", "running"]),
-            AiVideoJob.id != job.id,
-        ).all()
-        if not _ai_video_job_interrupted(other)
-    )
-    check_generation_concurrency(active)
-    # Claim atomically on the exact row state observed: two
-    # concurrent resumes must not both charge quota and double-run
-    # the render. The loser gets a 409; quota is charged only by
-    # the winner, and a quota rejection releases the claim.
-    old_status, old_error, old_updated = job.status, job.error, job.updated_at
-    claimed = db.query(AiVideoJob).filter(
-        AiVideoJob.id == job.id, AiVideoJob.user_id == owner_id,
-        AiVideoJob.status == old_status,
-        AiVideoJob.updated_at == old_updated,
-    ).update(
-        {AiVideoJob.status: "pending", AiVideoJob.progress: 0,
-         AiVideoJob.error: None,
-         AiVideoJob.updated_at: datetime.now(timezone.utc)},
-        synchronize_session=False,
-    )
-    db.commit()
-    if not claimed:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Job {job_id} changed while resuming — refresh before retrying",
+    # Wave 63: count+claim+reserve serialized with ai-video
+    # creates (same slot), or concurrent enqueues overshoot.
+    with reserve_generation_slot(owner_id, "ai_video"):
+        db.rollback()  # fresh snapshot for the count below
+        job = db.get(AiVideoJob, job_id)
+        if job is None or job.user_id != owner_id:
+            raise HTTPException(status_code=404, detail="AI video job not found")
+        if not (job.status == "failed" or _ai_video_job_interrupted(job)):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Job {job_id} is {job.status} — only a failed or interrupted job can be resumed",
+            )
+        # Interrupted rows are dead, not active work — they must not block
+        # their own (or another job's) resume.
+        active = sum(
+            1 for other in db.query(AiVideoJob).filter(
+                AiVideoJob.user_id == owner_id,
+                AiVideoJob.status.in_(["pending", "running"]),
+                AiVideoJob.id != job.id,
+            ).all()
+            if not _ai_video_job_interrupted(other)
         )
-    try:
-        reserve_generation(owner_id, "image")
-    except Exception:
-        db.query(AiVideoJob).filter(
-            AiVideoJob.id == job.id, AiVideoJob.status == "pending",
+        check_generation_concurrency(active)
+        # Claim atomically on the exact row state observed: two
+        # concurrent resumes must not both charge quota and double-run
+        # the render. The loser gets a 409; quota is charged only by
+        # the winner, and a quota rejection releases the claim.
+        old_status, old_error, old_updated = job.status, job.error, job.updated_at
+        claimed = db.query(AiVideoJob).filter(
+            AiVideoJob.id == job.id, AiVideoJob.user_id == owner_id,
+            AiVideoJob.status == old_status,
+            AiVideoJob.updated_at == old_updated,
         ).update(
-            {AiVideoJob.status: old_status, AiVideoJob.error: old_error},
+            {AiVideoJob.status: "pending", AiVideoJob.progress: 0,
+             AiVideoJob.error: None,
+             AiVideoJob.updated_at: datetime.now(timezone.utc)},
             synchronize_session=False,
         )
         db.commit()
-        raise
+        if not claimed:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Job {job_id} changed while resuming — refresh before retrying",
+            )
+        try:
+            reserve_generation(owner_id, "image")
+        except Exception:
+            db.query(AiVideoJob).filter(
+                AiVideoJob.id == job.id, AiVideoJob.status == "pending",
+            ).update(
+                {AiVideoJob.status: old_status, AiVideoJob.error: old_error},
+                synchronize_session=False,
+            )
+            db.commit()
+            raise
     db.expire(job)
     _dispatch_ai_video_job(job.id)
     db.refresh(job)
@@ -1296,6 +1327,37 @@ async def manual_upload(request: Request, file: UploadFile = File(...)) -> dict:
             status_code=400,
             detail=f"File content does not match its {suffix} type — upload a real image or video file",
         )
+    if suffix in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
+        # Wave 19: magic bytes alone let a decompression bomb (small
+        # file, tens of megapixels) through to every later decoder.
+        # Verify it decodes as the claimed format within a pixel cap.
+        import io as _io
+
+        from PIL import Image as _Image
+
+        try:
+            with _Image.open(_io.BytesIO(data)) as _img:
+                _img.verify()
+            with _Image.open(_io.BytesIO(data)) as _img:
+                _w, _h = _img.size
+                _fmt = (_img.format or "").lower()
+        except Exception:
+            raise HTTPException(
+                status_code=400,
+                detail="That image could not be read — upload a real image file",
+            ) from None
+        _expected = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png",
+                     "gif": "gif", "webp": "webp"}[suffix.lstrip(".")]
+        if _fmt != _expected:
+            raise HTTPException(
+                status_code=400,
+                detail=f"File content does not match its {suffix} type — upload a real image or video file",
+            )
+        if _w * _h > 40_000_000:
+            raise HTTPException(
+                status_code=413,
+                detail=f"That image is {_w}x{_h}; uploads are capped at 40 MP — resize it and re-upload",
+            )
     storage = get_media_storage()
     content_type = _UPLOAD_MIME[suffix]
     try:
@@ -1307,7 +1369,9 @@ async def manual_upload(request: Request, file: UploadFile = File(...)) -> dict:
     except RuntimeError as exc:
         # e.g. DB media quota cap: clear 413/507, not 500.
         raise HTTPException(
-            status_code=getattr(exc, "status_code", 500), detail=str(exc)
+            status_code=getattr(exc, "status_code", 500),
+            detail=safe_error_message(
+                exc, "That file could not be stored. Try again."),
         ) from exc
     return {"ok": True, "url": url, "filename": filename, "content_type": content_type, "size": len(data)}
 
